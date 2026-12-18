@@ -31,6 +31,10 @@ _CYRILLIC_RE = re.compile(r"[а-яё]")
 # "4 x 1,5" / "4×1,5" -> "4х1,5": a Cyrillic х between digits.
 _MULTIPLY_RE = re.compile(r"(?<=\d)\s*[×xх]\s*(?=\d)")
 
+# Line breaks and whitespace runs inside the name/mark pair of a raw row.
+_LINE_BREAKS_RE = re.compile(r"[\r\n]")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+
 
 def _collapse_spaces(text: str) -> str:
     """Replace tabs/newlines/quotes with spaces and squeeze whitespace runs."""
@@ -141,9 +145,23 @@ def norm_unit(raw: str | None) -> str | None:
     return text
 
 
+def _clean_name(text: str) -> str:
+    """Turn line breaks into spaces and strip the name; quotes are kept as is."""
+    return _LINE_BREAKS_RE.sub(" ", text).strip()
+
+
+def _clean_mark(text: str) -> str | None:
+    """Flatten tabs/line breaks of a mark, squeeze spaces and strip it."""
+    flattened = _WHITESPACE_RUN_RE.sub(" ", text.replace("\t", " "))
+    return flattened.strip() or None
+
+
 def split_name_mark(s: str) -> tuple[str, str | None]:
-    """Split ``"name<TAB>mark"`` into a name and an optional mark."""
+    """Split ``"name<TAB>mark"`` into a name and an optional mark.
+
+    Quotes are preserved on purpose: only tabs/line breaks become spaces here.
+    """
     name_part, separator, mark_part = s.partition("\t")
     if not separator:
-        return (_collapse_spaces(name_part), None)
-    return (_collapse_spaces(name_part), _collapse_spaces(mark_part) or None)
+        return (_clean_name(name_part), None)
+    return (_clean_name(name_part), _clean_mark(mark_part))

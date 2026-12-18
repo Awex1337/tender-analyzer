@@ -99,3 +99,7 @@ def test_split_name_mark_empty_mark_returns_none() -> None:
 
 def test_split_name_mark_replaces_newlines_in_name() -> None:
     assert split_name_mark("Кабель\nВВГнг\tМарка") == ("Кабель ВВГнг", "Марка")
+
+
+def test_split_name_mark_keeps_quotes() -> None:
+    assert split_name_mark('Щит "ЩО-70"\tМарка "X"') == ('Щит "ЩО-70"', 'Марка "X"')

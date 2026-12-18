@@ -102,9 +102,11 @@ def load_legacy_xlsx(path: str | Path, tender: str) -> PositionList:
     workbook = openpyxl.load_workbook(source, data_only=True, read_only=True)
     try:
         sheet = workbook.worksheets[0]
-        rows = enumerate(sheet.iter_rows(values_only=True), start=1)
+        iterator = sheet.iter_rows(values_only=True)
 
-        header_row = next(rows, ())
+        # The first row is the header; data rows keep their real numbers (from 2).
+        header_row = next(iterator, ())
+        rows = enumerate(iterator, start=2)
         columns = _header_columns(header_row)
         if _NAME_FIELD not in columns:
             raise ValueError(

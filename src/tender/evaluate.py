@@ -1,0 +1,301 @@
+"""Comparison of an extracted position list against the reference estimate."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+from rapidfuzz.fuzz import token_set_ratio
+
+from tender.normalize import norm_text, norm_unit, numeric_tokens
+from tender.schema import Position, PositionList
+
+__all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
+
+# Absolute and relative tolerances used when two quantities are compared.
+_QTY_ABS_TOL = 1e-6
+_QTY_REL_TOL = 0.005
+
+# Minimum Jaccard overlap of numeric tokens for a pair to stay admissible.
+_NUMERIC_JACCARD_MIN = 0.5
+
+# Result positions this similar (and equally quantified) count as duplicates.
+_DUPLICATE_SCORE = 95.0
+
+# Rows rendered per report section before the rest is folded into one line.
+_MAX_SECTION_ROWS = 30
+
+# Placeholder shown instead of a missing value in the report tables.
+_BLANK = "—"
+
+
+class QuantityMismatch(BaseModel):
+    """A matched pair whose quantities disagree."""
+
+    gold: Position
+    pred: Position
+    score: float
+
+
+class EvalReport(BaseModel):
+    """Outcome of comparing a prediction against the reference estimate."""
+
+    matched: int = 0
+    missed: list[Position] = Field(default_factory=list)
+    extras: list[Position] = Field(default_factory=list)
+    quantity_mismatches: list[QuantityMismatch] = Field(default_factory=list)
+    pred_duplicates: int = 0
+    recall: float = 0.0
+    precision: float = 0.0
+    quantity_accuracy: float = 0.0
+    unit_accuracy: float = 0.0
+    category_accuracy: float = 0.0
+    extra: int = 0
+
+
+def _position_text(position: Position) -> str:
+    """Similarity text of a position: its name followed by an optional mark."""
+    return norm_text(f"{position.name} {position.mark or ''}")
+
+
+def _display_name(position: Position) -> str:
+    """Readable label used in the report tables."""
+    return f"{position.name} {position.mark}".strip()
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    """Jaccard similarity of two token sets (``0.0`` for two empty sets)."""
+    union = left | right
+    if not union:
+        return 0.0
+    return len(left & right) / len(union)
+
+
+def _quantities_agree(gold_qty: float | None, pred_qty: float | None) -> bool:
+    """True when both quantities are known and fall inside the tolerance band."""
+    if gold_qty is None or pred_qty is None:
+        return False
+    return abs(gold_qty - pred_qty) <= _QTY_ABS_TOL + _QTY_REL_TOL * abs(gold_qty)
+
+
+def _quantities_equal(gold_qty: float | None, pred_qty: float | None) -> bool:
+    """True when both quantities are missing or agree within the tolerance band."""
+    if gold_qty is None and pred_qty is None:
+        return True
+    return _quantities_agree(gold_qty, pred_qty)
+
+
+def _admissible(score: float, threshold: float, gold_text: str, pred_text: str) -> bool:
+    """A pair is admissible when it is similar enough and its numbers do not clash."""
+    if score < threshold:
+        return False
+
+    gold_numbers = numeric_tokens(gold_text)
+    pred_numbers = numeric_tokens(pred_text)
+    # The numeric constraint only applies when both sides actually carry numbers.
+    if not gold_numbers or not pred_numbers:
+        return True
+    return _jaccard(gold_numbers, pred_numbers) >= _NUMERIC_JACCARD_MIN
+
+
+def _match(
+    gold_positions: list[Position], pred_positions: list[Position], threshold: float
+) -> list[tuple[int, int, float]]:
+    """Pair positions one-to-one greedily, best score first."""
+    candidates: list[tuple[float, int, int, float]] = []
+    for gold_idx, gold_position in enumerate(gold_positions):
+        gold_text = _position_text(gold_position)
+        for pred_idx, pred_position in enumerate(pred_positions):
+            pred_text = _position_text(pred_position)
+            score = token_set_ratio(gold_text, pred_text)
+            if not _admissible(score, threshold, gold_text, pred_text):
+                continue
+            candidates.append((-score, gold_idx, pred_idx, score))
+
+    # Best scores first; ties are broken by the original order of both lists.
+    candidates.sort()
+
+    taken_gold: set[int] = set()
+    taken_pred: set[int] = set()
+    pairs: list[tuple[int, int, float]] = []
+    for _, gold_idx, pred_idx, score in candidates:
+        if gold_idx in taken_gold or pred_idx in taken_pred:
+            continue
+        taken_gold.add(gold_idx)
+        taken_pred.add(pred_idx)
+        pairs.append((gold_idx, pred_idx, score))
+    return pairs
+
+
+def _count_duplicates(positions: list[Position]) -> int:
+    """Count result positions that repeat another one of the same quantity."""
+    texts = [_position_text(position) for position in positions]
+    duplicates = 0
+
+    for idx, position in enumerate(positions):
+        for other_idx, other in enumerate(positions):
+            if other_idx == idx:
+                continue
+            if not _quantities_equal(position.quantity, other.quantity):
+                continue
+            if token_set_ratio(texts[idx], texts[other_idx]) >= _DUPLICATE_SCORE:
+                duplicates += 1
+                break
+
+    return duplicates
+
+
+def _ratio(numerator: int, denominator: int) -> float:
+    """Share of ``numerator`` in ``denominator``, or ``0.0`` when it is empty."""
+    if not denominator:
+        return 0.0
+    return numerator / denominator
+
+
+def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> EvalReport:
+    """Compare the prediction ``pred`` against the reference estimate ``gold``."""
+    pairs = _match(gold.positions, pred.positions, threshold)
+    matched_gold = {gold_idx for gold_idx, _, _ in pairs}
+    matched_pred = {pred_idx for _, pred_idx, _ in pairs}
+
+    missed = [p for idx, p in enumerate(gold.positions) if idx not in matched_gold]
+    extras = [p for idx, p in enumerate(pred.positions) if idx not in matched_pred]
+
+    quantity_ok = 0
+    unit_comparable = 0
+    unit_ok = 0
+    category_comparable = 0
+    category_ok = 0
+    mismatches: list[QuantityMismatch] = []
+
+    for gold_idx, pred_idx, score in pairs:
+        gold_position = gold.positions[gold_idx]
+        pred_position = pred.positions[pred_idx]
+
+        if _quantities_agree(gold_position.quantity, pred_position.quantity):
+            quantity_ok += 1
+        else:
+            mismatches.append(
+                QuantityMismatch(gold=gold_position, pred=pred_position, score=score)
+            )
+
+        # Units and categories are scored only when both sides provide them.
+        if gold_position.unit is not None and pred_position.unit is not None:
+            unit_comparable += 1
+            if norm_unit(gold_position.unit) == norm_unit(pred_position.unit):
+                unit_ok += 1
+        if gold_position.category is not None and pred_position.category is not None:
+            category_comparable += 1
+            if gold_position.category == pred_position.category:
+                category_ok += 1
+
+    gold_count = len(gold.positions)
+    pred_count = len(pred.positions)
+    matched = len(pairs)
+
+    return EvalReport(
+        matched=matched,
+        missed=missed,
+        extras=extras,
+        quantity_mismatches=mismatches,
+        pred_duplicates=_count_duplicates(pred.positions),
+        recall=_ratio(matched, gold_count),
+        precision=_ratio(matched, pred_count),
+        # Quantities are scored against the whole reference list.
+        quantity_accuracy=_ratio(quantity_ok, gold_count),
+        unit_accuracy=_ratio(unit_ok, unit_comparable),
+        category_accuracy=_ratio(category_ok, category_comparable),
+        extra=pred_count - matched,
+    )
+
+
+def _format_quantity(value: float | None) -> str:
+    """Render a quantity without the trailing ``.0`` of whole numbers."""
+    if value is None:
+        return _BLANK
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def _format_percent(value: float) -> str:
+    """Render a ratio as a percentage."""
+    return f"{value * 100:.1f}%"
+
+
+def _render_table(
+    title: str, headers: tuple[str, ...], rows: list[list[str]]
+) -> list[str]:
+    """Render one Markdown section; long lists are truncated to 30 rows."""
+    lines = [f"## {title}", ""]
+    if not rows:
+        return [*lines, "нет", ""]
+
+    shown = rows[:_MAX_SECTION_ROWS]
+    hidden = len(rows) - len(shown)
+
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("|" + "|".join([" --- "] * len(headers)) + "|")
+    for row in shown:
+        lines.append("| " + " | ".join(row) + " |")
+    if hidden > 0:
+        lines.append(f"...и ещё {hidden}")
+    lines.append("")
+    return lines
+
+
+def report_markdown(report: EvalReport) -> str:
+    """Render ``report`` as a Russian Markdown document."""
+    # Every gold position is matched or missed, every extra one stays unmatched.
+    gold_count = report.matched + len(report.missed)
+    pred_count = report.matched + len(report.extras)
+
+    lines: list[str] = ["# Отчёт сверки с эталоном", ""]
+    lines += _render_table(
+        "Метрики",
+        ("Метрика", "Значение"),
+        [
+            ["Полнота (recall)", _format_percent(report.recall)],
+            ["Точность (precision)", _format_percent(report.precision)],
+            ["Совпадение количеств", _format_percent(report.quantity_accuracy)],
+            ["Совпадение единиц", _format_percent(report.unit_accuracy)],
+            ["Совпадение категорий", _format_percent(report.category_accuracy)],
+        ],
+    )
+    lines += _render_table(
+        "Показатели",
+        ("Показатель", "Значение"),
+        [
+            ["Позиций в эталоне", str(gold_count)],
+            ["Позиций в результате", str(pred_count)],
+            ["Сопоставлено", str(report.matched)],
+            ["Лишние строки", str(len(report.extras))],
+            ["Дубликаты в результате", str(report.pred_duplicates)],
+        ],
+    )
+
+    position_rows = lambda positions: [  # noqa: E731 - keeps the sections below flat.
+        [_display_name(p), _format_quantity(p.quantity), p.unit or _BLANK]
+        for p in positions
+    ]
+    lines += _render_table(
+        "Не найдено", ("Наименование", "Количество", "Единица"), position_rows(report.missed)
+    )
+    lines += _render_table(
+        "Лишние позиции",
+        ("Наименование", "Количество", "Единица"),
+        position_rows(report.extras),
+    )
+    lines += _render_table(
+        "Расхождения по количеству",
+        ("Наименование эталона", "Количество эталона", "Количество результата", "Score"),
+        [
+            [
+                _display_name(item.gold),
+                _format_quantity(item.gold.quantity),
+                _format_quantity(item.pred.quantity),
+                f"{item.score:.1f}",
+            ]
+            for item in report.quantity_mismatches
+        ],
+    )
+
+    return "\n".join(lines).rstrip() + "\n"

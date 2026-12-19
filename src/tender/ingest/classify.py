@@ -28,6 +28,8 @@ _WORD_RE = re.compile(r"[a-zа-я]+")
 # Индексы разделов проектной документации в составе имени документа.
 _SECTION_RE = re.compile(r"-(пз|пос|под|оос|пб|кр|ос|оэ|сп)(?![а-я])")
 
+# Номер тома в имени: «т1», «т12», «т 3», «т.5» (так подписаны разделы ПД).
+_VOLUME_RE = re.compile(r"(?:^|[^а-яa-z])т\.?\s?\d")
 # Имя, состоящее только из цифр, пробелов и точек: «1», «01.2».
 _NUMBER_ONLY_RE = re.compile(r"[\d\s.]+")
 
@@ -39,8 +41,8 @@ _PROCUREMENT_HINTS = (
     "проект договора",
     "обоснование нмц",
 )
-_REFERENCE_HINTS = ("паспорт", "фотоотчет", "заключение", "расчет")
-_DRAWING_HINTS = ("схема", "план", "чертеж", "структура")
+_REFERENCE_HINTS = ("паспорт", "фотоотчет", "заключение", "расчет", "отчет", "обследован")
+_DRAWING_HINTS = ("схема", "план", "чертеж", "структура", "шкаф")
 
 
 def is_relevant(doc_type: DocType) -> bool:
@@ -93,11 +95,15 @@ def classify(
     if answer_book:
         return DocType.ANSWER_BOOK, "правило 2: книга расчёта"
 
-    if "ведомость объемов работ" in both or "вор" in words:
+    if "вор" in words:
         return DocType.VOR, "правило 3: вор в имени"
+    if "ведомость объемов работ" in both:
+        return DocType.VOR, "правило 3: ведомость объемов работ"
 
     if "ол" in words or "опросный лист" in h:
         return DocType.QUESTIONNAIRE, "правило 4: опросный лист"
+    if "ззи" in words or "задание заводу" in h:
+        return DocType.QUESTIONNAIRE, "правило 4: задание заводу-изготовителю"
 
     if "программа" in both and ("пнр" in both or "пусконаладочн" in both):
         return DocType.PNR_PROGRAM, "правило 5: программа пнр"
@@ -110,26 +116,32 @@ def classify(
     ):
         return DocType.TECH_PART, "правило 6: техническая часть"
 
+    # Закупочные документы по имени проверяются до смет: в тексте «Обоснования
+    # НМЦД» есть слово «смета», но по ТЗ это закупочный документ.
+    hint = _first_hint(name, _PROCUREMENT_HINTS)
+    if hint is not None or any(word.startswith("форм") for word in words) or "зд" in words:
+        return DocType.PROCUREMENT, "правило 8: закупочная документация"
+
     hint = _first_hint(both, _ESTIMATE_HINTS)
     if hint is not None:
         return DocType.ESTIMATE, f"правило 7: смета ({hint})"
 
-    hint = _first_hint(name, _PROCUREMENT_HINTS)
-    if hint is not None or any(word.startswith("форм") for word in words):
-        return DocType.PROCUREMENT, "правило 8: закупочная документация"
-
-    hint = _first_hint(name, _REFERENCE_HINTS)
+    hint = _first_hint(name, _REFERENCE_HINTS) or ("ппо" if "ппо" in words else None)
     if hint is not None:
         return DocType.REFERENCE, f"правило 9: справочный документ ({hint})"
 
-    if _SECTION_RE.search(name) or "иос" in words:
-        return DocType.PROJECT_SECTION, "правило 10: раздел проекта"
+    # Раздел ПД — только с номером тома («822-ИД-ПЗ т1»). Без тома код раздела
+    # («ИОС1.1.ГЧ1 Схема ИТС») — это лист графической части, то есть чертёж.
+    if (_SECTION_RE.search(name) or "иос" in words) and _VOLUME_RE.search(name):
+        return DocType.PROJECT_SECTION, "правило 10: раздел проекта (том)"
 
     if ext.lower() == ".pdf" and (
         "спецификация" in h
         or "перечень элементов" in h
         or _first_hint(name, _DRAWING_HINTS) is not None
         or _NUMBER_ONLY_RE.fullmatch(name)
+        or "гч" in words
+        or "иос" in words
     ):
         return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
 

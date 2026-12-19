@@ -12,12 +12,14 @@ from pathlib import Path
 import pdfplumber
 
 __all__ = [
+    "CYRILLIC_MIN",
     "HEAD_LIMIT",
     "MOJIBAKE_THRESHOLD",
     "SCAN_PAGE_MIN",
     "TEXT_LAYER_AVG",
     "PdfFeatures",
     "analyze_pdf",
+    "cyrillic_share",
     "mojibake_ratio",
 ]
 
@@ -32,6 +34,10 @@ SCAN_PAGE_MIN = 20
 # кракозябрами (cp1251/koi8-ру, прочитанные как latin-1).
 MOJIBAKE_THRESHOLD = 0.05
 
+# Доля кириллицы среди букв страницы, ниже которой текстовый слой считается
+# испорченным: шрифт чертежа не отдаёт русские буквы (остаются цифры и латиница)
+# или кириллица заменена служебными символами. Такой странице нужен OCR.
+CYRILLIC_MIN = 0.15
 # Сколько символов текста первых страниц сохранять в признаках.
 HEAD_LIMIT = 3000
 
@@ -59,6 +65,31 @@ def mojibake_ratio(text: str) -> float | None:
     return len(bad) / len(letters)
 
 
+def cyrillic_share(text: str) -> float | None:
+    """Доля кириллических букв среди всех букв ``text``; ``None``, если букв нет."""
+    letters = [char for char in text if char.isalpha()]
+    if not letters:
+        return None
+    cyrillic = sum(1 for char in letters if "а" <= char.lower() <= "я" or char in "ёЁ")
+    return cyrillic / len(letters)
+
+
+def _is_broken_text(text: str, length: int) -> bool:
+    """Страница с текстом, но без читаемой кириллицы (и это не кракозябры cp1251).
+
+    Кракозябры cp1251 чинит перекодировка (``needs_encoding_fix``), поэтому
+    такие страницы сюда не попадают. Страница без единой буквы при длине
+    от :data:`SCAN_PAGE_MIN` тоже считается испорченной.
+    """
+    if length < SCAN_PAGE_MIN:
+        return False
+    ratio = mojibake_ratio(text)
+    if ratio is not None and ratio > MOJIBAKE_THRESHOLD:
+        return False
+    share = cyrillic_share(text)
+    return share is None or share < CYRILLIC_MIN
+
+
 @dataclass
 class PdfFeatures:
     """Признаки разбора одного PDF-файла.
@@ -70,6 +101,8 @@ class PdfFeatures:
         mojibake_ratio: Доля кракозябр во всём тексте; ``None`` если текста нет.
         needs_encoding_fix: Нужна ли починка кодировки текста.
         head: Текст первых двух страниц, обрезанный до :data:`HEAD_LIMIT`.
+        broken_text_pages: Номера страниц (с 1), где текст есть, но без
+            кириллицы (см. :data:`CYRILLIC_MIN`) — им нужен OCR, как сканам.
     """
 
     pages: int
@@ -78,6 +111,7 @@ class PdfFeatures:
     mojibake_ratio: float | None = None
     needs_encoding_fix: bool = False
     head: str = ""
+    broken_text_pages: list[int] = field(default_factory=list)
 
 
 def analyze_pdf(path: Path) -> PdfFeatures:
@@ -108,7 +142,11 @@ def analyze_pdf(path: Path) -> PdfFeatures:
 
     ratio = mojibake_ratio("\n".join(texts))
     head = "\n".join(texts[:2])[:HEAD_LIMIT]
-
+    broken = [
+        number
+        for number, (text, length) in enumerate(zip(texts, lengths), start=1)
+        if _is_broken_text(text, length)
+    ]
     return PdfFeatures(
         pages=pages,
         has_text_layer=has_text_layer,
@@ -116,4 +154,5 @@ def analyze_pdf(path: Path) -> PdfFeatures:
         mojibake_ratio=ratio,
         needs_encoding_fix=ratio is not None and ratio > MOJIBAKE_THRESHOLD,
         head=head,
+        broken_text_pages=broken,
     )

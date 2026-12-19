@@ -103,7 +103,12 @@ def _pdf_head(path: Path, record: DocumentRecord) -> str:
 
     record.pages = features.pages
     record.has_text_layer = features.has_text_layer
-    record.scan_pages = features.scan_pages
+    record.scan_pages = sorted(set(features.scan_pages) | set(features.broken_text_pages))
+    if features.broken_text_pages:
+        pages = ",".join(str(number) for number in features.broken_text_pages)
+        record.warnings.append(
+            f"текстовый слой без кириллицы (стр. {pages}) — страницы отданы на OCR как сканы"
+        )
     record.mojibake_ratio = features.mojibake_ratio
     record.needs_encoding_fix = features.needs_encoding_fix
     return features.head

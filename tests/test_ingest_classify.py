@@ -37,6 +37,23 @@ _CASES: list[tuple[str, str, DocType, str, bool]] = [
     ("01. Схема ИТС", ".pdf", DocType.SPEC_DRAWING, "", False),
     ("док", ".pdf", DocType.SPEC_DRAWING, "Спецификация оборудования", False),
     ("прочее", ".txt", DocType.UNKNOWN, "", False),
+    # Реальные имена тестовых тендеров (уточнение правил после проверки на них).
+    ("01. П3300024-М7-2024_1-ИОС1.1.ГЧ1 Схема ИТС", ".pdf", DocType.SPEC_DRAWING, "", False),
+    ("04. П3300024-М7-2024_1-ИОС1.1.ГЧ5 Структура передачи УВ АОПО", ".pdf", DocType.SPEC_DRAWING, "", False),
+    ("05. П3300024-М7-2024-1-ИОС1.2 ССПИ (Изм.1)", ".pdf", DocType.SPEC_DRAWING, "", False),
+    ("822-ИД-ИОС4 т4 ", ".pdf", DocType.PROJECT_SECTION, "", False),
+    ("822-ИД-СП  т13 ", ".pdf", DocType.PROJECT_SECTION, "", False),
+    ("822-ИД-ООС Изм.1 т6 ", ".pdf", DocType.PROJECT_SECTION, "", False),
+    ("10ззи1", ".pdf", DocType.QUESTIONNAIRE, "", False),
+    ("док", ".pdf", DocType.QUESTIONNAIRE, "Задание заводу на изготовление шинных опор", False),
+    ("Обоснование НМЦД", ".docx", DocType.PROCUREMENT, "Сметный расчет стоимости", False),
+    ("822-ИД-ЗД-т2", ".pdf", DocType.PROCUREMENT, "", False),
+    ("822ИД-лтр22-ППО_Сев ", ".pdf", DocType.REFERENCE, "", False),
+    ("Отчет по обследованию", ".pdf", DocType.REFERENCE, "", False),
+    ("Шкаф ШУВ", ".pdf", DocType.SPEC_DRAWING, "", False),
+    ("Титульный лист ТЧКД", ".docx", DocType.TECH_PART, "", False),
+    # «т» внутри слова не считается томом: раздел без тома — чертёж.
+    ("Схема ИОС1 нет", ".pdf", DocType.SPEC_DRAWING, "", False),
 ]
 
 

@@ -86,3 +86,27 @@ def test_features_defaults_are_empty() -> None:
 
 def test_threshold_is_a_small_fraction() -> None:
     assert 0.0 < MOJIBAKE_THRESHOLD < 1.0
+
+
+def test_cyrillic_share() -> None:
+    from tender.ingest.pdf_features import cyrillic_share
+
+    assert cyrillic_share("123 -- 456") is None
+    assert cyrillic_share("Схема ИТС") == 1.0
+    assert cyrillic_share("AC AC 10P") == 0.0
+    assert cyrillic_share("Шк QF") == 0.5
+
+
+def test_broken_text_pages(tmp_path: Path) -> None:
+    """Текст без кириллицы (латиница от испорченного шрифта) — страница для OCR.
+
+    Пустая страница — обычный скан, кракозябры cp1251 чинит перекодировка,
+    поэтому ни та, ни другая в broken_text_pages не попадают.
+    """
+    path = make_pdf(
+        tmp_path / "drawing.pdf",
+        ["-110 - - 2 AC AC 750/1 10P TA9 750/1 10P " * 3, None, "Îáîçíà÷åíèå " * 10],
+    )
+    features = analyze_pdf(path)
+    assert features.broken_text_pages == [1]
+    assert features.scan_pages == [2]

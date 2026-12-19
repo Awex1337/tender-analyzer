@@ -81,12 +81,6 @@ def _prepare_files(raw_dir: Path, work_dir: Path) -> Path:
 
 def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
     """Начало текста документа; ошибки чтения уходят в ``record.warnings``."""
-    if ext == ".pdf":
-        try:
-            return analyze_pdf(path).head
-        except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
-            record.warnings.append(f"не удалось прочитать PDF: {error}")
-            return ""
     if ext in _TEXT_EXTS:
         try:
             return extract_head(path)
@@ -96,19 +90,23 @@ def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
     return ""
 
 
-def _read_pdf_features(path: Path, record: DocumentRecord) -> None:
-    """Заполнить признаки PDF в ``record``; ошибки чтения уходят в предупреждения."""
+def _pdf_head(path: Path, record: DocumentRecord) -> str:
+    """Признаки и голова текста PDF: один разбор файла на запись описи.
+
+    Признаки пишутся в ``record``, ошибки чтения уходят в его предупреждения.
+    """
     try:
         features = analyze_pdf(path)
     except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
         record.warnings.append(f"не удалось прочитать PDF: {error}")
-        return
+        return ""
 
     record.pages = features.pages
     record.has_text_layer = features.has_text_layer
     record.scan_pages = features.scan_pages
     record.mojibake_ratio = features.mojibake_ratio
     record.needs_encoding_fix = features.needs_encoding_fix
+    return features.head
 
 
 def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list[DocumentRecord], dict[str, str]]:
@@ -132,9 +130,9 @@ def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list
         if ext in ARCHIVE_EXTS:
             record.warnings.extend(arch_warn.get(rel, []))
         if ext == ".pdf":
-            _read_pdf_features(candidate, record)
-
-        heads[rel] = _read_head(candidate, ext, record)
+            heads[rel] = _pdf_head(candidate, record)
+        else:
+            heads[rel] = _read_head(candidate, ext, record)
         records.append(record)
 
     return records, heads
@@ -249,9 +247,9 @@ def _scan_cell(record: DocumentRecord) -> str:
     return ""
 
 
-def _row(record: DocumentRecord) -> str:
-    """Строка таблицы по одной записи описи."""
-    cells = [
+def _row(record: DocumentRecord) -> list[str]:
+    """Ячейки строки таблицы по одной записи описи."""
+    return [
         record.path,
         record.doc_type.value,
         "да" if record.relevant else "нет",
@@ -260,7 +258,6 @@ def _row(record: DocumentRecord) -> str:
         "кракозябры" if record.needs_encoding_fix else "",
         "; ".join(record.warnings),
     ]
-    return " | ".join(cells)
 
 
 def format_table(inv: Inventory) -> str:
@@ -273,14 +270,16 @@ def format_table(inv: Inventory) -> str:
         Таблица документов, итог по типам, число релевантных документов и
         предупреждения самой описи.
     """
-    widths = list(_COLUMNS) + [0]
-    lines = [" | ".join(header.ljust(width) for header, width in zip(_HEADERS, widths))]
-    lines.append("-+-".join("-" * width for width in widths))
+    rows = [_row(record) for record in inv.documents]
 
-    for record in inv.documents:
-        cells = _row(record).split(" | ")
+    widths = list(_COLUMNS) + [0]
+    for cells in rows:
         for index, cell in enumerate(cells):
             widths[index] = max(widths[index], len(cell))
+
+    lines = [" | ".join(header.ljust(width) for header, width in zip(_HEADERS, widths))]
+    lines.append("-+-".join("-" * width for width in widths))
+    for cells in rows:
         lines.append(" | ".join(cell.ljust(width) for cell, width in zip(cells, widths)))
 
     by_type = Counter(record.doc_type.value for record in inv.documents)

@@ -10,9 +10,10 @@ import openpyxl
 import pytest
 from docx import Document
 
-from tests.ingest_helpers import make_pdf
+from ingest_helpers import make_pdf
 from tender.ingest.inventory import DocType, load_inventory
 from tender.ingest.pipeline import build_inventory, format_table
+from tender.cli import main
 
 # Имена файлов синтетического пакета тендера.
 _VOR_XLSX = "Приложение_ВОР изм 2.xlsx"
@@ -185,3 +186,40 @@ def test_format_table_lists_types(raw_dir: Path, tmp_path: Path) -> None:
 
     assert "VOR" in text
     assert "ANSWER_BOOK" in text
+
+
+def _write_raw_tender(raw: Path, tmp_path: Path) -> None:
+    """Синтетический пакет тендера в папке ``raw``."""
+    raw.mkdir(parents=True)
+    _write_vor(raw / _VOR_XLSX)
+    make_pdf(raw / _VOR_PDF, ["A" * 200])
+    _write_tech(raw / _TECH_DOCX)
+    _write_book(raw / _BOOK)
+    _write_package(raw / _PACKAGE, tmp_path)
+
+
+def test_cli_ingest_builds_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    _write_raw_tender(tmp_path / "tenders" / "t1" / "raw", tmp_path)
+
+    code = main(["ingest", "--tender", "t1"])
+
+    assert code == 0
+    printed = capsys.readouterr().out
+    assert "VOR" in printed
+    assert (tmp_path / "work" / "t1" / "inventory.json").is_file()
+
+
+def test_cli_ingest_missing_tender_reports_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+
+    code = main(["ingest", "--tender", "нет-такого"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Ошибка" in captured.err

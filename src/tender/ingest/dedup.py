@@ -101,14 +101,9 @@ def _names_similar(left: str, right: str) -> bool:
     return token_set_ratio(left, right) >= _NAME_TOKEN_SET_MIN
 
 
-def _better(left: DocumentRecord, right: DocumentRecord) -> bool:
-    """True, когда ``left`` — лучший представитель пары: формат, затем путь."""
-    ranks = (format_rank(left), format_rank(right))
-    if ranks[0] != ranks[1]:
-        return ranks[0] < ranks[1]
-    if left.path != right.path:
-        return left.path < right.path
-    return False
+def _sort_key(record: DocumentRecord) -> tuple[int, int, str]:
+    """Ключ предпочтительности: формат, затем длина пути, затем путь по алфавиту."""
+    return (format_rank(record), len(record.path), record.path)
 
 
 def _mark_same_hash(records: list[DocumentRecord]) -> None:
@@ -152,17 +147,21 @@ def _mark_same_doc_other_format(records: list[DocumentRecord]) -> None:
         first_stem = dup_stem(first.path)
 
         for second in pending[idx + 1 :]:
+            if first.duplicate_of is not None:
+                break
             if second.duplicate_of is not None or first.ext.lower() == second.ext.lower():
                 continue
             if not _names_similar(first_stem, dup_stem(second.path)):
                 continue
 
             keeper, loser = (
-                (first, second) if _better(first, second) else (second, first)
+                (first, second) if _sort_key(first) < _sort_key(second) else (second, first)
             )
             loser.duplicate_of = keeper.path
             loser.duplicate_reason = "same_doc_other_format"
             loser.relevant = False
+            if loser is first:
+                break
 
 
 def mark_duplicates(records: list[DocumentRecord]) -> None:

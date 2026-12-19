@@ -104,6 +104,35 @@ def test_converted_source_is_not_compared_with_target() -> None:
     assert all(record.duplicate_of is None for record in records)
 
 
+def test_chain_of_three_points_to_the_best_format() -> None:
+    records = [
+        _record("a/Схема.pdf", sha256="pdf", has_text_layer=False),
+        _record("b/Схема.docx", sha256="docx"),
+        _record("c/Схема.rtf", sha256="rtf"),
+    ]
+
+    mark_duplicates(records)
+
+    by_path = {record.path: record for record in records}
+    assert by_path["b/Схема.docx"].duplicate_of is None
+    assert by_path["a/Схема.pdf"].duplicate_of == "b/Схема.docx"
+    assert by_path["c/Схема.rtf"].duplicate_of == "b/Схема.docx"
+
+
+def test_tie_break_prefers_shorter_path() -> None:
+    records = [
+        _record("a1/Смета.xlsm", sha256="xlsm"),
+        _record("b/Смета.xlsx", sha256="xlsx"),
+    ]
+
+    mark_duplicates(records)
+
+    by_path = {record.path: record for record in records}
+    assert by_path["a1/Смета.xlsm"].duplicate_of == "b/Смета.xlsx"
+    assert by_path["a1/Смета.xlsm"].duplicate_reason == "same_doc_other_format"
+    assert by_path["b/Смета.xlsx"].duplicate_of is None
+
+
 def test_unrelated_names_are_not_duplicates() -> None:
     records = [
         _record("Смета.xlsx", sha256="xlsx"),

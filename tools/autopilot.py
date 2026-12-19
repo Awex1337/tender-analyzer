@@ -560,6 +560,9 @@ class Autopilot:
                 f"# {t['test_cmd']}\n{self.a.test or t['no_test']}")
         log(f"Облако ({self.planner.model}) составляет план...")
         plan = self.planner.ask_json(self.t["planner"], user, max_tokens=self.a.plan_max_tokens)
+        if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list) or not plan["tasks"]:
+            raise RuntimeError("в ответе планировщика нет списка задач (tasks); ответ: "
+                               f"{self.planner.last_log}. Запустите заново (без --resume)")
         for t in plan["tasks"]:
             t.setdefault("status", "todo")
             t.setdefault("attempts", 0)

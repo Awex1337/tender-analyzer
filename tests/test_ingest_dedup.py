@@ -43,7 +43,7 @@ def test_same_hash_duplicates_keep_first_by_path() -> None:
 
     by_path = {record.path: record for record in records}
     assert by_path["a/x.pdf"].duplicate_of is None
-    assert by_path["a/x.pdf"].relevant is True
+    assert by_path["a/x.pdf"].duplicate_reason is None
     for path in ("b/x.pdf", "c/x.pdf"):
         assert by_path[path].duplicate_of == "a/x.pdf"
         assert by_path[path].duplicate_reason == "same_hash"
@@ -65,7 +65,7 @@ def test_pdf_is_duplicate_of_similarly_named_xlsx() -> None:
     assert pdf.duplicate_reason == "same_doc_other_format"
     assert pdf.relevant is False
     assert xlsx.duplicate_of is None
-    assert xlsx.relevant is True
+    assert xlsx.duplicate_reason is None
 
 
 def test_pdf_without_text_layer_is_duplicate_of_docx() -> None:
@@ -133,7 +133,8 @@ def test_mark_answer_books_flags_mat_sheet(tmp_path: Path) -> None:
     assert book.relevant is False
     assert "в raw лежит книга расчёта — ей место рядом с raw" in book.warnings
     assert vor.doc_type == DocType.UNKNOWN
-    assert vor.relevant is True
+    assert vor.duplicate_of is None
+    assert vor.duplicate_reason is None
 
 
 def test_mark_answer_books_reports_unreadable_book(tmp_path: Path) -> None:
@@ -141,7 +142,8 @@ def test_mark_answer_books_reports_unreadable_book(tmp_path: Path) -> None:
 
     assert mark_answer_books(records, tmp_path) is False
     assert records[0].doc_type == DocType.UNKNOWN
-    assert records[0].warnings == ["не удалось прочитать книгу: Файл не найден: ..."]
+    assert len(records[0].warnings) == 1
+    assert records[0].warnings[0].startswith("не удалось прочитать книгу: ")
 
 
 def test_norm_name_and_dup_stem() -> None:

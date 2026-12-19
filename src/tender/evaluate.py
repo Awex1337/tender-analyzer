@@ -38,17 +38,19 @@ class QuantityMismatch(BaseModel):
 class EvalReport(BaseModel):
     """Outcome of comparing a prediction against the reference estimate."""
 
-    matched: int = 0
+    gold_count: int
+    pred_count: int
+    matched: int
     missed: list[Position] = Field(default_factory=list)
     extras: list[Position] = Field(default_factory=list)
     quantity_mismatches: list[QuantityMismatch] = Field(default_factory=list)
-    pred_duplicates: int = 0
-    recall: float = 0.0
-    precision: float = 0.0
-    quantity_accuracy: float = 0.0
-    unit_accuracy: float = 0.0
-    category_accuracy: float = 0.0
-    extra: int = 0
+    pred_duplicates: int
+    recall: float
+    precision: float
+    quantity_accuracy: float
+    unit_accuracy: float
+    category_accuracy: float
+    extra: int
 
 
 def _position_text(position: Position) -> str:
@@ -192,6 +194,8 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
     matched = len(pairs)
 
     return EvalReport(
+        gold_count=gold_count,
+        pred_count=pred_count,
         matched=matched,
         missed=missed,
         extras=extras,
@@ -244,10 +248,6 @@ def _render_table(
 
 def report_markdown(report: EvalReport) -> str:
     """Render ``report`` as a Russian Markdown document."""
-    # Every gold position is matched or missed, every extra one stays unmatched.
-    gold_count = report.matched + len(report.missed)
-    pred_count = report.matched + len(report.extras)
-
     lines: list[str] = ["# Отчёт сверки с эталоном", ""]
     lines += _render_table(
         "Метрики",
@@ -264,8 +264,8 @@ def report_markdown(report: EvalReport) -> str:
         "Показатели",
         ("Показатель", "Значение"),
         [
-            ["Позиций в эталоне", str(gold_count)],
-            ["Позиций в результате", str(pred_count)],
+            ["Позиций в эталоне", str(report.gold_count)],
+            ["Позиций в результате", str(report.pred_count)],
             ["Сопоставлено", str(report.matched)],
             ["Лишние строки", str(len(report.extras))],
             ["Дубликаты в результате", str(report.pred_duplicates)],

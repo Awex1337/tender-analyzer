@@ -65,6 +65,8 @@ def test_identical_lists_fully_match() -> None:
     assert report.extras == []
     assert report.quantity_mismatches == []
     assert report.extra == 0
+    assert report.gold_count == 2
+    assert report.pred_count == 2
     assert report.recall == pytest.approx(1.0)
     assert report.precision == pytest.approx(1.0)
     assert report.quantity_accuracy == pytest.approx(1.0)

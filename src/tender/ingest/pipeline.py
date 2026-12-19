@@ -1,0 +1,299 @@
+"""Сборка описи пакета тендера: распаковка, конвертация, признаки и классификация.
+
+Модуль собирает :class:`~tender.ingest.inventory.Inventory` из сырой папки
+пакета тендера. LLM не используется: типы документов определяются
+детерминированными правилами (:mod:`tender.ingest.classify`).
+
+Сырая папка только читается: все изменения вносятся в рабочую папку, где рядом
+с сырьём создаётся подпапка ``files``.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections import Counter
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+
+from tender.ingest.classify import classify, is_relevant
+from tender.ingest.convert import ConversionResult, convert_all
+from tender.ingest.dedup import mark_answer_books, mark_duplicates
+from tender.ingest.inventory import (
+    DocType,
+    DocumentRecord,
+    Inventory,
+    load_inventory,
+    save_inventory,
+    sha256_file,
+)
+from tender.ingest.pdf_features import analyze_pdf
+from tender.ingest.textinfo import extract_head
+from tender.ingest.unpack import (
+    ARCHIVE_EXTS,
+    is_office_temp,
+    remove_office_temp,
+    unpack_all,
+)
+
+__all__ = ["build_inventory", "format_table"]
+
+# Имя файла описи внутри рабочей папки.
+_INVENTORY_NAME = "inventory.json"
+
+# Подпапки рабочей папки.
+_FILES_DIRNAME = "files"
+_LOGS_DIRNAME = "logs"
+
+# Расширения, для которых читается начало текста документа.
+_TEXT_EXTS = frozenset({".docx", ".xlsx", ".xlsm"})
+
+# Ширина столбцов текстовой таблицы: файл, тип, relevant, дубль, скан, кодировка.
+_COLUMNS = (36, 14, 8, 24, 12, 12)
+
+# Заголовки столбцов текстовой таблицы.
+_HEADERS = ("файл", "тип", "relevant", "дубль", "скан", "кодировка")
+
+# Подпись столбца предупреждений: всегда последний, поэтому не ограничивается.
+_WARNINGS_HEADER = "предупреждения"
+
+
+def _is_inside(child: Path, parent: Path) -> bool:
+    """True, когда ``child`` совпадает с ``parent`` или лежит внутри него."""
+    resolved_child = child.resolve()
+    resolved_parent = parent.resolve()
+    return resolved_child == resolved_parent or resolved_parent in resolved_child.parents
+
+
+def _relative(root: Path, path: Path) -> str:
+    """Путь ``path`` относительно ``root`` в posix-виде."""
+    return path.relative_to(root).as_posix()
+
+
+def _prepare_files(raw_dir: Path, work_dir: Path) -> Path:
+    """Создать рабочую папку и скопировать сырьё в ``work_dir/files``."""
+    files = work_dir / _FILES_DIRNAME
+    if files.exists():
+        shutil.rmtree(files)
+    (work_dir / _LOGS_DIRNAME).mkdir(parents=True, exist_ok=True)
+    shutil.copytree(raw_dir, files)
+    return files
+
+
+def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
+    """Начало текста документа; ошибки чтения уходят в ``record.warnings``."""
+    if ext == ".pdf":
+        try:
+            return analyze_pdf(path).head
+        except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
+            record.warnings.append(f"не удалось прочитать PDF: {error}")
+            return ""
+    if ext in _TEXT_EXTS:
+        try:
+            return extract_head(path)
+        except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
+            record.warnings.append(f"не удалось прочитать: {error}")
+            return ""
+    return ""
+
+
+def _read_pdf_features(path: Path, record: DocumentRecord) -> None:
+    """Заполнить признаки PDF в ``record``; ошибки чтения уходят в предупреждения."""
+    try:
+        features = analyze_pdf(path)
+    except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
+        record.warnings.append(f"не удалось прочитать PDF: {error}")
+        return
+
+    record.pages = features.pages
+    record.has_text_layer = features.has_text_layer
+    record.scan_pages = features.scan_pages
+    record.mojibake_ratio = features.mojibake_ratio
+    record.needs_encoding_fix = features.needs_encoding_fix
+
+
+def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list[DocumentRecord], dict[str, str]]:
+    """Записи описи по всем файлам ``files`` и головы их текста по posix-пути."""
+    records: list[DocumentRecord] = []
+    heads: dict[str, str] = {}
+
+    for candidate in sorted(files.rglob("*")):
+        if not candidate.is_file() or is_office_temp(candidate.name):
+            continue
+
+        rel = _relative(files, candidate)
+        ext = candidate.suffix.lower()
+        record = DocumentRecord(
+            path=rel,
+            ext=ext,
+            size=candidate.stat().st_size,
+            sha256=sha256_file(candidate),
+        )
+
+        if ext in ARCHIVE_EXTS:
+            record.warnings.extend(arch_warn.get(rel, []))
+        if ext == ".pdf":
+            _read_pdf_features(candidate, record)
+
+        heads[rel] = _read_head(candidate, ext, record)
+        records.append(record)
+
+    return records, heads
+
+
+def _apply_conversions(records: list[DocumentRecord], conversions: list[ConversionResult]) -> None:
+    """Связать исходники и результаты конвертации в записях описи."""
+    by_path = {record.path: record for record in records}
+
+    for result in conversions:
+        source = by_path.get(result.source)
+        if source is None:
+            continue
+        if result.target is not None:
+            source.converted_to = result.target
+            target = by_path.get(result.target)
+            if target is not None:
+                target.converted_from = result.source
+        if result.warning is not None:
+            source.status = "not_converted"
+            source.warnings.append(result.warning)
+
+
+def _classify_records(records: list[DocumentRecord], heads: dict[str, str]) -> None:
+    """Проставить тип и причину по имени файла и началу текста."""
+    for record in records:
+        if record.doc_type == DocType.ANSWER_BOOK:
+            continue
+        doc_type, reason = classify(
+            PurePosixPath(record.path).stem, record.ext, heads.get(record.path, "")
+        )
+        record.doc_type = doc_type
+        record.doc_type_reason = reason
+
+
+def _mark_relevant(records: list[DocumentRecord]) -> None:
+    """Отметить записи, участвующие в сверке с эталоном."""
+    for record in records:
+        record.relevant = is_relevant(record.doc_type) and (
+            record.duplicate_of is None
+            and record.converted_to is None
+            and record.status == "ok"
+        )
+
+
+def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False) -> Inventory:
+    """Собрать опись пакета тендера из сырой папки ``raw_dir``.
+
+    Сырьё копируется в ``work_dir/files``, поэтому исходная папка не изменяется.
+    При ``keep`` и уже существующем ``work_dir/inventory.json`` опись читается с
+    диска и не пересобирается.
+
+    Args:
+        raw_dir: Папка с сырыми файлами пакета тендера.
+        work_dir: Рабочая папка; не должна лежать внутри ``raw_dir``.
+        slug: Имя тендера, попадает в поле ``tender`` описи.
+        keep: Не пересобирать опись, если она уже сохранена.
+
+    Returns:
+        Готовая опись, сохранённая в ``work_dir/inventory.json``.
+
+    Raises:
+        FileNotFoundError: ``raw_dir`` не существует или не является папкой.
+        ValueError: ``work_dir`` лежит внутри ``raw_dir``.
+        UnpackError: Превышен лимит объёма распаковки архивов.
+    """
+    raw = Path(raw_dir)
+    work = Path(work_dir)
+    inv_path = work / _INVENTORY_NAME
+
+    if keep and inv_path.is_file():
+        return load_inventory(inv_path)
+
+    if not raw.is_dir():
+        raise FileNotFoundError(f"сырая папка не найдена: {raw}")
+    if _is_inside(work, raw):
+        raise ValueError(f"рабочая папка не может лежать внутри сырой: {work}")
+
+    work.mkdir(parents=True, exist_ok=True)
+    files = _prepare_files(raw, work)
+
+    remove_office_temp(files)
+    arch_warn = unpack_all(files)
+    conversions = convert_all(files)
+
+    records, heads = _collect_records(files, arch_warn)
+    _apply_conversions(records, conversions)
+
+    found = mark_answer_books(records, files)
+    mark_duplicates(records)
+    _classify_records(records, heads)
+    _mark_relevant(records)
+
+    inv = Inventory(
+        tender=slug,
+        created_at=datetime.now(),
+        documents=records,
+    )
+    if found:
+        inv.warnings.append("в raw лежит книга расчёта — ей место рядом с raw")
+
+    save_inventory(inv, inv_path)
+    return inv
+
+
+def _scan_cell(record: DocumentRecord) -> str:
+    """Признак скана: весь документ, конкретные страницы или пусто."""
+    if record.has_text_layer is False:
+        return "весь"
+    if record.scan_pages:
+        return "стр. " + ",".join(str(number) for number in record.scan_pages)
+    return ""
+
+
+def _row(record: DocumentRecord) -> str:
+    """Строка таблицы по одной записи описи."""
+    cells = [
+        record.path,
+        record.doc_type.value,
+        "да" if record.relevant else "нет",
+        record.duplicate_of or "",
+        _scan_cell(record),
+        "кракозябры" if record.needs_encoding_fix else "",
+        "; ".join(record.warnings),
+    ]
+    return " | ".join(cells)
+
+
+def format_table(inv: Inventory) -> str:
+    """Текстовая таблица описи без внешних библиотек.
+
+    Args:
+        inv: Опись пакета тендера.
+
+    Returns:
+        Таблица документов, итог по типам, число релевантных документов и
+        предупреждения самой описи.
+    """
+    widths = list(_COLUMNS) + [0]
+    lines = [" | ".join(header.ljust(width) for header, width in zip(_HEADERS, widths))]
+    lines.append("-+-".join("-" * width for width in widths))
+
+    for record in inv.documents:
+        cells = _row(record).split(" | ")
+        for index, cell in enumerate(cells):
+            widths[index] = max(widths[index], len(cell))
+        lines.append(" | ".join(cell.ljust(width) for cell, width in zip(cells, widths)))
+
+    by_type = Counter(record.doc_type.value for record in inv.documents)
+    relevant = sum(1 for record in inv.documents if record.relevant)
+
+    lines.append("")
+    lines.append(f"Итого документов: {len(inv.documents)}")
+    for doc_type in sorted(by_type):
+        lines.append(f"  {doc_type}: {by_type[doc_type]}")
+    lines.append(f"Релевантных для сверки: {relevant}")
+    if inv.warnings:
+        lines.append("Предупреждения описи:")
+        for warning in inv.warnings:
+            lines.append(f"  - {warning}")
+
+    return "\n".join(lines)

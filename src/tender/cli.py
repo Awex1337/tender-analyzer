@@ -12,9 +12,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from tender.config import gold_dir
+from tender.config import data_dir, gold_dir
 from tender.evaluate import evaluate, report_markdown
 from tender.gold import load_gold
+from tender.ingest.pipeline import build_inventory, format_table
+from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
 from tender.schema import PositionList, load_positions, save_positions
 
@@ -91,8 +93,20 @@ def _run_eval(args: argparse.Namespace) -> int:
     return _EXIT_OK
 
 
+def _run_ingest(args: argparse.Namespace) -> int:
+    """Build the tender inventory from the raw folder of the tender."""
+    root = data_dir()
+    raw = root / "tenders" / args.tender / "raw"
+    work = root / "work" / args.tender
+
+    inv = build_inventory(raw, work, args.tender, keep=args.keep)
+
+    print(format_table(inv))
+    return _EXIT_OK
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    """Build the parser with the ``gold``, ``legacy`` and ``eval`` sub-commands."""
+    """Build the parser with the ``gold``, ``legacy``, ``eval`` and ``ingest`` sub-commands."""
     parser = argparse.ArgumentParser(
         prog="tender", description="Анализ тендерных спецификаций."
     )
@@ -125,6 +139,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     evaluation.set_defaults(handler=_run_eval)
 
+    ingest = subcommands.add_parser("ingest", help="Собрать опись пакета тендера.")
+    ingest.add_argument("--tender", required=True, help="Имя тендера (папка в <data_dir>/tenders).")
+    ingest.add_argument(
+        "--keep",
+        action="store_true",
+        help="Не пересобирать опись, если она уже есть в рабочей папке.",
+    )
+    ingest.set_defaults(handler=_run_ingest)
+
     return parser
 
 
@@ -147,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return int(handler(args))
-    except (FileNotFoundError, ValueError) as error:
+    except (FileNotFoundError, ValueError, UnpackError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return _EXIT_ERROR
 

@@ -21,7 +21,7 @@ class Cp866Info(zipfile.ZipInfo):
     """Запись ZIP, чьё имя записано в cp866 и не помечено UTF-8-флагом."""
 
     def _encodeFilenameFlags(self) -> tuple[bytes, int]:
-        return self.filename.encode("cp866"), self.flag_bits
+        return self.filename.encode("cp866"), self.flag_bits & ~0x800
 
 
 def make_cp866_zip(path: Path, entries: dict[str, bytes]) -> Path:

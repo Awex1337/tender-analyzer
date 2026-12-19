@@ -16,7 +16,7 @@ from tender.config import gold_dir
 from tender.evaluate import evaluate, report_markdown
 from tender.gold import load_gold
 from tender.legacy_io import load_legacy_xlsx
-from tender.schema import PositionList, save_positions
+from tender.schema import PositionList, load_positions, save_positions
 
 __all__ = ["main"]
 

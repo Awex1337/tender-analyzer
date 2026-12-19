@@ -1,23 +1,155 @@
-"""Command line interface entry point (temporary stub).
+"""Command line interface of the tender analyzer.
 
-Real argument parsing with :mod:`argparse` is implemented in a separate task;
-for now the module only provides the console script target.
+The module wires the loaders and the evaluator together behind three
+sub-commands (``gold``, ``legacy`` and ``eval``). User facing messages are
+printed in Russian, the code itself stays English-only.
 """
 
 from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+
+from tender.config import gold_dir
+from tender.evaluate import evaluate, report_markdown
+from tender.gold import load_gold
+from tender.legacy_io import load_legacy_xlsx
+from tender.schema import PositionList, save_positions
+
+__all__ = ["main"]
+
+# Label used for positions without a group header (e.g. rows above the first one).
+_UNGROUPED = "без группы"
+
+# Process exit codes of the CLI.
+_EXIT_OK = 0
+_EXIT_ERROR = 1
+
+
+def _require_file(path: str) -> Path:
+    """Return ``path`` as an existing file or raise :class:`FileNotFoundError`."""
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Файл не найден: {target}")
+    return target
+
+
+def _group_counts(positions: PositionList) -> dict[str, int]:
+    """Count positions per group header; groups are sorted by name."""
+    counts = Counter(
+        position.group or _UNGROUPED for position in positions.positions
+    )
+    return {group: counts[group] for group in sorted(counts)}
+
+
+def _run_gold(args: argparse.Namespace) -> int:
+    """Load the reference estimate and store it as JSON."""
+    book = _require_file(args.book)
+    positions = load_gold(book, args.tender)
+
+    target = Path(args.out) if args.out else gold_dir() / f"{args.tender}.json"
+    save_positions(target, positions)
+
+    print(f"Всего позиций: {len(positions.positions)}")
+    for group, count in _group_counts(positions).items():
+        print(f"  {group}: {count}")
+    customer = sum(1 for position in positions.positions if position.customer_supplied)
+    print(f"Позиций от заказчика: {customer}")
+    print(f"Сохранено: {target}")
+    return _EXIT_OK
+
+
+def _run_legacy(args: argparse.Namespace) -> int:
+    """Load a legacy workbook and store it as JSON."""
+    source = _require_file(args.xlsx)
+    positions = load_legacy_xlsx(source, args.tender)
+
+    target = Path(args.out)
+    save_positions(target, positions)
+
+    print(f"Всего позиций: {len(positions.positions)}")
+    print(f"Сохранено: {target}")
+    return _EXIT_OK
+
+
+def _run_eval(args: argparse.Namespace) -> int:
+    """Compare a prediction against the reference estimate."""
+    gold = load_positions(_require_file(args.gold))
+    pred = load_positions(_require_file(args.pred))
+
+    report = evaluate(gold, pred, threshold=args.threshold)
+    text = report_markdown(report)
+    print(text, end="")
+
+    if args.report:
+        target = Path(args.report)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        print(f"Отчёт сохранён: {target}")
+    return _EXIT_OK
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the parser with the ``gold``, ``legacy`` and ``eval`` sub-commands."""
+    parser = argparse.ArgumentParser(
+        prog="tender", description="Анализ тендерных спецификаций."
+    )
+    subcommands = parser.add_subparsers(dest="command")
+
+    gold = subcommands.add_parser("gold", help="Загрузить эталонную смету.")
+    gold.add_argument("--book", required=True, help="Книга xlsx с листом «Мат».")
+    gold.add_argument("--tender", required=True, help="Имя тендера.")
+    gold.add_argument(
+        "--out",
+        default=None,
+        help="Куда сохранить JSON (по умолчанию <data_dir>/gold/<tender>.json).",
+    )
+    gold.set_defaults(handler=_run_gold)
+
+    legacy = subcommands.add_parser("legacy", help="Загрузить смету старого формата.")
+    legacy.add_argument("--xlsx", required=True, help="Книга старого формата.")
+    legacy.add_argument("--tender", required=True, help="Имя тендера.")
+    legacy.add_argument("--out", required=True, help="Куда сохранить JSON.")
+    legacy.set_defaults(handler=_run_legacy)
+
+    evaluation = subcommands.add_parser("eval", help="Сверить результат с эталоном.")
+    evaluation.add_argument("--gold", required=True, help="JSON эталона.")
+    evaluation.add_argument("--pred", required=True, help="JSON результата.")
+    evaluation.add_argument(
+        "--threshold", type=float, default=80.0, help="Порог схожести (по умолчанию 80)."
+    )
+    evaluation.add_argument(
+        "--report", default=None, help="Куда сохранить Markdown-отчёт."
+    )
+    evaluation.set_defaults(handler=_run_eval)
+
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI.
 
     Args:
-        argv: Command line arguments (reserved for future argparse support).
+        argv: Command line arguments; ``sys.argv`` is used when omitted.
 
     Returns:
-        Process exit code; always ``0`` for the current stub implementation.
+        ``0`` on success, ``1`` when a file is missing or cannot be parsed.
     """
-    print("CLI ещё не реализован")
-    return 0
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    handler = getattr(args, "handler", None)
+    if handler is None:  # No sub-command given: show the help and stop.
+        parser.print_help()
+        return _EXIT_OK
+
+    try:
+        return int(handler(args))
+    except (FileNotFoundError, ValueError) as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return _EXIT_ERROR
 
 
 if __name__ == "__main__":

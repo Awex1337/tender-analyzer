@@ -1,0 +1,93 @@
+"""Модели описи документов пакета тендера и их JSON-персистентность."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+__all__ = [
+    "DocType",
+    "DocumentRecord",
+    "Inventory",
+    "load_inventory",
+    "save_inventory",
+    "sha256_file",
+]
+
+# Размер куска при подсчёте хеша файла.
+_CHUNK_SIZE = 1024 * 1024
+
+
+class DocType(str, Enum):
+    """Тип документа пакета тендера."""
+
+    VOR = "VOR"
+    TECH_PART = "TECH_PART"
+    SPEC_DRAWING = "SPEC_DRAWING"
+    QUESTIONNAIRE = "QUESTIONNAIRE"
+    ESTIMATE = "ESTIMATE"
+    PNR_PROGRAM = "PNR_PROGRAM"
+    PROCUREMENT = "PROCUREMENT"
+    PROJECT_SECTION = "PROJECT_SECTION"
+    REFERENCE = "REFERENCE"
+    ANSWER_BOOK = "ANSWER_BOOK"
+    ARCHIVE = "ARCHIVE"
+    UNKNOWN = "UNKNOWN"
+
+
+class DocumentRecord(BaseModel):
+    """Одна запись описи: файл пакета тендера и признаки его разбора."""
+
+    path: str
+    ext: str
+    size: int
+    sha256: str
+    pages: int | None = None
+    has_text_layer: bool | None = None
+    scan_pages: list[int] = Field(default_factory=list)
+    mojibake_ratio: float | None = None
+    needs_encoding_fix: bool = False
+    doc_type: DocType = DocType.UNKNOWN
+    doc_type_reason: str = ""
+    relevant: bool = False
+    duplicate_of: str | None = None
+    duplicate_reason: Literal["same_hash", "same_doc_other_format"] | None = None
+    converted_from: str | None = None
+    converted_to: str | None = None
+    status: str = "ok"
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Inventory(BaseModel):
+    """Опись всего пакета тендера."""
+
+    tender: str
+    created_at: datetime
+    documents: list[DocumentRecord] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+def sha256_file(path: Path) -> str:
+    """SHA-256 содержимого ``path``, читаемого кусками по 1 МБ."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while chunk := stream.read(_CHUNK_SIZE):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def save_inventory(inv: Inventory, path: Path) -> None:
+    """Записать ``inv`` в ``path`` как UTF-8 JSON; кириллица не экранируется."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(inv.model_dump_json(indent=2), encoding="utf-8")
+
+
+def load_inventory(path: Path) -> Inventory:
+    """Прочитать JSON из ``path`` и проверить его как :class:`Inventory`."""
+    return Inventory.model_validate_json(Path(path).read_text(encoding="utf-8"))

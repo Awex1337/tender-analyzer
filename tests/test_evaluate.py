@@ -176,3 +176,18 @@ def test_report_markdown_folds_long_sections() -> None:
     # Only the first 30 rows are listed; the rest is folded into one line.
     assert len(_section_rows(markdown_text, "Не найдено")) == 30
     assert "...и ещё 5" in markdown_text
+
+
+def test_subset_names_are_not_duplicates_and_report_has_no_none():
+    """«Кабель» and «Кабель ВВГ 3х2,5» are different positions; a missing mark is not printed as None."""
+    from tender.evaluate import evaluate, report_markdown
+    from tender.schema import Position, PositionList
+
+    gold = PositionList(tender="t", origin="gold", positions=[Position(name="Шкаф ШЭ", quantity=1, unit="шт")])
+    pred = PositionList(tender="t", origin="pipeline", positions=[
+        Position(name="Кабель", quantity=1, unit="шт"),
+        Position(name="Кабель ВВГ 3х2,5", quantity=1, unit="шт"),
+    ])
+    report = evaluate(gold, pred)
+    assert report.pred_duplicates == 0
+    assert "None" not in report_markdown(report)

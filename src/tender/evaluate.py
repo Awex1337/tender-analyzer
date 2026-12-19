@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
-from rapidfuzz.fuzz import token_set_ratio
+from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
 from tender.normalize import norm_text, norm_unit, numeric_tokens
 from tender.schema import Position, PositionList
@@ -60,7 +60,7 @@ def _position_text(position: Position) -> str:
 
 def _display_name(position: Position) -> str:
     """Readable label used in the report tables."""
-    return f"{position.name} {position.mark}".strip()
+    return f"{position.name} {position.mark or ''}".strip()
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:
@@ -138,7 +138,9 @@ def _count_duplicates(positions: list[Position]) -> int:
                 continue
             if not _quantities_equal(position.quantity, other.quantity):
                 continue
-            if token_set_ratio(texts[idx], texts[other_idx]) >= _DUPLICATE_SCORE:
+            # token_sort_ratio, not token_set_ratio: the latter gives 100 whenever one name's
+            # words are a subset of another's («Кабель» vs «Кабель ВВГ 3х2,5»).
+            if token_sort_ratio(texts[idx], texts[other_idx]) >= _DUPLICATE_SCORE:
                 duplicates += 1
                 break
 

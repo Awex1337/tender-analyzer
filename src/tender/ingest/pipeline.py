@@ -151,7 +151,7 @@ def _apply_conversions(records: list[DocumentRecord], conversions: list[Conversi
             target = by_path.get(result.target)
             if target is not None:
                 target.converted_from = result.source
-        if result.warning is not None:
+        if result.warning:
             source.status = "not_converted"
             source.warnings.append(result.warning)
 
@@ -277,7 +277,8 @@ def format_table(inv: Inventory) -> str:
         for index, cell in enumerate(cells):
             widths[index] = max(widths[index], len(cell))
 
-    lines = [" | ".join(header.ljust(width) for header, width in zip(_HEADERS, widths))]
+    headers = (*_HEADERS, _WARNINGS_HEADER)
+    lines = [" | ".join(header.ljust(width) for header, width in zip(headers, widths))]
     lines.append("-+-".join("-" * width for width in widths))
     for cells in rows:
         lines.append(" | ".join(cell.ljust(width) for cell, width in zip(cells, widths)))

@@ -161,8 +161,12 @@ def test_keep_reuses_stored_inventory(raw_dir: Path, tmp_path: Path) -> None:
     work = tmp_path / "work" / "t1"
     first = build_inventory(raw_dir, work, "t1")
 
+    marker = work / "files" / "marker.txt"
+    marker.write_text("x")
+
     again = build_inventory(raw_dir, work, "t1", keep=True)
 
+    assert marker.is_file()
     assert again.created_at == first.created_at
     assert [record.path for record in again.documents] == [
         record.path for record in first.documents

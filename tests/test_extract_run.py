@@ -1,0 +1,212 @@
+"""Тесты прогона разбора пакета тендера по описи документов."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import openpyxl
+import pytest
+from docx import Document
+
+from tender.extract.run import NoInventoryError, run_extract
+from tender.ingest.inventory import (
+    DocType,
+    DocumentRecord,
+    Inventory,
+    save_inventory,
+)
+from tender.schema import load_positions
+
+SLUG = "demo"
+
+# Строка заголовков ВОР (та же раскладка, что в tests/test_vor_xlsx.py).
+HEADER = (
+    "№ пп",
+    "Наименование работ",
+    "Ед. изм.",
+    "Кол-во (объем работ)",
+    "Ссылка на чертежи",
+    "Формула расчета объемов работ и расхода материалов",
+    "Примечание",
+)
+
+SECTION = "Раздел 1. Монтажные работы"
+
+# Заголовки таблицы требований Word-документа.
+DOCX_HEADER = ("№", "Наименование", "Ед. изм.", "Кол-во", "Примечание")
+
+# Ожидаемая строка заголовков листа «Мат».
+MAT_HEADER = (
+    "№",
+    "Наименование",
+    "Ед.",
+    "Кол-во",
+    "Категория",
+    "Группа",
+    "Примечание",
+    "Источник",
+)
+
+
+def _work_dir(tmp_path: Path) -> Path:
+    """Рабочий каталог тендера ``<tmp_path>/work/demo``."""
+    return tmp_path / "work" / SLUG
+
+
+def _write_vor(path: Path) -> Path:
+    """Книга ВОР: две одинаковые формулы (дубликаты) и одна неразобранная."""
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "ОПУ"
+    sheet.append(("Ведомость объемов работ № 1",))
+    sheet.append(HEADER)
+    sheet.append(tuple(range(1, len(HEADER) + 1)))
+    sheet.append((SECTION,))
+    sheet.append((1, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 118 шт.", ""))
+    sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 118 шт.", ""))
+    sheet.append((3, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook.save(path)
+    return path
+
+
+def _write_docx(path: Path) -> Path:
+    """Word-документ с одной позиционной таблицей."""
+    document = Document()
+    table = document.add_table(rows=3, cols=len(DOCX_HEADER))
+    for col_index, value in enumerate(DOCX_HEADER):
+        table.cell(0, col_index).text = value
+    for col_index, value in enumerate(("1", "Шкаф ШЭ", "шт", "2", "")):
+        table.cell(1, col_index).text = value
+    for col_index, value in enumerate(("2", "Клемма WDU 2,5", "шт", "118", "")):
+        table.cell(2, col_index).text = value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document.save(path)
+    return path
+
+
+def _record(path: str, ext: str, doc_type: DocType, relevant: bool) -> DocumentRecord:
+    """Запись описи документа."""
+    return DocumentRecord(
+        path=path,
+        ext=ext,
+        size=0,
+        sha256="0" * 64,
+        doc_type=doc_type,
+        relevant=relevant,
+    )
+
+
+def _make_work(tmp_path: Path) -> Path:
+    """Рабочий каталог с файлами документов и описью."""
+    wd = _work_dir(tmp_path)
+    _write_vor(wd / "files" / "ВОР" / "ВОР 1.xlsx")
+    _write_docx(wd / "files" / "ТЧЗД.docx")
+    inventory = Inventory(
+        tender=SLUG,
+        created_at=datetime(2024, 1, 1, 12, 0, 0),
+        documents=[
+            _record("ВОР/ВОР 1.xlsx", ".xlsx", DocType.VOR, True),
+            _record("ТЧЗД.docx", ".docx", DocType.TECH_PART, True),
+            _record("Прочее.txt", ".txt", DocType.UNKNOWN, False),
+        ],
+    )
+    save_inventory(inventory, wd / "inventory.json")
+    return wd
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Каталог данных во ``tmp_path`` и подготовленный рабочий каталог тендера."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    return _make_work(tmp_path)
+
+
+def test_run_extract_saves_all_results(work: Path) -> None:
+    """Прогон создаёт positions.json, works.json, positions.xlsx и unparsed.md."""
+    summary = run_extract(SLUG, None)
+
+    assert summary.positions == 4
+    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 2, "ТЧЗД.docx": 2}
+    assert summary.report == [
+        "ВОР/ВОР 1.xlsx: 2 позиций",
+        "ТЧЗД.docx: 2 позиций",
+    ]
+    assert summary.hard_cells == 1
+    assert summary.unparsed == 1
+    assert summary.llm_calls == 0
+    assert summary.duration_s >= 0.0
+    assert summary.saved == [
+        str(work / "positions.json"),
+        str(work / "works.json"),
+        str(work / "positions.xlsx"),
+        str(work / "unparsed.md"),
+    ]
+
+    positions = load_positions(work / "positions.json")
+    assert positions.tender == SLUG
+    assert positions.origin == "pipeline"
+    assert [position.name for position in positions.positions] == [
+        "Клемма WDU 2,5",
+        "Шкаф ШЭ",
+    ]
+    # Дубликаты внутри одного документа объединены, количества сложены.
+    assert positions.positions[0].quantity == 236
+    assert positions.positions[0].unit == "шт"
+    assert len(positions.positions[0].sources) == 2
+    assert positions.positions[1].quantity == 2
+    assert positions.positions[1].group is None
+
+    works = json.loads((work / "works.json").read_text(encoding="utf-8"))
+    assert [work_item["name"] for work_item in works] == [
+        "Установка клемм",
+        "Установка клемм",
+        "Прочие работы",
+    ]
+
+    unparsed = (work / "unparsed.md").read_text(encoding="utf-8")
+    assert "Материалы по месту" in unparsed
+
+
+def test_positions_xlsx_sheet_and_header(work: Path) -> None:
+    """Книга ``positions.xlsx`` содержит лист «Мат» с точной строкой заголовков."""
+    run_extract(SLUG, None)
+
+    workbook = openpyxl.load_workbook(work / "positions.xlsx")
+    try:
+        assert workbook.sheetnames == ["Мат"]
+        sheet = workbook["Мат"]
+        assert [cell.value for cell in sheet[1]] == list(MAT_HEADER)
+        assert [cell.value for cell in sheet[2]][:3] == [1, "Клемма WDU 2,5", "шт"]
+    finally:
+        workbook.close()
+
+
+def test_only_filters_documents(work: Path) -> None:
+    """``only`` разбирает указанный документ и пропускает остальные."""
+    summary = run_extract(SLUG, None, only="ТЧЗД.docx")
+
+    assert summary.per_doc == {"ТЧЗД.docx": 2}
+    assert summary.report == ["ТЧЗД.docx: 2 позиций"]
+    assert summary.hard_cells == 0
+    assert summary.unparsed == 0
+    # Устаревший отчёт о неразобранных ячейках удаляется.
+    assert not (work / "unparsed.md").exists()
+
+    positions = load_positions(work / "positions.json")
+    assert [position.name for position in positions.positions] == [
+        "Шкаф ШЭ",
+        "Клемма WDU 2,5",
+    ]
+
+
+def test_missing_inventory_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без ``inventory.json`` прогон сообщает ``NoInventoryError``."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+
+    with pytest.raises(NoInventoryError) as error:
+        run_extract(SLUG, None)
+
+    assert str(error.value) == str(tmp_path / "work" / SLUG / "inventory.json")

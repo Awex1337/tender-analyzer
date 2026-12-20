@@ -172,6 +172,34 @@ def test_signal_table_is_skipped(tmp_path: Path) -> None:
     assert result.positions == []
 
 
+def test_mounted_quantity_column_is_not_characteristics(tmp_path: Path) -> None:
+    """«Количество монтируемого оборудования» — это количество, а не характеристики."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                (
+                    "№",
+                    "Наименование оборудования",
+                    "Количество монтируемого оборудования",
+                    "Основные параметры",
+                ),
+                ("1", "Шкаф ШЭ", "2 шт", "IP54"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.name == "Шкаф ШЭ"
+    assert position.quantity == 2
+    assert position.unit == "шт"
+    assert position.characteristics == "IP54"
+
+
 def test_demolition_table_note(tmp_path: Path) -> None:
     """Демонтируемый тип уходит в примечание, наименование берётся из устанавливаемого."""
     path = _write_doc(

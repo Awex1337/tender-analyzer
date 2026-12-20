@@ -115,10 +115,19 @@ def _is_unit_header(header: str) -> bool:
 
 
 def _is_qty_header(header: str) -> bool:
-    """Колонка количества: ключевое слово или отдельное слово «кол»."""
+    """Колонка количества: ключевое слово, слово на «кол» или отдельное слово «кол».
+
+    ``norm_text`` убирает дефисы вместе с точками, поэтому «Кол-во» превращается
+    в «колво»: отдельное слово «кол» здесь не встречается, а «колво» — это слово,
+    которое начинается на «кол».
+    """
     if _match_role(header, _QTY_KEYWORDS):
         return True
-    return any("кол" in variant.split() for variant in _header_variants(header))
+    for variant in _header_variants(header):
+        for word in variant.replace("_", " ").split():
+            if word == "кол" or word.startswith("кол"):
+                return True
+    return False
 
 
 def _assign_roles(header: list[str]) -> dict[int, _Role]:
@@ -134,6 +143,9 @@ def _assign_roles(header: list[str]) -> dict[int, _Role]:
             taken.add("dismantle")
             continue
 
+        # Количество проверяется раньше характеристик: заголовок «Количество
+        # монтируемого оборудования» содержит и «тип оборудования»... то есть
+        # «...во оборудования», поэтому порядок ролей здесь принципиален.
         for role, keywords in (
             ("name", _NAME_KEYWORDS),
             ("unit", ()),

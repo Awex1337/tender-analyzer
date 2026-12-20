@@ -34,15 +34,24 @@ def make_doc(rel_path: str) -> DocumentRecord:
     )
 
 
-def _write_book(path: Path, sheets: dict[str, list[tuple[object, ...]]]) -> Path:
-    """Книга с указанными листами; на каждом листе — заголовок и нумерация колонок."""
+def _write_book(
+    path: Path,
+    sheets: dict[str, list[tuple[object, ...]]],
+    with_header: bool = True,
+) -> Path:
+    """Книга с указанными листами; при ``with_header`` на каждом листе есть заголовок.
+
+    Строки листа получаются такие: 1 — шапка «Ведомость объемов работ № 1»,
+    2 — строка заголовков, 3 — нумерация колонок, далее строки ``rows``.
+    """
     workbook = openpyxl.Workbook()
     workbook.remove(workbook.active)
     for title, rows in sheets.items():
         sheet = workbook.create_sheet(title)
         sheet.append(("Ведомость объемов работ № 1",))
-        sheet.append(HEADER)
-        sheet.append(tuple(range(1, len(HEADER) + 1)))
+        if with_header:
+            sheet.append(HEADER)
+            sheet.append(tuple(range(1, len(HEADER) + 1)))
         for row in rows:
             sheet.append(row)
     workbook.save(path)
@@ -78,7 +87,8 @@ def test_positions_from_all_sheets(tmp_path: Path) -> None:
         assert position.quantity == 455
         assert position.confidence == 0.9
         assert position.sources[0].sheet == position.group
-        assert position.sources[0].row == 4  # заголовок на строке 2, работа на строке 4
+        # Шапка на строке 1, заголовок на 2, нумерация на 3, раздел на 4, работа на 5.
+        assert position.sources[0].row == 5
     assert result.positions[0].name == "Клемма проходная WDU 2,5"
     assert result.positions[0].unit == "шт"
     assert result.positions[1].unit == "м"
@@ -92,6 +102,7 @@ def test_sheet_without_header_is_skipped(tmp_path: Path) -> None:
             "ОПУ": _work_rows("Клемма проходная WDU 2,5 - 455 шт."),
             "Пусто": [("Здесь нет ни заголовка, ни работ",)],
         },
+        with_header=False,
     )
 
     result = extract(make_doc("files/vor.xlsx"), path)
@@ -117,7 +128,8 @@ def test_work_without_formula_gives_no_position(tmp_path: Path) -> None:
     assert result.works[0].quantity == 4.55
     assert result.works[0].sheet == "ОПУ"
     assert result.works[0].section == SECTION
-    assert result.works[0].row == 4  # заголовок на строке 2, работа на строке 4
+    # Шапка на строке 1, заголовок на 2, нумерация на 3, раздел на 4, работа на 5.
+    assert result.works[0].row == 5
 
 
 def test_unparsable_formula_becomes_hard_cell(tmp_path: Path) -> None:
@@ -132,11 +144,12 @@ def test_unparsable_formula_becomes_hard_cell(tmp_path: Path) -> None:
     assert result.positions == []
     assert len(result.hard_cells) == 1
     hard = result.hard_cells[0]
-    assert hard.cell_id == "ОПУ!R4"  # заголовок на строке 2, работа на строке 4
+    # Шапка на строке 1, заголовок на 2, нумерация на 3, раздел на 4, работа на 5.
+    assert hard.cell_id == "ОПУ!R5"
     assert hard.text == "Материалы по месту"
     assert hard.work_name == "Установка клемм"
     assert hard.section == SECTION
-    assert hard.row == 4  # заголовок на строке 2, работа на строке 4
+    assert hard.row == 5
 
 
 def test_source_ref_table_field() -> None:

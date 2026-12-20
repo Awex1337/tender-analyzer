@@ -65,7 +65,7 @@ def _write_vor(path: Path) -> Path:
     sheet.append(tuple(range(1, len(HEADER) + 1)))
     sheet.append((SECTION,))
     sheet.append((1, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 118 шт.", ""))
-    sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 118 шт.", ""))
+    sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 20 шт.", ""))
     sheet.append((3, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
@@ -130,6 +130,7 @@ def test_run_extract_saves_all_results(work: Path) -> None:
 
     assert summary.positions == 4
     assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 2, "ТЧЗД.docx": 2}
+    # Одинаковые позиции внутри одного документа объединены, между документами — нет.
     assert summary.report == [
         "ВОР/ВОР 1.xlsx: 2 позиций",
         "ТЧЗД.docx: 2 позиций",
@@ -152,12 +153,14 @@ def test_run_extract_saves_all_results(work: Path) -> None:
         "Клемма WDU 2,5",
         "Шкаф ШЭ",
     ]
-    # Дубликаты внутри одного документа объединены, количества сложены.
-    assert positions.positions[0].quantity == 236
+    assert [position.quantity for position in positions.positions] == [138, 2, 118]
     assert positions.positions[0].unit == "шт"
+    # Две строки ВОР дали две позиции, склеенные в одну с двумя источниками.
     assert len(positions.positions[0].sources) == 2
+    # Позиция из ТЧЗД.docx не объединена с позицией из ВОР.
     assert positions.positions[1].quantity == 2
     assert positions.positions[1].group is None
+    assert positions.positions[2].quantity == 118
 
     works = json.loads((work / "works.json").read_text(encoding="utf-8"))
     assert [work_item["name"] for work_item in works] == [

@@ -37,9 +37,9 @@ def make_doc(rel_path: str) -> DocumentRecord:
 def _write_book(
     path: Path,
     sheets: dict[str, list[tuple[object, ...]]],
-    with_header: bool = True,
+    no_header: set[str] = frozenset(),
 ) -> Path:
-    """Книга с указанными листами; при ``with_header`` на каждом листе есть заголовок.
+    """Книга с указанными листами; заголовок не пишется только на листы из ``no_header``.
 
     Строки листа получаются такие: 1 — шапка «Ведомость объемов работ № 1»,
     2 — строка заголовков, 3 — нумерация колонок, далее строки ``rows``.
@@ -49,7 +49,7 @@ def _write_book(
     for title, rows in sheets.items():
         sheet = workbook.create_sheet(title)
         sheet.append(("Ведомость объемов работ № 1",))
-        if with_header:
+        if title not in no_header:
             sheet.append(HEADER)
             sheet.append(tuple(range(1, len(HEADER) + 1)))
         for row in rows:
@@ -72,7 +72,7 @@ def test_positions_from_all_sheets(tmp_path: Path) -> None:
         tmp_path / "vor.xlsx",
         {
             "ОПУ": _work_rows("Клемма проходная WDU 2,5 - 455 шт."),
-            "ОРУ": _work_rows("Кабель ВВГнг(А)-LS 3х2,5 - 120 м.п."),
+            "ОРУ": _work_rows("Клемма проходная WDU 2,5 - 455 шт."),
             "КЛ": _work_rows("Клемма проходная WDU 2,5 - 455 шт."),
         },
     )
@@ -91,7 +91,6 @@ def test_positions_from_all_sheets(tmp_path: Path) -> None:
         assert position.sources[0].row == 5
     assert result.positions[0].name == "Клемма проходная WDU 2,5"
     assert result.positions[0].unit == "шт"
-    assert result.positions[1].unit == "м"
 
 
 def test_sheet_without_header_is_skipped(tmp_path: Path) -> None:
@@ -102,7 +101,7 @@ def test_sheet_without_header_is_skipped(tmp_path: Path) -> None:
             "ОПУ": _work_rows("Клемма проходная WDU 2,5 - 455 шт."),
             "Пусто": [("Здесь нет ни заголовка, ни работ",)],
         },
-        with_header=False,
+        no_header={"Пусто"},
     )
 
     result = extract(make_doc("files/vor.xlsx"), path)

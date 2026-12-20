@@ -258,10 +258,11 @@ class LLMClient:
 
         Ответ 4xx на запрос со structured output означает, что сервер его не
         поддерживает: клиент один раз повторяет запрос в простом режиме.
+        (Текст сообщения об ошибке ниже берётся из последнего ответа.)
         """
         response = self._post(self._request_body(model, system, user, schema))
 
-        if response.status_code == 400 and not self._no_response_format:
+        if 400 <= response.status_code < 500 and not self._no_response_format:
             self._no_response_format = True
             response = self._post(self._request_body(model, system, user, schema))
 
@@ -334,7 +335,7 @@ class LLMClient:
             cached = self._read_cache(cache_path)
             if cached is not None:
                 try:
-                    result, content = self._validated(cached, model_cls)
+                    result, _ = self._validated(cached, model_cls)
                 except ValueError:
                     pass  # Битый кэш игнорируем и идём к серверу.
                 else:
@@ -344,7 +345,7 @@ class LLMClient:
                             "time": datetime.now().isoformat(timespec="seconds"),
                             "model": model,
                             "prompt_chars": prompt_chars,
-                            "response_chars": len(content),
+                            "response_chars": len(cached),
                             "prompt_tokens": None,
                             "completion_tokens": None,
                             "duration_s": round(time.monotonic() - started, 3),
@@ -355,7 +356,7 @@ class LLMClient:
 
         content, usage = self._send(model, system, user, schema)
         try:
-            result, content = self._validated(content, model_cls)
+            result, _ = self._validated(content, model_cls)
         except ValueError as error:
             # Один повтор с указанием на ошибку проверки.
             retry_user = (
@@ -366,12 +367,13 @@ class LLMClient:
             )
             content, usage = self._send(model, system, retry_user, schema)
             try:
-                result, content = self._validated(content, model_cls)
+                result, _ = self._validated(content, model_cls)
             except ValueError as retry_error:
                 raise LLMResponseError(
                     f"модель {model} не вернула корректный ответ: {retry_error}"
                 ) from retry_error
 
+        # В кэш и журнал идёт сырой ответ модели, а не вырезанный из него JSON.
         self._write_cache(cache_path, content)
         self._write_log(
             {

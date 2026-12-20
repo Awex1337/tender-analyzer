@@ -93,6 +93,21 @@ def test_fallback_without_response_format() -> None:
     assert "Ответь только JSON по схеме:" in requests[1]["messages"][0]["content"]
 
 
+def test_fallback_on_422() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(
+        requests,
+        [422, _chat(json.dumps({"value": 1}))],
+    )
+
+    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert result.value == 1
+    assert client.calls == 2
+    assert "response_format" in requests[0]
+    assert "response_format" not in requests[1]
+
+
 def test_retry_on_invalid_answer() -> None:
     requests: list[dict[str, Any]] = []
     client = _client(

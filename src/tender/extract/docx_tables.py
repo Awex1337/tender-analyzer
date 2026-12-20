@@ -28,17 +28,25 @@ if TYPE_CHECKING:  # pragma: no cover - только для подсказок �
 
 __all__ = ["extract"]
 
-# Ключевые слова ролей колонок: порядок важен, первое совпадение выигрывает.
+# Ключевые слова ролей колонок: это стемы, чтобы подходили любые словоформы.
+# Порядок проверки закреплён в ``_ROLE_ORDER`` и здесь не важен.
 _DEMOLISH_KEYWORDS = ("демонтир",)
-_NAME_KEYWORDS = ("наименование", "вид оборудования", "тип устанавливаемого")
-_UNIT_KEYWORDS = ("ед изм", "единица")
-_QTY_KEYWORDS = ("кол-во", "кол во", "количество")
+_NAME_KEYWORDS = ("наименован", "вид оборудован", "тип устанавлива")
+_UNIT_KEYWORDS = ("ед изм", "единиц")
+_QTY_KEYWORDS = ("кол-во", "кол во", "количеств")
 _NOTE_KEYWORDS = ("примечан",)
-_PARAMS_KEYWORDS = (
-    "основные параметры",
-    "тип оборудования",
-    "технические характеристики",
-)
+_MARK_KEYWORDS = ("марк", "обозначен", "тип")
+_PARAMS_KEYWORDS = ("характеристик", "основные параметр", "тип оборудован")
+
+# Короткие ключевые слова: ищутся только как отдельные слова простой формы
+# заголовка, никогда как подстрока и никогда в сжатой форме.
+_SHORT_KEYWORDS = frozenset({"кол", "тип"})
+
+# Ключевые слова, при наличии которых «тип» ролью марки не считается.
+_MARK_EXCLUDES = ("тип устанавлива", "тип демонтир", "тип сигнал", "тип оборудован")
+
+# Максимальная длина сжатой заголовка «ед…», который считается единицей измерения.
+_UNIT_COMPRESSED_LIMIT = 8
 
 # Заголовки колонки нумерации строк: роль «количество» они получить не должны.
 _NUMBER_HEADERS = ("№", "N", "N/N", "N/N-п")
@@ -71,8 +79,26 @@ _UNIT_RE = re.compile(r"(" + U + r"|компл\w*|элемент\w*)\.?")
 _TRIM_CHARS = " ,;:-–—"
 _NOTE_TRIM_CHARS = " .,;"
 
+# Пунктуация: в простой форме заголовка превращается в пробелы.
+_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
+
+# Всё, кроме букв и цифр: сжатая форма заголовка и ключевого слова.
+_NON_ALNUM_RE = re.compile(r"[^\w]", re.UNICODE)
+
+# Разделители слов: пробелы и дефисы (в простой форме заголовка).
+_WORD_SPLIT_RE = re.compile(r"[\s-]+")
+
+# Заглавные буквы (кириллица и латиница) в значении колонки параметров.
+_UPPER_RE = re.compile(r"[А-ЯЁA-Z]")
+
+# Максимальная длина значения, которое считается обозначением продукции.
+_DESIGNATION_LIMIT = 60
+
 # Роль колонки: ``dismantle`` — демонтируемое, ``name`` — наименование и так далее.
 _Role = str
+
+# Порядок проверки ролей: одна колонка получает ровно одну роль.
+_ROLE_ORDER: tuple[str, ...] = ("dismantle", "name", "unit", "qty", "note", "mark", "params")
 
 
 class _Table(BaseModel):
@@ -98,87 +124,126 @@ def _has_digit(text: str) -> bool:
     return any(char.isdigit() for char in text)
 
 
-def _header_variants(cell: str) -> tuple[str, ...]:
-    """Варианты заголовка колонки: нормализованный текст без точек и с дефисом-пробелом.
+def _header_forms(cell: str) -> tuple[str, str]:
+    """Две формы заголовка колонки: простая и сжатая.
 
-    Дефис заменяется пробелом обязательно: ``norm_text`` убирает точки и приводит
-    текст к нижнему регистру, поэтому «Кол-во» превращается в «колво», а «Ед. изм.»
-    — в «ед изм». Без этой замены ключевые слова с дефисом никогда не совпадают.
+    Простая форма: ``norm_text`` (нижний регистр, ``ё`` -> ``е``), пунктуация
+    заменяется пробелами и повторы пробелов сворачиваются — «Ед.изм.» даёт
+    «ед изм», «Кол-во» даёт «кол во». Сжатая форма: только буквы и цифры без
+    пробелов — «Ед. изм.» даёт «едизм». Ключевые слова сравниваются в обеих
+    формах, поэтому написание заголовка роли не мешает.
     """
-    base = norm_text(cell).replace(".", "")
-    return (base, base.replace("-", " "))
+    spaced = " ".join(_PUNCT_RE.sub(" ", norm_text(cell)).split())
+    return spaced, _NON_ALNUM_RE.sub("", norm_text(cell))
 
 
 def _match_role(header: str, keywords: tuple[str, ...]) -> bool:
-    """Есть ли в заголовке колонки одно из ключевых слов."""
-    variants = _header_variants(header)
-    return any(keyword in variant for variant in variants for keyword in keywords)
+    """Есть ли в заголовке колонки одно из ключевых слов-стемов.
+
+    Ключевое слово считается найденным, если оно является подстрокой простой
+    формы заголовка либо его сжатой формы. Короткие слова (``_SHORT_KEYWORDS``)
+    ищутся только как отдельные слова простой формы.
+    """
+    spaced, compressed = _header_forms(header)
+    for keyword in keywords:
+        if keyword in _SHORT_KEYWORDS:
+            if keyword in _WORD_SPLIT_RE.split(spaced):
+                return True
+            continue
+        if keyword in spaced or _NON_ALNUM_RE.sub("", keyword) in compressed:
+            return True
+    return False
 
 
 def _is_unit_header(header: str) -> bool:
-    """Колонка единиц измерения: ключевое слово или заголовок, начинающийся с «ед »."""
+    """Колонка единиц измерения: ключевое слово или короткий заголовок на «ед»."""
     if _match_role(header, _UNIT_KEYWORDS):
         return True
-    return any(variant.startswith("ед ") for variant in _header_variants(header))
+    _, compressed = _header_forms(header)
+    return compressed.startswith("ед") and len(compressed) <= _UNIT_COMPRESSED_LIMIT
 
 
 def _is_qty_header(header: str) -> bool:
-    """Колонка количества: ключевое слово или слово, начинающееся на «кол».
+    """Колонка количества: ключевое слово или отдельное слово «кол».
 
-    ``norm_text`` убирает дефисы вместе с точками, поэтому «Кол-во» превращается
-    в «колво»: отдельное слово «кол» здесь не встречается, а «колво» — это слово,
-    которое начинается на «кол». Колонка нумерации строк («№») ролью количества
-    не считается: иначе строка вида «1 | Шкаф ШЭ | шт | 5» давала бы позицию
-    с количеством 1 вместо пропуска нумерации.
+    Колонка нумерации строк («№») ролью количества не считается: иначе строка
+    вида «1 | Шкаф ШЭ | шт | 5» давала бы позицию с количеством 1 вместо
+    пропуска нумерации.
     """
-    if _match_role(header, _QTY_KEYWORDS):
-        return True
     if norm_text(header) in _NUMBER_HEADERS:
         return False
-    for variant in _header_variants(header):
-        for word in variant.replace("_", " ").split():
-            if word == "кол" or word.startswith("кол"):
-                return True
-    return False
+    return _match_role(header, _QTY_KEYWORDS)
+
+
+def _is_mark_header(header: str) -> bool:
+    """Колонка марки: «марка», «обозначение» или «тип» как отдельное слово.
+
+    «Тип» не даёт роль марки, если речь о типе устанавливаемого, демонтируемого,
+    сигнального или оборудования: такие колонки разбираются как наименование,
+    демонтируемое или параметры.
+    """
+    if _match_role(header, _MARK_EXCLUDES):
+        return False
+    return _match_role(header, _MARK_KEYWORDS)
 
 
 def _assign_roles(header: list[str]) -> dict[str, int]:
     """Назначить каждой роли первую подошедшую колонку: ``{роль: индекс колонки}``.
 
-    Роль закрепляется за первой колонкой, ей подошедшей: повторное назначение
-    невозможно, потому что ключ роли уже есть в ``roles``.
+    Порядок проверки закреплён: демонтируемое, наименование, единица, количество,
+    примечание, марка, параметры. Одна колонка получает ровно одну роль, а
+    соседние колонки со склеенной ячейкой (одинаковая подпись) роль не получают.
     """
     roles: dict[str, int] = {}
+    claimed: set[int] = set()
 
     for index, cell in enumerate(header):
+        if index in claimed:
+            continue
+        # Склеенная ячейка заголовка повторяет подпись в соседних колонках.
+        claimed.update(
+            other for other, value in enumerate(header) if other != index and value == cell
+        )
+
         # Колонка демонтируемого получает только эту роль и никогда не становится
         # количеством или наименованием.
         if _match_role(cell, _DEMOLISH_KEYWORDS):
             roles.setdefault("dismantle", index)
             continue
 
-        for role, keywords in (
-            ("name", _NAME_KEYWORDS),
-            ("unit", ()),
-            ("qty", ()),
-            ("note", _NOTE_KEYWORDS),
-            ("params", _PARAMS_KEYWORDS),
-        ):
+        for role in _ROLE_ORDER:
             if role in roles:
                 continue
-            matched = _match_role(cell, keywords) if keywords else (
-                _is_unit_header(cell) if role == "unit" else _is_qty_header(cell)
-            )
-            if matched:
+            if _role_matches(role, cell):
                 roles[role] = index
                 break
 
     return roles
 
 
+def _role_matches(role: str, header: str) -> bool:
+    """Подошла ли колонка роли ``role`` по её заголовку."""
+    if role == "unit":
+        return _is_unit_header(header)
+    if role == "qty":
+        return _is_qty_header(header)
+    if role == "mark":
+        return _is_mark_header(header)
+    return _match_role(header, _ROLE_KEYWORDS[role])
+
+
 def _is_requirement_header(header: list[str]) -> bool:
     """Таблица требований: в заголовке есть «требуемое значение» или «наименование параметра»."""
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
+
+
+# Ключевые слова ролей, проверяемых по общему правилу ``_match_role``.
+_ROLE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "dismantle": _DEMOLISH_KEYWORDS,
+    "name": _NAME_KEYWORDS,
+    "note": _NOTE_KEYWORDS,
+    "params": _PARAMS_KEYWORDS,
+}
 
 
 def _is_numbering_row(cells: list[str]) -> bool:
@@ -286,6 +351,24 @@ def _parse_quantity(cell: str) -> tuple[float | None, str | None, str | None]:
     return quantity, unit, tail or None
 
 
+def _flatten(text: str) -> str:
+    """Текст в одну строку: переводы строк становятся пробелами, пробелы сворачиваются."""
+    return " ".join(text.split())
+
+
+def _looks_like_designation(text: str) -> bool:
+    """Похоже ли значение колонки параметров на обозначение продукции.
+
+    Обозначение — короткая запись без запятой, с хотя бы одной цифрой и хотя бы
+    одной заглавной буквой: «ШО-220/II УХЛ1». Запись вида «0,4 кВ, до 630 А»
+    обозначением не считается: в ней есть запятая.
+    """
+    flat = _flatten(text)
+    if not flat or len(flat) > _DESIGNATION_LIMIT or "," in flat:
+        return False
+    return any(char.isdigit() for char in flat) and bool(_UPPER_RE.search(flat))
+
+
 def _unique_cells(cells: list[str]) -> list[str]:
     """Непустые ячейки без повторов, в исходном порядке."""
     seen: list[str] = []
@@ -334,12 +417,23 @@ def _position_from_row(
     if dismantle_index is not None and dismantle_index < len(cells) and cells[dismantle_index]:
         notes.append(f"демонтируемое: {cells[dismantle_index].strip()}")
 
+    mark_index = table.roles.get("mark")
+    if mark_index is not None and mark_index < len(cells) and cells[mark_index]:
+        mark = _flatten(cells[mark_index]) or None
+
     params_index = table.roles.get("params")
     if params_index is not None and params_index < len(cells) and cells[params_index]:
-        characteristics = cells[params_index].strip()
+        value = cells[params_index].strip()
+        # Без колонки марки короткое обозначение уходит в марку и не дублируется
+        # в характеристиках.
+        if mark is None and _looks_like_designation(value):
+            mark = _flatten(value)
+        else:
+            characteristics = value
 
     return Position(
         name=name,
+        mark=mark,
         unit=unit,
         quantity=quantity,
         category=category,

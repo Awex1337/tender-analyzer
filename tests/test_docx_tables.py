@@ -228,3 +228,175 @@ def test_demolition_table_note(tmp_path: Path) -> None:
     assert position.note is not None
     assert "демонтируемое: Шкаф ШЭ-1" in position.note
     assert position.sources[0].row == 2
+
+
+@pytest.mark.parametrize(
+    "unit_header",
+    ["Ед. изм.", "Ед.изм.", "ед изм", "Единица измерения", "ЕДИН. ИЗМ."],
+)
+def test_unit_header_spellings(unit_header: str, tmp_path: Path) -> None:
+    """Любое написание заголовка единиц измерения даёт каноническую единицу."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", unit_header, "Кол-во"),
+                ("1", "Шкаф ШЭ", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].unit == norm_unit("шт")
+
+
+@pytest.mark.parametrize("qty_header", ["Кол-во", "Количество", "Кол.", "Колво"])
+def test_qty_header_spellings(qty_header: str, tmp_path: Path) -> None:
+    """Любое написание заголовка количества даёт количество позиции."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", qty_header),
+                ("1", "Шкаф ШЭ", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].quantity == 2
+
+
+@pytest.mark.parametrize("mark_header", ["Марка", "Обозначение", "Тип"])
+def test_mark_column_goes_to_mark(mark_header: str, tmp_path: Path) -> None:
+    """Колонка марки заполняет ``Position.mark`` и не становится наименованием."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", mark_header, "Ед. изм.", "Кол-во"),
+                ("1", "Шкаф распределительный", "ШЭ-220", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.name == "Шкаф распределительный"
+    assert position.mark == "ШЭ-220"
+    assert position.quantity == 2
+
+
+def test_name_header_wins_over_mark(tmp_path: Path) -> None:
+    """«Наименование, рекомендуемая марка» — колонка наименования, а не марки."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование, рекомендуемая марка", "Ед. изм.", "Кол-во"),
+                ("1", "Кабель ВВГнг 3х2,5", "м", "120"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.name == "Кабель ВВГнг 3х2,5"
+    assert position.mark is None
+
+
+def test_params_designation_goes_to_mark(tmp_path: Path) -> None:
+    """Короткое обозначение в колонке параметров уходит в марку и не дублируется."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Основные параметры", "Ед. изм.", "Кол-во"),
+                ("1", "Шкаф распределительный", "ШО-220/II УХЛ1", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.mark == "ШО-220/II УХЛ1"
+    assert position.characteristics is None
+
+
+def test_params_with_comma_stays_characteristics(tmp_path: Path) -> None:
+    """Значение с запятой обозначением не является и остаётся характеристикой."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Техническая характеристика", "Ед. изм.", "Кол-во"),
+                ("1", "Выключатель автоматический", "0,4 кВ, до 630 А", "шт", "4"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.mark is None
+    assert position.characteristics == "0,4 кВ, до 630 А"
+
+
+def test_mark_column_wins_over_params_column(tmp_path: Path) -> None:
+    """При наличии колонки марки параметры остаются характеристиками."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Марка", "Техническая характеристика", "Кол-во"),
+                ("1", "Шкаф распределительный", "ШЭ-220", "0,4 кВ, до 630 А", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.mark == "ШЭ-220"
+    assert position.characteristics == "0,4 кВ, до 630 А"
+
+
+def test_merged_header_cells_give_one_role(tmp_path: Path) -> None:
+    """Склеенная ячейка заголовка даёт роль только первой из одинаковых колонок."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Ед. изм.", "Кол-во"),
+                ("1", "Шкаф ШЭ", "шт", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.name == "Шкаф ШЭ"
+    assert position.unit == norm_unit("шт")
+    assert position.quantity == 2

@@ -444,4 +444,3 @@ def extract(
 
     _apply_requirements(tables, built)
     return ExtractResult(positions=positions)
-```

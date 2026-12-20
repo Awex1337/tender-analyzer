@@ -166,6 +166,40 @@ def test_repeated_prediction_positions_are_counted_as_duplicates() -> None:
     assert report.pred_duplicates == 2
 
 
+def test_execution_class_in_mark_does_not_block_matching() -> None:
+    gold = _gold(
+        _position("Кабель контрольный", mark="КВВГЭнг(А)-LS 4х1,5", quantity=120, unit="м")
+    )
+    pred = _pred(
+        _position("Кабель контрольный", mark="КВВГЭнг-LS 4x1,5", quantity=120, unit="м")
+    )
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 1
+    assert report.extras == []
+
+
+def test_letter_o_next_to_a_digit_matches_zero() -> None:
+    gold = _gold(_position("Опорная рама 0-1", quantity=4, unit="шт"))
+    pred = _pred(_position("Опорная рама О-1, горячий цинк", quantity=4, unit="шт"))
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 1
+    assert report.extras == []
+
+
+def test_cable_size_with_a_comma_is_not_a_size_without_it() -> None:
+    gold = _gold(_position("Кабель", mark="КВВГЭнг-LS 4х2,5", quantity=120, unit="м"))
+    pred = _pred(_position("Кабель", mark="КВВГЭнг-LS 4х25", quantity=120, unit="м"))
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 0
+    assert [position.name for position in report.extras] == ["Кабель"]
+
+
 def test_report_markdown_folds_long_sections() -> None:
     gold = _gold(*[_position(f"Краска эмаль {i}", quantity=i) for i in range(1, 36)])
 

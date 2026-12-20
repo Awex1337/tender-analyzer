@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
-from tender.normalize import norm_text, norm_unit, numeric_tokens
+from tender.normalize import norm_text, norm_unit
 from tender.schema import Position, PositionList
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
@@ -25,6 +25,12 @@ _MAX_SECTION_ROWS = 30
 
 # Placeholder shown instead of a missing value in the report tables.
 _BLANK = "—"
+
+# Класс исполнения кабеля в скобках сразу после букв марки: «кввгэнг(а)-ls» -> «кввгэнг-ls».
+_EXECUTION_CLASS_RE = re.compile(r"\((?:а|a)\)", re.IGNORECASE)
+
+# Буква «о» (кириллическая или латинская) рядом с цифрой или с «-цифрой» внутри токена с цифрами.
+_LETTER_O_RE = re.compile(r"(?<=[0-9])о|о(?=-[0-9])", re.IGNORECASE)
 
 
 class QuantityMismatch(BaseModel):
@@ -61,6 +67,21 @@ def _position_text(position: Position) -> str:
 def _display_name(position: Position) -> str:
     """Readable label used in the report tables."""
     return f"{position.name} {position.mark or ''}".strip()
+
+
+def _match_text(position: Position) -> str:
+    """Текст сопоставления позиции: наименование с маркой, нормализованный и приведённый к общим эквивалентам.
+
+    Снимают класс исполнения кабеля в скобках («кввгэнг(а)-ls» -> «кввгэнг-ls») и внутри
+    токенов с цифрами заменяют букву «о» на ноль («о-1» == «0-1»). Запятые в числах не
+    трогаются, поэтому «4х2,5» и «4х25» остаются разными.
+    """
+    text = norm_text(f"{position.name} {position.mark or ''}")
+    text = _EXECUTION_CLASS_RE.sub("", text)
+    return " ".join(
+        _LETTER_O_RE.sub("0", token) if any(char.isdigit() for char in token) else token
+        for token in text.split()
+    )
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:
@@ -104,9 +125,9 @@ def _match(
     """Pair positions one-to-one greedily, best score first."""
     candidates: list[tuple[float, int, int, float]] = []
     for gold_idx, gold_position in enumerate(gold_positions):
-        gold_text = _position_text(gold_position)
+        gold_text = _match_text(gold_position)
         for pred_idx, pred_position in enumerate(pred_positions):
-            pred_text = _position_text(pred_position)
+            pred_text = _match_text(pred_position)
             score = token_set_ratio(gold_text, pred_text)
             if not _admissible(score, threshold, gold_text, pred_text):
                 continue

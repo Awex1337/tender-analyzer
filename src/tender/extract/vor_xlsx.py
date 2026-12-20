@@ -84,11 +84,11 @@ def _find_header(ws: openpyxl.worksheet.worksheet.Worksheet) -> tuple[int, dict[
     return None
 
 
-def _cell_text(row: tuple[object, ...], column: int | None) -> str:
-    """Текст ячейки строки ``row`` в колонке ``column``; пустая ячейка даёт ``''``."""
+def _cell_text(row: tuple[openpyxl.cell.Cell, ...], column: int | None) -> str:
+    """Значение ячейки строки ``row`` в колонке ``column``; пустая ячейка даёт ``''``."""
     if column is None or column > len(row):
         return ""
-    value = row[column - 1]
+    value = row[column - 1].value
     return "" if value is None else str(value).strip()
 
 
@@ -154,6 +154,7 @@ def _read_sheet(
         texts = [
             "" if cell.value is None else str(cell.value).strip() for cell in row
         ]
+        row_number = row[0].row
         if not any(texts):
             continue
         if _is_numbering_row([text for text in texts if text]):

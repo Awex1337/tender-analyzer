@@ -78,7 +78,7 @@ def test_positions_from_all_sheets(tmp_path: Path) -> None:
         assert position.quantity == 455
         assert position.confidence == 0.9
         assert position.sources[0].sheet == position.group
-        assert position.sources[0].row == 4
+        assert position.sources[0].row == 4  # заголовок на строке 2, работа на строке 4
     assert result.positions[0].name == "Клемма проходная WDU 2,5"
     assert result.positions[0].unit == "шт"
     assert result.positions[1].unit == "м"
@@ -117,7 +117,7 @@ def test_work_without_formula_gives_no_position(tmp_path: Path) -> None:
     assert result.works[0].quantity == 4.55
     assert result.works[0].sheet == "ОПУ"
     assert result.works[0].section == SECTION
-    assert result.works[0].row == 4
+    assert result.works[0].row == 4  # заголовок на строке 2, работа на строке 4
 
 
 def test_unparsable_formula_becomes_hard_cell(tmp_path: Path) -> None:
@@ -132,11 +132,11 @@ def test_unparsable_formula_becomes_hard_cell(tmp_path: Path) -> None:
     assert result.positions == []
     assert len(result.hard_cells) == 1
     hard = result.hard_cells[0]
-    assert hard.cell_id == "ОПУ!R4"
+    assert hard.cell_id == "ОПУ!R4"  # заголовок на строке 2, работа на строке 4
     assert hard.text == "Материалы по месту"
     assert hard.work_name == "Установка клемм"
     assert hard.section == SECTION
-    assert hard.row == 4
+    assert hard.row == 4  # заголовок на строке 2, работа на строке 4
 
 
 def test_source_ref_table_field() -> None:

@@ -173,6 +173,12 @@ def _is_requirement_header(header: list[str]) -> bool:
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
 
 
+def _is_numbering_row(cells: list[str]) -> bool:
+    """Строка нумерации: все непустые ячейки состоят только из цифр."""
+    values = [cell for cell in cells if cell]
+    return bool(values) and all(_ONLY_DIGITS_RE.fullmatch(cell) for cell in values)
+
+
 def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
     """Склеенный заголовок или ``None``, если вторая строка заголовком не является.
 
@@ -202,6 +208,9 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
         merged = _glue_header(header, rows[1])
         if merged is not None:
             header = merged
+            data_start = 2
+        elif _is_numbering_row(rows[1]):
+            # Строка нумерации колонок («1 2 3 4 5») — не заголовок и не данные.
             data_start = 2
 
     is_requirement = _is_requirement_header(header)

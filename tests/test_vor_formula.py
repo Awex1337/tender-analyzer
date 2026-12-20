@@ -146,6 +146,27 @@ def test_incl_does_not_eat_next_word() -> None:
     assert result.items[0].quantity == 100.0
 
 
+def test_leftover_is_stripped_of_line_break() -> None:
+    """Перевод строки из ячейки не попадает в ``leftovers``."""
+    result = parse_formula("Материалы по месту\n")
+
+    assert result.items == []
+    assert result.leftovers == ["Материалы по месту"]
+
+
+def test_raw_is_the_cleaned_element() -> None:
+    """``raw`` хранит очищенный элемент: без ведущих пробела и запятой."""
+    result = parse_formula(
+        "Кабель контрольный КВВГЭнг-LS 4x1,5 - 6560 м.п., "
+        "Кабель контрольный КВВГЭнг-LS 7x1,5 - 120 м.п."
+    )
+
+    assert len(result.items) == 2
+    raw = result.items[1].raw
+    assert raw == raw.strip()
+    assert not raw.startswith((" ", ",", "\t", "\n", "\xa0"))
+
+
 def test_fix_unit() -> None:
     """Приведение написаний единиц измерения к канонической форме."""
     assert fix_unit("м.п.") == norm_unit("м")

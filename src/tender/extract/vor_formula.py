@@ -49,8 +49,9 @@ _MAX_PREFIX_LEN = 150
 # Символы, обрезаемые по краям наименования.
 _TRIM_CHARS = " ,;:-–—"
 
-# Символы, удаляемые по краям элемента перед разбором.
-_ELEMENT_TRIM = " ,;"
+# Символы, удаляемые по краям элемента перед разбором: любые пробелы (включая
+# табы, переводы строк и неразрывный пробел из ячеек Excel) и разделители «,;».
+_ELEMENT_TRIM = " \t\r\n\xa0\f\v,;"
 
 # Символы, удаляемые с конца кода документа в «согласно <код>».
 _CODE_TRIM = ".,;"
@@ -145,7 +146,7 @@ def _parse_element(element: str) -> tuple[FormulaItem | None, str | None]:
             quantity=quantity,
             unit=fix_unit(match.group(2)),
             note=note,
-            raw=element,
+            raw=text,
         ),
         None,
     )

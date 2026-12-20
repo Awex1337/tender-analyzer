@@ -65,7 +65,7 @@ def _work_dir(tmp_path: Path) -> Path:
 
 
 def _write_vor(path: Path) -> Path:
-    """Книга ВОР: две работы с формулами, одна неразобранная формула и лист машин."""
+    """Книга ВОР: две работы с формулами и одна неразобранная формула."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "ОПУ"
@@ -77,19 +77,13 @@ def _write_vor(path: Path) -> Path:
     sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 20 шт.", ""))
     sheet.append((3, "Установка короба", "100 шт", 2.0, "", "Короб металл. 10х10 - 12 м", ""))
     sheet.append((4, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
-
-    machines = workbook.create_sheet("Машин и механизмов")
-    machines.append(MACHINE_HEADER)
-    machines.append((1, "Кран-балка 5 т", "2", "монтаж конструкций"))
-    machines.append((2, "Бетононасос", "1", "подача бетона"))
-
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
     return path
 
 
 def _write_docx(path: Path) -> Path:
-    """Word-документ с одной позиционной таблицей."""
+    """Word-документ с позиционной таблицей и таблицей машин и механизмов."""
     document = Document()
     table = document.add_table(rows=3, cols=len(DOCX_HEADER))
     for col_index, value in enumerate(DOCX_HEADER):
@@ -98,6 +92,15 @@ def _write_docx(path: Path) -> Path:
         table.cell(1, col_index).text = value
     for col_index, value in enumerate(("2", "Клемма WDU 2,5", "шт", "118", "")):
         table.cell(2, col_index).text = value
+
+    machines = document.add_table(rows=3, cols=len(MACHINE_HEADER))
+    for col_index, value in enumerate(MACHINE_HEADER):
+        machines.cell(0, col_index).text = value
+    for col_index, value in enumerate(("1", "Кран-балка 5 т", "2", "монтаж конструкций")):
+        machines.cell(1, col_index).text = value
+    for col_index, value in enumerate(("2", "Бетононасос", "1", "подача бетона")):
+        machines.cell(2, col_index).text = value
+
     path.parent.mkdir(parents=True, exist_ok=True)
     document.save(path)
     return path
@@ -206,8 +209,8 @@ def test_run_extract_saves_machines(work: Path) -> None:
         "монтаж конструкций",
         "подача бетона",
     ]
-    assert machines[0]["file"] == "ВОР/ВОР 1.xlsx"
-    assert machines[0]["sheet"] == "Машин и механизмов"
+    assert machines[0]["file"] == "ТЧЗД.docx"
+    assert machines[0]["sheet"] is None
     assert machines[0]["table"] == 2
     assert machines[0]["row"] == 2
 

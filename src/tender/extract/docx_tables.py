@@ -50,7 +50,7 @@ _MIN_NUMBERING_CELLS = 3
 _REQUIREMENT_KEYWORDS = ("требуемое значение", "наименование параметра")
 
 # Заголовок таблицы требований: роль колонок не определяется.
-_REQUIREMENT_ROLES: dict[int, _Role] = {}
+_REQUIREMENT_ROLES: dict[str, int] = {}
 
 # Порог схожести наименования позиции и заголовка таблицы требований.
 _REQUIREMENT_MIN_SCORE = 80.0
@@ -81,7 +81,7 @@ class _Table(BaseModel):
     number: int
     heading: str | None = None
     rows: list[list[str]] = Field(default_factory=list)
-    roles: dict[int, _Role] = Field(default_factory=dict)
+    roles: dict[str, int] = Field(default_factory=dict)
     is_requirement: bool = False
     #: 1-based номер первой строки данных внутри ``table.rows`` документа.
     first_row_index: int = 1
@@ -142,22 +142,21 @@ def _is_qty_header(header: str) -> bool:
     return False
 
 
-def _assign_roles(header: list[str]) -> dict[int, _Role]:
-    """Назначить каждой колонке первую подошедшую роль; роль берётся один раз."""
-    roles: dict[int, _Role] = {}
-    taken: set[_Role] = set()
+def _assign_roles(header: list[str]) -> dict[str, int]:
+    """Назначить каждой роли первую подошедшую колонку: ``{роль: индекс колонки}``.
+
+    Роль закрепляется за первой колонкой, ей подошедшей: повторное назначение
+    невозможно, потому что ключ роли уже есть в ``roles``.
+    """
+    roles: dict[str, int] = {}
 
     for index, cell in enumerate(header):
         # Колонка демонтируемого получает только эту роль и никогда не становится
         # количеством или наименованием.
         if _match_role(cell, _DEMOLISH_KEYWORDS):
-            roles[index] = "dismantle"
-            taken.add("dismantle")
+            roles.setdefault("dismantle", index)
             continue
 
-        # Количество проверяется раньше характеристик: заголовок «Количество
-        # монтируемого оборудования» содержит и «тип оборудования»... то есть
-        # «...во оборудования», поэтому порядок ролей здесь принципиален.
         for role, keywords in (
             ("name", _NAME_KEYWORDS),
             ("unit", ()),
@@ -165,14 +164,13 @@ def _assign_roles(header: list[str]) -> dict[int, _Role]:
             ("note", _NOTE_KEYWORDS),
             ("params", _PARAMS_KEYWORDS),
         ):
-            if role in taken:
+            if role in roles:
                 continue
             matched = _match_role(cell, keywords) if keywords else (
                 _is_unit_header(cell) if role == "unit" else _is_qty_header(cell)
             )
             if matched:
-                roles[index] = role
-                taken.add(role)
+                roles[role] = index
                 break
 
     return roles
@@ -317,12 +315,7 @@ def _position_from_row(
     characteristics: str | None = None
 
     qty_index = table.roles.get("qty")
-    # Колонка нумерации строк («№») количеством быть не может.
-    if (
-        qty_index is not None
-        and qty_index < len(cells)
-        and norm_text(table.roles.get("qty_header", "")) not in _NUMBER_HEADERS
-    ):
+    if qty_index is not None and qty_index < len(cells):
         quantity, unit, note = _parse_quantity(cells[qty_index])
         if note:
             notes.append(note)

@@ -225,12 +225,6 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     )
 
 
-def _is_numbering_row(cells: list[str]) -> bool:
-    """Строка нумерации: все непустые ячейки состоят только из цифр."""
-    values = [cell for cell in cells if cell]
-    return bool(values) and all(_ONLY_DIGITS_RE.fullmatch(cell) for cell in values)
-
-
 def _is_group_row(cells: list[str], name_index: int | None) -> bool:
     """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования."""
     values = [cell for cell in cells if cell]

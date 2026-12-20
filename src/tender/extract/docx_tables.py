@@ -326,7 +326,12 @@ def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
 
 
 def _read_table(number: int, table: Table, heading: str | None) -> _Table:
-    """Прочитать таблицу: заголовок (со склейкой строк) и роли колонок."""
+    """Прочитать таблицу: заголовок (со склейкой строк) и роли колонок.
+
+    Переводы строк ячеек сохраняются: многострочные количества и наименования
+    сопоставляются построчно, а в одну строку текст схлопывается уже при
+    использовании (:func:`_flatten`).
+    """
     rows = [[_normalize_cell(cell.text) for cell in row.cells] for row in table.rows]
     if not rows:
         return _Table(number=number, heading=heading)
@@ -416,13 +421,13 @@ def _cell_lines(cell: str) -> list[str]:
 
 
 def _normalize_cell(text: str) -> str:
-    """Текст ячейки в одну строку: переводы строк становятся пробелами.
+    """Текст ячейки без обрамляющих пробелов; внутренние переводы строк сохранены.
 
-    Перевод строки внутри ячейки означает конец строки перечня, а не часть
-    наименования или количества, поэтому в ``rows`` таблицы попадают уже
-    схлопнутые значения.
+    Возврат каретки убирается, а строки обрезаются по краям: многострочное
+    количество и многострочное наименование должны остаться различимыми, поэтому
+    схлопывание в одну строку откладывается до момента использования.
     """
-    return _flatten(text)
+    return "\n".join(line.strip() for line in text.replace("\r", "\n").split("\n")).strip()
 
 
 def _line_quantity(line: str) -> float | None:
@@ -493,12 +498,13 @@ def _parse_quantity_lines(
     name_cell: str,
     unit_cell: str,
     unit: str | None,
-) -> tuple[list[tuple[float | None, str | None]], str | None]:
+) -> tuple[list[tuple[str, float | None, str | None]], str | None]:
     """Разобрать многострочную ячейку количества.
 
     Returns:
-        Кортеж из списка пар ``(quantity, unit)`` — по одной на сопоставленное
-        наименование — и текста количеств, который не удалось сопоставить.
+        Кортеж из списка троек ``(name, quantity, unit)`` — по одной на
+        сопоставленное наименование — и текста количеств, который не удалось
+        сопоставить.
     """
     quantities = _split_quantity_lines(qty_cell)
     if quantities is None:
@@ -513,16 +519,27 @@ def _parse_quantity_lines(
     per_line = len(unit_lines) == len(quantities)
     return [
         (
+            name,
             quantity,
             _unit_of_line(unit_lines[index]) if per_line else unit,
         )
-        for index, quantity in enumerate(quantities)
+        for index, (name, quantity) in enumerate(zip(matched, quantities))
     ], None
 
 
 def _flatten(text: str) -> str:
     """Текст в одну строку: переводы строк становятся пробелами, пробелы сворачиваются."""
     return " ".join(text.split())
+
+
+def _first_line(text: str) -> str:
+    """Первая непустая строка ячейки; пустая ячейка даёт ``''``.
+
+    Ячейка количества разбирается построчно: «118\\nна стеллажах» — это количество
+    118 с примечанием, а не склеенное число.
+    """
+    lines = _cell_lines(text)
+    return lines[0] if lines else ""
 
 
 def _looks_like_designation(text: str) -> bool:
@@ -591,7 +608,7 @@ def _machine_from_row(
         return None
 
     mark = _flatten(_cell_at(cells, table.roles.get("mark"))) or None
-    quantity, _, _ = _parse_quantity_cell(_cell_at(cells, table.roles.get("qty")))
+    quantity, _, _ = _parse_quantity_cell(_first_line(_cell_at(cells, table.roles.get("qty"))))
     purpose = _flatten(_cell_at(cells, table.roles.get("purpose"))) or None
 
     return MachineItem(
@@ -629,50 +646,51 @@ def _position_from_row(
     raw_qty = _raw_cell(table, row_index, qty_index)
     raw_unit = _raw_cell(table, row_index, unit_index)
 
-    name = _normalize_cell(raw_name)
+    name = _flatten(raw_name)
     if not name or _ONLY_DIGITS_RE.fullmatch(name):
         return [], [], None
 
     if _is_work_name(name):
         return [], [_work_from_row(doc, table, row_index, cells)], None
 
-    unit_cell = _cell_at(cells, unit_index)
-    unit: str | None = fix_unit(unit_cell)
+    unit: str | None = fix_unit(_cell_at(cells, unit_index))
 
     quantity: float | None = None
     notes: list[str] = []
     confidence = 0.85
 
-    parsed, quantity_note = _parse_quantity_lines(raw_qty, raw_name, raw_unit, unit)
-    if quantity_note is not None:
-        # Несколько количеств не сопоставлены с наименованиями: позиция одна,
-        # количество неизвестно, а текст количеств уходит в примечание.
-        notes.append(quantity_note)
-        confidence = 0.5
-        warning = (
-            f"таблица {table.number}, строка {row_index}: "
-            "несколько количеств, не удалось сопоставить с наименованиями"
-        )
-    elif parsed:
-        # Многострочное количество: каждая строка даёт свою позицию.
-        positions = [
-            _build_position(
-                doc,
-                table,
-                row_index,
-                cells,
-                group,
-                category,
-                name,
-                line_quantity,
-                line_unit or unit,
-                notes,
+    # Многострочное количество проверяется первым: каждая строка ячейки даёт своё
+    # количество, и сопоставление идёт со строками наименования и единиц.
+    if _split_quantity_lines(raw_qty) is not None:
+        parsed, quantity_note = _parse_quantity_lines(raw_qty, raw_name, raw_unit, unit)
+        if quantity_note is not None:
+            # Количеств больше, чем наименований: позиция одна, количество
+            # неизвестно, а текст количеств уходит в примечание.
+            notes.append(quantity_note)
+            confidence = 0.5
+            warning = (
+                f"таблица {table.number}, строка {row_index}: "
+                "несколько количеств, не удалось сопоставить с наименованиями"
             )
-            for line_quantity, line_unit in parsed
-        ]
-        return positions, [], None
+        else:
+            positions = [
+                _build_position(
+                    doc,
+                    table,
+                    row_index,
+                    cells,
+                    group,
+                    category,
+                    line_name,
+                    line_quantity,
+                    line_unit or unit,
+                    notes,
+                )
+                for line_name, line_quantity, line_unit in parsed
+            ]
+            return positions, [], None
     else:
-        quantity, parsed_unit, note = _parse_quantity_cell(raw_qty)
+        quantity, parsed_unit, note = _parse_quantity_cell(_first_line(raw_qty))
         if parsed_unit and not unit:
             unit = parsed_unit
         if note:
@@ -781,9 +799,9 @@ def _work_from_row(
     cells: list[str],
 ) -> WorkItem:
     """Собрать работу из строки данных таблицы."""
-    name = _cell_at(cells, table.roles.get("name"))
-    quantity, unit, _ = _parse_quantity_cell(_cell_at(cells, table.roles.get("qty")))
-    unit_text = _cell_at(cells, table.roles.get("unit"))
+    name = _flatten(_cell_at(cells, table.roles.get("name")))
+    quantity, unit, _ = _parse_quantity_cell(_first_line(_cell_at(cells, table.roles.get("qty"))))
+    unit_text = _flatten(_cell_at(cells, table.roles.get("unit")))
     return WorkItem(
         name=name,
         unit=fix_unit(unit_text) or unit_text or unit,
@@ -817,7 +835,7 @@ def _requirement_text(table: _Table) -> str:
     """Строки «параметр: значение» из таблицы требований."""
     lines: list[str] = []
     for cells in table.rows:
-        parts = [cell.strip() for cell in cells if cell.strip()]
+        parts = [_flatten(cell) for cell in cells if _flatten(cell)]
         if len(parts) < 2:
             continue
         lines.append(f"{parts[0]}: {parts[1]}")
@@ -920,7 +938,7 @@ def extract(
             if _is_numbering_row(cells):
                 continue
             if _is_group_row(cells, table.roles.get("name")):
-                text = next(cell for cell in cells if cell)
+                text = _flatten(next(cell for cell in cells if cell))
                 group = text
                 category = _group_category(text)
                 continue
@@ -958,7 +976,7 @@ def _read_machine_table(
         if _is_group_row(cells, table.roles.get("name")):
             continue
 
-        name = _cell_at(cells, table.roles.get("name"))
+        name = _flatten(_cell_at(cells, table.roles.get("name")))
         if not name or _ONLY_DIGITS_RE.fullmatch(name):
             continue
 

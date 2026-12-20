@@ -581,6 +581,7 @@ def test_machines_table_goes_to_machines(tmp_path: Path) -> None:
                 (
                     "№",
                     "Наименование",
+                    "Марка",
                     "Количество",
                     "Область применения",
                 ),
@@ -597,6 +598,7 @@ def test_machines_table_goes_to_machines(tmp_path: Path) -> None:
         ("Автокран", 2),
         ("Бетономешалка", 1),
     ]
+    assert result.machines[0].mark == "Кр-6411"
     assert result.machines[0].purpose == "Подъём тяжёлых конструкций"
     assert result.machines[0].file == "files/spec.docx"
     assert result.machines[0].table == 1

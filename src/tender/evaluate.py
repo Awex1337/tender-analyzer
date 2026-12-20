@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
-from tender.normalize import norm_text, norm_unit
+from tender.normalize import norm_text, norm_unit, numeric_tokens
 from tender.schema import Position, PositionList
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]

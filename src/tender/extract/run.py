@@ -24,7 +24,7 @@ from tender.extract.vor_xlsx import extract as extract_vor
 from tender.export.mat_xlsx import export_mat_xlsx
 from tender.ingest.inventory import DocType, Inventory, load_inventory
 from tender.normalize import norm_text
-from tender.schema import Position, PositionList, save_positions
+from tender.schema import Position, PositionList, SourceRef, save_positions
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
@@ -96,53 +96,39 @@ def _extractor(doc_type: DocType, ext: str):
     return None
 
 
-def _merge_key(position: Position) -> tuple[str, str, str]:
-    """Ключ объединения дубликатов внутри одного документа."""
+def _source_key(source: SourceRef) -> tuple[str, str | None, int | None, int | None, int | None]:
+    """Ключ источника: все поля ``SourceRef``, идентифицирующие расположение."""
+    return (source.file, source.sheet, source.page, source.row, source.table)
+
+
+def _dedup_key(position: Position) -> tuple:
+    """Ключ точного дубликата: имя, марка, единица, количество и все источники."""
     return (
         norm_text(position.name),
         position.mark or "",
         position.unit or "",
-    )
-
-
-def _merge_quantity(left: float | None, right: float | None) -> float | None:
-    """Сумма количеств: ``None`` при отсутствии обоих значений."""
-    if left is None and right is None:
-        return None
-    return (left or 0.0) + (right or 0.0)
-
-
-def _merge_pair(first: Position, second: Position) -> Position:
-    """Объединить две одинаковые позиции: количества складываются, источники объединяются."""
-    return Position(
-        name=first.name,
-        mark=first.mark,
-        gost=first.gost,
-        characteristics=first.characteristics or second.characteristics,
-        quantity=_merge_quantity(first.quantity, second.quantity),
-        unit=first.unit,
-        unit_raw=first.unit_raw,
-        category=first.category or second.category,
-        group=first.group or second.group,
-        section=first.section or second.section,
-        customer_supplied=first.customer_supplied or second.customer_supplied,
-        note=first.note or second.note,
-        sources=[*first.sources, *second.sources],
-        confidence=min(
-            first.confidence if first.confidence is not None else 1.0,
-            second.confidence if second.confidence is not None else 1.0,
-        ),
+        position.quantity,
+        tuple(sorted(_source_key(s) for s in position.sources)),
     )
 
 
 def _dedup(positions: list[Position]) -> list[Position]:
-    """Объединить дубликаты позиций одного документа, сохранив порядок первых вхождений."""
-    merged: dict[tuple[str, str, str], Position] = {}
+    """Удалить точные дубликаты позиций одного документа, сохранив порядок первых вхождений.
+
+    Дубликатом считаются позиции с одинаковыми ``norm_text(name)``, ``mark``,
+    ``unit``, ``quantity`` и полным набором источников (``file``, ``sheet``,
+    ``page``, ``row``, ``table``). Разные строки документа (разные работы ВОР,
+    разные строки таблицы) не объединяются и не суммируются — слиятие происходит
+    на более позднем этапе.
+    """
+    seen: set[tuple] = set()
+    result: list[Position] = []
     for position in positions:
-        key = _merge_key(position)
-        existing = merged.get(key)
-        merged[key] = position if existing is None else _merge_pair(existing, position)
-    return list(merged.values())
+        key = _dedup_key(position)
+        if key not in seen:
+            seen.add(key)
+            result.append(position)
+    return result
 
 
 def _write_json_list(path: Path, items: list[BaseModel]) -> None:

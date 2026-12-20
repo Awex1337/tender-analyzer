@@ -147,10 +147,10 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     """Прогон создаёт positions.json, works.json, machines.json, positions.xlsx и unparsed.md."""
     summary = run_extract(SLUG, None)
 
-    assert summary.positions == 4
-    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 2, "ТЧЗД.docx": 2}
+    assert summary.positions == 5
+    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 3, "ТЧЗД.docx": 2}
     assert summary.report == [
-        "ВОР/ВОР 1.xlsx: 2 позиций",
+        "ВОР/ВОР 1.xlsx: 3 позиций",
         "ТЧЗД.docx: 2 позиций",
     ]
     assert summary.hard_cells == 1
@@ -168,20 +168,24 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     positions = load_positions(work / "positions.json")
     assert positions.tender == SLUG
     assert positions.origin == "pipeline"
+    # Разные строки ВОР с одинаковым материалом не суммируются — каждая строка
+    # остаётся отдельной позицией с исходным количеством.
     assert [position.name for position in positions.positions] == [
+        "Клемма WDU 2,5",
         "Клемма WDU 2,5",
         "Короб металл. 10х10",
         "Шкаф ШЭ",
         "Клемма WDU 2,5",
     ]
-    assert [position.quantity for position in positions.positions] == [138, 12, 2, 118]
+    assert [position.quantity for position in positions.positions] == [118, 20, 12, 2, 118]
     assert positions.positions[0].unit == "шт"
-    # Две строки ВОР дали одну позицию: количества сложены, источники объединены.
-    assert len(positions.positions[0].sources) == 2
+    # Каждая позиция из ВОР имеет один источник (свою строку).
+    assert len(positions.positions[0].sources) == 1
+    assert len(positions.positions[1].sources) == 1
     # Позиция из ТЧЗД.docx не объединена с такой же позицией из ВОР.
-    assert positions.positions[2].quantity == 2
-    assert positions.positions[2].group is None
-    assert positions.positions[3].quantity == 118
+    assert positions.positions[3].quantity == 2
+    assert positions.positions[3].group is None
+    assert positions.positions[4].quantity == 118
 
     works = json.loads((work / "works.json").read_text(encoding="utf-8"))
     assert [work_item["name"] for work_item in works] == [
@@ -268,3 +272,62 @@ def test_missing_inventory_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         run_extract(SLUG, None)
 
     assert str(error.value) == str(tmp_path / "work" / SLUG / "inventory.json")
+
+
+def test_same_material_different_works_not_merged(work: Path) -> None:
+    """Две строки ВОР с одинаковым материалом в разных работах — две отдельные позиции.
+
+    Тест проверяет, что позиции из разных работ ведомости объёмов работ не
+    суммируются и не объединяются, даже если материал одинаковый. Каждая строка
+    ВОР даёт свою позицию с исходным количеством.
+    """
+    summary = run_extract(SLUG, None, only="ВОР/ВОР 1.xlsx")
+
+    positions = load_positions(work / "positions.json")
+    # В книге ВОР три строки с формулами: две с "Клемма WDU 2,5" (разные работы)
+    # и одна с "Короб металл. 10х10". Все три остаются как есть.
+    assert len(positions.positions) == 3
+    assert [position.name for position in positions.positions] == [
+        "Клемма WDU 2,5",
+        "Клемма WDU 2,5",
+        "Короб металл. 10х10",
+    ]
+    assert [position.quantity for position in positions.positions] == [118, 20, 12]
+    # Каждая позиция имеет свой источник (свою строку ВОР).
+    assert len(positions.positions[0].sources) == 1
+    assert len(positions.positions[1].sources) == 1
+    assert positions.positions[0].sources[0].row != positions.positions[1].sources[0].row
+
+
+def test_exact_duplicate_removed(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Точный дубликат (тот же источник, те же значения) удаляется.
+
+    Тест проверяет, что если один и тот же документ даёт две полностью одинаковые
+    позиции (тот же файл, лист, строка, имя, количество), то дубликат удаляется
+    и остаётся одна позиция.
+    """
+    # Подменяем extract_vor так, чтобы он возвращал две одинаковые позиции
+    # с одинаковыми источниками.
+    def fake_extract(doc, path, llm=None):
+        from tender.schema import Position, SourceRef
+
+        source = SourceRef(file="ВОР/ВОР 1.xlsx", sheet="ОПУ", row=5)
+        pos = Position(
+            name="Клемма WDU 2,5",
+            unit="шт",
+            quantity=118,
+            sources=[source],
+        )
+        return ExtractResult(positions=[pos, pos.model_copy()])
+
+    monkeypatch.setattr("tender.extract.run.extract_vor", fake_extract)
+    monkeypatch.setattr("tender.extract.run.extract_docx", lambda doc, path, llm=None: ExtractResult())
+
+    summary = run_extract(SLUG, None)
+
+    positions = load_positions(work / "positions.json")
+    # Две одинаковые позиции схлопнулись в одну.
+    assert len(positions.positions) == 1
+    assert positions.positions[0].name == "Клемма WDU 2,5"
+    assert positions.positions[0].quantity == 118
+    assert summary.positions == 1

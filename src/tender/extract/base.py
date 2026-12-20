@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from tender.schema import Position
 
-__all__ = ["ExtractResult", "HardCell", "WorkItem", "snippet"]
+__all__ = ["ExtractResult", "HardCell", "MachineItem", "WorkItem", "snippet"]
 
 # Максимальная длина сниппета в ``SourceRef``.
 _SNIPPET_LIMIT = 300
@@ -42,12 +42,25 @@ class WorkItem(BaseModel):
     materials_ref: list[int] = Field(default_factory=list)
 
 
+class MachineItem(BaseModel):
+    """Строка таблицы машин и механизмов (не поставка, а привлечённая техника)."""
+
+    name: str
+    mark: str | None = None
+    quantity: float | None = None
+    purpose: str | None = None
+    file: str = ""
+    table: int | None = None
+    row: int | None = None
+
+
 class ExtractResult(BaseModel):
     """Результат разбора одного документа пакета тендера."""
 
     positions: list[Position] = Field(default_factory=list)
     hard_cells: list[HardCell] = Field(default_factory=list)
     works: list[WorkItem] = Field(default_factory=list)
+    machines: list[MachineItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

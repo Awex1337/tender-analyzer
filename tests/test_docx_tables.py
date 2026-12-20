@@ -13,6 +13,11 @@ from tender.normalize import norm_unit
 from tender.schema import Category
 
 
+def _multi_cell(*lines: str) -> str:
+    """Ячейка с несколькими строками текста."""
+    return "\n".join(lines)
+
+
 def make_doc(rel_path: str) -> DocumentRecord:
     """Запись описи документа с заполненными обязательными полями."""
     return DocumentRecord(
@@ -379,6 +384,263 @@ def test_mark_column_wins_over_params_column(tmp_path: Path) -> None:
     position = result.positions[0]
     assert position.mark == "ШЭ-220"
     assert position.characteristics == "0,4 кВ, до 630 А"
+
+
+def test_multi_line_quantity_with_matching_names(tmp_path: Path) -> None:
+    """Строки количеств сопоставляются со строками наименований построчно."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                (
+                    "1",
+                    _multi_cell("Кабель ВВГнг 3х2,5", "Кабель ВВГнг 4х2,5"),
+                    "м",
+                    _multi_cell("120", "80"),
+                ),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [(position.name, position.quantity) for position in result.positions] == [
+        ("Кабель ВВГнг 3х2,5", 120),
+        ("Кабель ВВГнг 4х2,5", 80),
+    ]
+    assert [position.unit for position in result.positions] == ["м", "м"]
+    assert result.warnings == []
+
+
+def test_multi_line_quantity_with_common_prefix(tmp_path: Path) -> None:
+    """Строк наименований на одну больше: первая общая и оканчивается на двоеточие."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                (
+                    "1",
+                    _multi_cell(
+                        "Кабель силовой:",
+                        "- ВВГнг 3х2,5",
+                        "- ВВГнг 4х2,5",
+                    ),
+                    "м",
+                    _multi_cell("120", "80"),
+                ),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [(position.name, position.quantity) for position in result.positions] == [
+        ("Кабель силовой ВВГнг 3х2,5", 120),
+        ("Кабель силовой ВВГнг 4х2,5", 80),
+    ]
+
+
+def test_multi_line_quantity_per_line_unit(tmp_path: Path) -> None:
+    """Единица измерения берётся из соответствующей строки колонки единиц."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                (
+                    "1",
+                    _multi_cell("Кабель ВВГнг 3х2,5", "Светильник СП 51"),
+                    _multi_cell("м", "шт"),
+                    _multi_cell("120", "8"),
+                ),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [(position.unit, position.quantity) for position in result.positions] == [
+        ("м", 120),
+        ("шт", 8),
+    ]
+
+
+def test_multi_line_quantity_mismatch_gives_one_position(tmp_path: Path) -> None:
+    """Количеств больше, чем наименований: позиция одна, количество неизвестно."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                (
+                    "1",
+                    "Кабель ВВГнг 3х2,5",
+                    "м",
+                    _multi_cell("120", "80", "40"),
+                ),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.name == "Кабель ВВГнг 3х2,5"
+    assert position.quantity is None
+    assert position.confidence == 0.5
+    assert position.note is not None
+    assert "120" in position.note
+    assert "80" in position.note
+    assert result.warnings == [
+        "таблица 1, строка 2: несколько количеств, не удалось сопоставить с наименованиями"
+    ]
+
+
+def test_numbers_on_different_lines_are_not_glued(tmp_path: Path) -> None:
+    """Перенос строки внутри ячейки не склеивает числа в одно количество."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                ("1", "Клемма WDU 2,5", "шт", _multi_cell("118", "на стеллажах")),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert len(result.positions) == 1
+    position = result.positions[0]
+    assert position.quantity == 118
+    assert position.unit == norm_unit("шт")
+
+
+def test_work_row_goes_to_works(tmp_path: Path) -> None:
+    """Строка «Монтаж кабеля…» — работа, а не позиция."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                ("1", "Монтаж кабеля ВВГнг 3х2,5", "м", "120"),
+                ("2", "Шкаф ШЭ", "шт", "2"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [position.name for position in result.positions] == ["Шкаф ШЭ"]
+    assert [work.name for work in result.works] == ["Монтаж кабеля ВВГнг 3х2,5"]
+    assert result.works[0].quantity == 120
+    assert result.works[0].unit == "м"
+    assert result.works[0].file == "files/spec.docx"
+    assert result.works[0].row == 2
+
+
+def test_device_and_installation_names_stay_positions(tmp_path: Path) -> None:
+    """«Устройство» и «Установка» в наименовании не делают строку работой."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во"),
+                ("1", "Устройство комплектное переносное", "шт", "2"),
+                ("2", "Установка пожаротушения", "компл", "1"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [position.name for position in result.positions] == [
+        "Устройство комплектное переносное",
+        "Установка пожаротушения",
+    ]
+    assert result.works == []
+
+
+def test_machines_table_goes_to_machines(tmp_path: Path) -> None:
+    """Таблица машин и механизмов не даёт позиций."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                (
+                    "№",
+                    "Наименование",
+                    "Количество",
+                    "Область применения",
+                ),
+                ("1", "Автокран", "Кр-6411", "2", "Подъём тяжёлых конструкций"),
+                ("2", "Бетономешалка", "", "1", "Приготовление раствора"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert result.positions == []
+    assert [(machine.name, machine.quantity) for machine in result.machines] == [
+        ("Автокран", 2),
+        ("Бетономешалка", 1),
+    ]
+    assert result.machines[0].purpose == "Подъём тяжёлых конструкций"
+    assert result.machines[0].file == "files/spec.docx"
+    assert result.machines[0].table == 1
+    assert result.machines[0].row == 2
+
+
+def test_machines_table_with_purpose_column(tmp_path: Path) -> None:
+    """Колонка «Назначение» тоже помечает таблицу как таблицу машин."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Кол-во", "Назначение"),
+                ("1", "Бульдозер", "1", "Разработка грунта"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert result.positions == []
+    assert len(result.machines) == 1
+    assert result.machines[0].name == "Бульдозер"
+    assert result.machines[0].purpose == "Разработка грунта"
+
+
+def test_machines_table_with_unit_column_is_positional(tmp_path: Path) -> None:
+    """Колонка единиц измерения делает таблицу позиционной, а не таблицей машин."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№", "Наименование", "Ед. изм.", "Кол-во", "Назначение"),
+                ("1", "Шкаф ШЭ", "шт", "2", "Для управления"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert result.machines == []
+    assert [position.name for position in result.positions] == ["Шкаф ШЭ"]
 
 
 def test_merged_header_cells_give_one_role(tmp_path: Path) -> None:

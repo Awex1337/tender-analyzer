@@ -17,7 +17,7 @@ from docx.text.paragraph import Paragraph
 from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
 
-from tender.extract.base import ExtractResult, snippet
+from tender.extract.base import ExtractResult, MachineItem, WorkItem, snippet
 from tender.extract.vor_formula import U, fix_unit
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
@@ -37,6 +37,19 @@ _QTY_KEYWORDS = ("кол-во", "кол во", "количеств", "кол")
 _NOTE_KEYWORDS = ("примечан",)
 _MARK_KEYWORDS = ("марк", "обозначен", "тип")
 _PARAMS_KEYWORDS = ("характеристик", "основные параметр", "тип оборудован")
+
+# Колонки таблицы машин и механизмов: «область применения» и «назначение».
+_PURPOSE_KEYWORDS = ("област", "назначен")
+
+# Слова-начала наименования работы: такая строка — работа, а не позиция.
+_WORK_WORDS = (
+    "прокладка",
+    "монтаж",
+    "демонтаж",
+    "укладка",
+    "засыпка",
+    "разработка",
+)
 
 # Короткие ключевые слова: ищутся только как отдельные слова простой формы
 # заголовка, никогда как подстрока и никогда в сжатой форме.
@@ -69,8 +82,22 @@ _SECTION_LIMIT = 200
 # Строка, состоящая только из цифр и разделителей (нумерация строк).
 _ONLY_DIGITS_RE = re.compile(r"[\d\s.,]+")
 
-# Количество в ячейке: число, за которым идёт остаток текста.
-_QTY_RE = re.compile(r"\s*(\d[\d\s]*(?:[.,]\d+)?)\s*(.*)$", re.S)
+# Количество в одной строке ячейки: число, за которым идёт остаток текста.
+# Внутри числа допустимы только пробел и неразрывный пробел: перенос строки
+# separates два разных количества и склеивать их в одно нельзя.
+_QTY_RE = re.compile(r"\s*(\d[\d \xa0]*(?:[.,]\d+)?)\s*(.*)$", re.S)
+
+# Число в начале строки ячейки: «123 м» или «118 шт. на стеллажах».
+_LINE_QTY_RE = re.compile(r"^\s*(\d[\d \xa0]*(?:[.,]\d+)?)")
+
+# Число, записанное построчно: каждая строка даёт своё количество.
+_MULTI_QTY_RE = re.compile(r"^\s*\d[\d \xa0]*(?:[.,]\d+)?")
+
+# Общий префикс наименования: строка, оканчивающаяся на двоеточие.
+_COMMON_PREFIX_RE = re.compile(r"[:：]\s*$")
+
+# Маркер списка в строке наименования: «- Кабель ВВГнг 3х2,5».
+_LIST_MARKER_RE = re.compile(r"^[-–—*]\s*")
 
 # Единица измерения в начале остатка после числа.
 _UNIT_RE = re.compile(r"(" + U + r"|компл\w*|элемент\w*)\.?")
@@ -99,7 +126,16 @@ _DESIGNATION_LIMIT = 60
 _Role = str
 
 # Порядок проверки ролей: одна колонка получает ровно одну роль.
-_ROLE_ORDER: tuple[str, ...] = ("dismantle", "name", "unit", "qty", "note", "mark", "params")
+_ROLE_ORDER: tuple[str, ...] = (
+    "dismantle",
+    "name",
+    "unit",
+    "qty",
+    "note",
+    "mark",
+    "params",
+    "purpose",
+)
 
 
 class _Table(BaseModel):
@@ -230,7 +266,20 @@ def _role_matches(role: str, header: str) -> bool:
         return _is_qty_header(header)
     if role == "mark":
         return _is_mark_header(header)
+    if role == "purpose":
+        return _is_purpose_header(header)
     return _match_role(header, _ROLE_KEYWORDS[role])
+
+
+def _is_purpose_header(header: str) -> bool:
+    """Колонка назначения: «область применения» или «назначение».
+
+    «Область» считается ролью назначения только вместе со стемом «применен»,
+    иначе колонка «область поставки» принималась бы за назначение машины.
+    """
+    if _match_role(header, ("назначен",)):
+        return True
+    return _match_role(header, ("област",)) and _match_role(header, ("применен",))
 
 
 def _is_requirement_header(header: list[str]) -> bool:
@@ -327,8 +376,17 @@ def _group_category(text: str) -> Category | None:
     return None
 
 
-def _parse_quantity(cell: str) -> tuple[float | None, str | None, str | None]:
-    """Разобрать ячейку количества: ``(quantity, unit, note)``."""
+def _to_number(text: str) -> float:
+    """Число из текста ячейки: пробелы убраны, запятая заменена точкой."""
+    return float(re.sub(r"\s+", "", text).replace(",", "."))
+
+
+def _parse_quantity_cell(cell: str) -> tuple[float | None, str | None, str | None]:
+    """Разобрать ячейку количества: ``(quantity, unit, note)``.
+
+    Числа на разных строках ячейки не склеиваются: разбирается только первая
+    строка, а многострочные количества обрабатываются отдельно.
+    """
     text = cell.strip()
     if not text:
         return None, None, None
@@ -337,7 +395,7 @@ def _parse_quantity(cell: str) -> tuple[float | None, str | None, str | None]:
     if match is None:
         return None, None, text.strip(_NOTE_TRIM_CHARS) or None
 
-    quantity = float(re.sub(r"\s+", "", match.group(1)).replace(",", "."))
+    quantity = _to_number(match.group(1))
     rest = match.group(2).strip()
     if not rest:
         return quantity, None, None
@@ -350,6 +408,106 @@ def _parse_quantity(cell: str) -> tuple[float | None, str | None, str | None]:
     unit = "шт" if token.startswith("элемент") else fix_unit(token)
     tail = rest[unit_match.end() :].strip(_NOTE_TRIM_CHARS)
     return quantity, unit, tail or None
+
+
+def _cell_lines(cell: str) -> list[str]:
+    """Непустые строки ячейки без обрамляющих пробелов."""
+    return [line.strip() for line in cell.splitlines() if line.strip()]
+
+
+def _line_quantity(line: str) -> float | None:
+    """Количество в начале строки ячейки или ``None``, если строка не числовая."""
+    match = _LINE_QTY_RE.match(line)
+    return None if match is None else _to_number(match.group(1))
+
+
+def _is_quantity_line(line: str) -> bool:
+    """Строка ячейки начинается с числа."""
+    return _MULTI_QTY_RE.match(line) is not None
+
+
+def _split_quantity_lines(cell: str) -> list[float] | None:
+    """Количества всех строк ячейки; ``None``, если числовых строк меньше двух."""
+    quantities = [
+        quantity
+        for quantity in (_line_quantity(line) for line in _cell_lines(cell))
+        if quantity is not None
+    ]
+    return quantities if len(quantities) >= 2 else None
+
+
+def _split_name_lines(cell: str) -> list[str]:
+    """Непустые строки ячейки наименования с снятым маркером списка."""
+    return [
+        _LIST_MARKER_RE.sub("", line).strip()
+        for line in _cell_lines(cell)
+        if _LIST_MARKER_RE.sub("", line).strip()
+    ]
+
+
+def _unit_of_line(line: str) -> str | None:
+    """Единица измерения из строки ячейки единиц измерения."""
+    rest = _LINE_QTY_RE.sub("", line, count=1).strip()
+    if not rest:
+        return None
+    match = _UNIT_RE.match(rest)
+    if match is None:
+        return None
+    token = match.group(1)
+    return "шт" if token.startswith("элемент") else fix_unit(token)
+
+
+def _match_name_lines(
+    name_lines: list[str], count: int
+) -> list[str] | None:
+    """Сопоставить строки наименования со строками количеств.
+
+    Возвращается либо ``count`` наименований (по одному на количество), либо
+    ``None``, если сопоставить не удалось.
+    """
+    if len(name_lines) == count:
+        return name_lines
+    if len(name_lines) != count + 1:
+        return None
+    if not _COMMON_PREFIX_RE.search(name_lines[0]):
+        return None
+
+    prefix = _COMMON_PREFIX_RE.sub("", name_lines[0]).strip()
+    if not prefix:
+        return None
+    return [f"{prefix} {line}" for line in name_lines[1:]]
+
+
+def _parse_quantity_lines(
+    qty_cell: str,
+    name_cell: str,
+    unit_cell: str,
+    unit: str | None,
+) -> tuple[list[tuple[float | None, str | None]], str | None]:
+    """Разобрать многострочную ячейку количества.
+
+    Returns:
+        Кортеж из списка пар ``(quantity, unit)`` — по одной на сопоставленное
+        наименование — и текста количеств, который не удалось сопоставить.
+    """
+    quantities = _split_quantity_lines(qty_cell)
+    if quantities is None:
+        return [], None
+
+    name_lines = _split_name_lines(name_cell)
+    matched = _match_name_lines(name_lines, len(quantities))
+    if matched is None:
+        return [], " ".join(_cell_lines(qty_cell))
+
+    unit_lines = _cell_lines(unit_cell)
+    per_line = len(unit_lines) == len(quantities)
+    return [
+        (
+            quantity,
+            _unit_of_line(unit_lines[index]) if per_line else unit,
+        )
+        for index, quantity in enumerate(quantities)
+    ], None
 
 
 def _flatten(text: str) -> str:
@@ -379,6 +537,64 @@ def _unique_cells(cells: list[str]) -> list[str]:
     return seen
 
 
+def _is_work_name(name: str) -> bool:
+    """Наименование начинается со слова-работы («монтаж», «прокладка» и так далее).
+
+    Слова «установка» и «устройство» в списке намеренно нет: ими называют и
+    оборудование («Устройство комплектное переносное», «Установка пожаротушения»).
+    """
+    normalized = norm_text(name)
+    return any(
+        normalized.startswith(word) for word in _WORK_WORDS
+    )
+
+
+def _is_machine_table(roles: dict[str, int]) -> bool:
+    """Таблица машин и механизмов: есть колонка назначения и нет колонки единиц.
+
+    Колонка назначения — «область применения» (стемы «област» и «применен»)
+    либо «назначение» (стем «назначен»).
+    """
+    if "unit" in roles:
+        return False
+    purpose = roles.get("purpose")
+    return purpose is not None
+
+
+def _cell_at(cells: list[str], index: int | None) -> str:
+    """Значение ячейки ``index``; отсутствующая колонка даёт пустую строку."""
+    if index is None or index >= len(cells):
+        return ""
+    return cells[index].strip()
+
+
+def _machine_from_row(
+    doc: DocumentRecord,
+    table: _Table,
+    row_index: int,
+    cells: list[str],
+) -> MachineItem | None:
+    """Собрать строку таблицы машин; ``None`` — строка машиной не является."""
+    name_index = table.roles.get("name")
+    name = _cell_at(cells, name_index)
+    if not name or _ONLY_DIGITS_RE.fullmatch(name):
+        return None
+
+    mark = _flatten(_cell_at(cells, table.roles.get("mark"))) or None
+    quantity, _, _ = _parse_quantity_cell(_cell_at(cells, table.roles.get("qty")))
+    purpose = _flatten(_cell_at(cells, table.roles.get("purpose"))) or None
+
+    return MachineItem(
+        name=name,
+        mark=mark,
+        quantity=quantity,
+        purpose=purpose,
+        file=doc.path,
+        table=table.number,
+        row=row_index,
+    )
+
+
 def _position_from_row(
     doc: DocumentRecord,
     table: _Table,
@@ -386,53 +602,130 @@ def _position_from_row(
     cells: list[str],
     group: str | None,
     category: Category | None,
-) -> Position | None:
-    """Собрать позицию из строки данных; ``None`` — строка позицией не является."""
-    name_index = table.roles.get("name")
-    name = cells[name_index].strip() if name_index is not None and name_index < len(cells) else ""
-    if not name or _ONLY_DIGITS_RE.fullmatch(name):
-        return None
+) -> tuple[list[Position], list[WorkItem], str | None]:
+    """Собрать позиции и работы из строки данных.
 
-    quantity: float | None = None
-    unit: str | None = None
-    mark: str | None = None
-    notes: list[str] = []
-    characteristics: str | None = None
+    Returns:
+        Кортеж из позиций строки, работ строки и текста предупреждения (или
+        ``None``). Пустой список позиций означает, что строка позицией не является.
+    """
+    name_index = table.roles.get("name")
+    name = _cell_at(cells, name_index)
+    if not name or _ONLY_DIGITS_RE.fullmatch(name):
+        return [], [], None
+
+    if _is_work_name(name):
+        return [], [_work_from_row(doc, table, row_index, cells)], None
 
     qty_index = table.roles.get("qty")
-    if qty_index is not None and qty_index < len(cells):
-        quantity, unit, note = _parse_quantity(cells[qty_index])
+    unit_index = table.roles.get("unit")
+    qty_cell = _cell_at(cells, qty_index)
+    unit_cell = _cell_at(cells, unit_index)
+
+    unit: str | None = None
+    fixed_unit = fix_unit(unit_cell)
+    if fixed_unit:
+        unit = fixed_unit
+
+    quantity: float | None = None
+    notes: list[str] = []
+    quantity_note: str | None = None
+    confidence = 0.85
+
+    parsed, quantity_note = _parse_quantity_lines(
+        qty_cell, _cell_at(cells, name_index), unit_cell, unit
+    )
+    if quantity_note is not None:
+        # Несколько количеств не сопоставлены с наименованиями: позиция одна,
+        # количество неизвестно, а текст количеств уходит в примечание.
+        quantity = None
+        notes.append(quantity_note)
+        confidence = 0.5
+    elif parsed:
+        # Многострочное количество: каждая строка даёт свою позицию.
+        positions = [
+            _build_position(
+                doc,
+                table,
+                row_index,
+                cells,
+                group,
+                category,
+                name,
+                line_quantity,
+                line_unit or unit,
+                notes,
+            )
+            for line_quantity, line_unit in parsed
+        ]
+        return positions, [], None
+    else:
+        quantity, _, note = _parse_quantity_cell(qty_cell)
         if note:
             notes.append(note)
 
-    unit_index = table.roles.get("unit")
-    if unit_index is not None and unit_index < len(cells):
-        fixed = fix_unit(cells[unit_index])
-        if fixed:
-            unit = fixed
+    mark: str | None = None
+    characteristics: str | None = None
 
     note_index = table.roles.get("note")
-    if note_index is not None and note_index < len(cells) and cells[note_index]:
-        notes.append(cells[note_index].strip())
+    note_text = _cell_at(cells, note_index)
+    if note_text:
+        notes.append(note_text)
 
     dismantle_index = table.roles.get("dismantle")
-    if dismantle_index is not None and dismantle_index < len(cells) and cells[dismantle_index]:
-        notes.append(f"демонтируемое: {cells[dismantle_index].strip()}")
+    dismantle_text = _cell_at(cells, dismantle_index)
+    if dismantle_text:
+        notes.append(f"демонтируемое: {dismantle_text}")
 
     mark_index = table.roles.get("mark")
-    if mark_index is not None and mark_index < len(cells) and cells[mark_index]:
-        mark = _flatten(cells[mark_index]) or None
+    mark_text = _cell_at(cells, mark_index)
+    if mark_text:
+        mark = _flatten(mark_text) or None
 
     params_index = table.roles.get("params")
-    if params_index is not None and params_index < len(cells) and cells[params_index]:
-        value = cells[params_index].strip()
+    params_text = _cell_at(cells, params_index)
+    if params_text:
         # Без колонки марки короткое обозначение уходит в марку и не дублируется
         # в характеристиках.
-        if mark is None and _looks_like_designation(value):
-            mark = _flatten(value)
+        if mark is None and _looks_like_designation(params_text):
+            mark = _flatten(params_text)
         else:
-            characteristics = value
+            characteristics = params_text
 
+    position = _build_position(
+        doc,
+        table,
+        row_index,
+        cells,
+        group,
+        category,
+        name,
+        quantity,
+        unit,
+        notes,
+        mark=mark,
+        characteristics=characteristics,
+        confidence=confidence,
+    )
+    return [position], [], None
+
+
+def _build_position(
+    doc: DocumentRecord,
+    table: _Table,
+    row_index: int,
+    cells: list[str],
+    group: str | None,
+    category: Category | None,
+    name: str,
+    quantity: float | None,
+    unit: str | None,
+    notes: list[str],
+    mark: str | None = None,
+    characteristics: str | None = None,
+    confidence: float = 0.85,
+) -> Position:
+    """Собрать :class:`~tender.schema.Position` из разобранных частей строки."""
     return Position(
         name=name,
         mark=mark,
@@ -451,7 +744,27 @@ def _position_from_row(
                 snippet=snippet(" | ".join(_unique_cells(cells))),
             )
         ],
-        confidence=0.85,
+        confidence=confidence,
+    )
+
+
+def _work_from_row(
+    doc: DocumentRecord,
+    table: _Table,
+    row_index: int,
+    cells: list[str],
+) -> WorkItem:
+    """Собрать работу из строки данных таблицы."""
+    name = _cell_at(cells, table.roles.get("name"))
+    quantity, unit, _ = _parse_quantity_cell(_cell_at(cells, table.roles.get("qty")))
+    unit_text = _cell_at(cells, table.roles.get("unit"))
+    return WorkItem(
+        name=name,
+        unit=fix_unit(unit_text) or unit_text or unit,
+        quantity=quantity,
+        file=doc.path,
+        section=table.heading,
+        row=row_index,
     )
 
 
@@ -556,12 +869,23 @@ def extract(
     tables = _read_tables(document, None)
 
     positions: list[Position] = []
+    works: list[WorkItem] = []
+    machines: list[MachineItem] = []
+    warnings: list[str] = []
     built: dict[int, list[Position]] = {}
     group: str | None = None
     category: Category | None = None
 
     for table in tables:
-        if table.is_requirement or "name" not in table.roles or "qty" not in table.roles:
+        if table.is_requirement or "name" not in table.roles:
+            continue
+
+        if _is_machine_table(table.roles):
+            table_machines = _read_machine_table(doc, table, warnings)
+            machines.extend(table_machines)
+            continue
+
+        if "qty" not in table.roles:
             continue
 
         table_positions: list[Position] = []
@@ -574,12 +898,76 @@ def extract(
                 group = text
                 category = _group_category(text)
                 continue
-            position = _position_from_row(doc, table, row_index, cells, group, category)
-            if position is not None:
-                table_positions.append(position)
+            row_positions, row_works, warning = _position_from_row(
+                doc, table, row_index, cells, group, category
+            )
+            table_positions.extend(row_positions)
+            works.extend(row_works)
+            if warning is not None:
+                warnings.append(warning)
 
         built[table.number] = table_positions
         positions.extend(table_positions)
 
     _apply_requirements(tables, built)
-    return ExtractResult(positions=positions)
+    return ExtractResult(
+        positions=positions, works=works, machines=machines, warnings=warnings
+    )
+
+
+def _read_machine_table(
+    doc: DocumentRecord, table: _Table, warnings: list[str]
+) -> list[MachineItem]:
+    """Прочитать таблицу машин и механизмов: строки уходят в ``machines``.
+
+    Многострочные количества в такой таблице не сопоставляются с наименованиями
+    построчно: каждая строка даёт одну машину, а весь текст количеств уходит в
+    предупреждение, если сопоставить его не удалось.
+    """
+    machines: list[MachineItem] = []
+    for offset, cells in enumerate(table.rows):
+        row_index = table.first_row_index + offset
+        if _is_numbering_row(cells):
+            continue
+        if _is_group_row(cells, table.roles.get("name")):
+            continue
+
+        name = _cell_at(cells, table.roles.get("name"))
+        if not name or _ONLY_DIGITS_RE.fullmatch(name):
+            continue
+
+        qty_cell = _cell_at(cells, table.roles.get("qty"))
+        quantities = _split_quantity_lines(qty_cell)
+        if quantities is None:
+            machine = _machine_from_row(doc, table, row_index, cells)
+            if machine is not None:
+                machines.append(machine)
+            continue
+
+        name_lines = _split_name_lines(name)
+        matched = _match_name_lines(name_lines, len(quantities))
+        if matched is None:
+            warnings.append(
+                f"таблица {table.number}, строка {row_index}: "
+                "несколько количеств, не удалось сопоставить с наименованиями"
+            )
+            machine = _machine_from_row(doc, table, row_index, cells)
+            if machine is not None:
+                machines.append(machine)
+            continue
+
+        mark = _flatten(_cell_at(cells, table.roles.get("mark"))) or None
+        purpose = _flatten(_cell_at(cells, table.roles.get("purpose"))) or None
+        for line_name, quantity in zip(matched, quantities):
+            machines.append(
+                MachineItem(
+                    name=line_name,
+                    mark=mark,
+                    quantity=quantity,
+                    purpose=purpose,
+                    file=doc.path,
+                    table=table.number,
+                    row=row_index,
+                )
+            )
+    return machines

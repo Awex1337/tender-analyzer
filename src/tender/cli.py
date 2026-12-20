@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tender.config import data_dir, gold_dir, llm_cache_dir, llm_settings, work_dir
 from tender.evaluate import evaluate, report_markdown
-from tender.extract import run_extract
+from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
 from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
@@ -84,6 +84,7 @@ def _run_legacy(args: argparse.Namespace) -> int:
 def _run_extract(args: argparse.Namespace) -> int:
     """Extract positions from the tender package using the inventory."""
     slug = args.tender
+    wd = work_dir(slug)
     llm = None
     if args.no_llm:
         print("LLM отключён")

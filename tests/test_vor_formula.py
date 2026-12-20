@@ -167,6 +167,57 @@ def test_raw_is_the_cleaned_element() -> None:
     assert not raw.startswith((" ", ",", "\t", "\n", "\xa0"))
 
 
+def test_lowercase_continuation_is_joined() -> None:
+    """Характеристика со строчной буквы присоединяется к предыдущей позиции."""
+    result = parse_formula(
+        "Лежни железобетонные ЛЖ-1,6, бетон B15, объем 0,17 м3, "
+        "расход арматуры 44,1 кг - 8 шт"
+    )
+
+    assert len(result.items) == 1
+    item = result.items[0]
+    assert item.name.startswith("Лежни железобетонные ЛЖ-1,6")
+    assert item.quantity == 8.0
+    assert item.unit == norm_unit("шт")
+    assert result.leftovers == []
+
+
+def test_lowercase_continuation_without_quantity_stays_separate() -> None:
+    """Кусок со строчной буквы без количества не присоединяется."""
+    result = parse_formula("Кабель ВВГ 3х2,5 - 10 м, прочие материалы по месту")
+
+    assert len(result.items) == 1
+    assert result.items[0].quantity == 10.0
+    assert result.leftovers == ["прочие материалы по месту"]
+
+
+def test_lowercase_continuation_after_dash_stays_separate() -> None:
+    """Позиция с количеством через тире не поглощает следующий кусок."""
+    result = parse_formula("кабель ВВГ - 10 м, провод ПуГВ - 5 м")
+
+    assert len(result.items) == 2
+    assert [item.quantity for item in result.items] == [10.0, 5.0]
+
+
+def test_generic_prefix_is_not_duplicated() -> None:
+    """Обобщающее слово префикса не добавляется, если оно уже есть в наименовании."""
+    result = parse_formula("Реле промежуточные: РП-18 - 6 шт., Реле указательное РУ21/1 - 36 шт.")
+
+    assert len(result.items) == 2
+    assert [item.name for item in result.items] == [
+        "Реле промежуточные РП-18",
+        "Реле указательное РУ21/1",
+    ]
+
+
+def test_generic_prefix_is_added_when_name_differs() -> None:
+    """Префикс добавляется, когда наименование его не дублирует."""
+    result = parse_formula("Кабель: ВВГ 3х2,5 - 10 м")
+
+    assert len(result.items) == 1
+    assert result.items[0].name == "Кабель ВВГ 3х2,5"
+
+
 def test_fix_unit() -> None:
     """Приведение написаний единиц измерения к канонической форме."""
     assert fix_unit("м.п.") == norm_unit("м")

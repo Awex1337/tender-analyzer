@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from tender.normalize import norm_unit
 
-__all__ = ["FormulaItem", "FormulaResult", "fix_unit", "parse_formula"]
+__all__ = ["FormulaItem", "FormulaResult", "fix_unit", "parse_formula", "U", "SPLIT_RE", "QTY_RE"]
 
 # Единицы измерения, которые встречаются в свободных строках перечня.
 U = r"(?:шт|п\.?\s*м|м\.?\s*п|м3|м2|м³|м²|м|кг|т\.?\s*н|тн|т|компл|км|л)"
@@ -28,7 +28,7 @@ SPLIT_RE = re.compile(
 
 # Количество с единицей измерения в конце элемента: «- 6560 м.п.», «V = 158.16 м3».
 QTY_RE = re.compile(
-    r"(?:\s[-–—]\s*|\sV\s*=\s*|\s)(\d[\d\s]*(?:[.,]\d+)?)\s*(" + U + r")\.?\s*$"
+    r"(?:\s[-–—]\s*|\sV\s*=\s*|\s)(\d[\d \u00a0]*(?:[.,]\d+)?)\s*(" + U + r")\.?\s*$"
 )
 
 # Строка, состоящая только из цифр и пробелов (например, «1 2 3 4 5 6»).
@@ -55,6 +55,12 @@ _ELEMENT_TRIM = " \t\r\n\xa0\f\v,;"
 
 # Символы, удаляемые с конца кода документа в «согласно <код>».
 _CODE_TRIM = ".,;"
+
+# Тире, отделяющее количество от наименования.
+_DASHES = "-–—"
+
+# Число букв в начале слова, по которым сравниваютсяgeneric-наименования.
+_GENERIC_PREFIX_LEN = 4
 
 # Приведение написания единицы измерения к ключу справочника.
 _UNIT_KEYS: dict[str, str] = {
@@ -100,15 +106,57 @@ def fix_unit(raw: str | None) -> str | None:
     return norm_unit(_UNIT_KEYS.get(key, key))
 
 
-def _split_body(body: str) -> list[str]:
-    """Разбить строку на элементы: единица измерения остаётся в левой части."""
-    elements: list[str] = []
+def _split_body(body: str) -> list[tuple[str, int]]:
+    """Разбить строку на элементы: ``(текст, конец)``; единица остаётся в тексте.
+
+    Конец элемента нужен, чтобы проверить, заканчивается ли присоединённый кусок
+    количеством с единицей измерения.
+    """
+    parts: list[tuple[str, int]] = []
     start = 0
     for match in SPLIT_RE.finditer(body):
-        elements.append(body[start : match.end(1)])
+        parts.append((body[start : match.end(1)], match.end()))
         start = match.end()
-    elements.append(body[start:])
-    return elements
+    parts.append((body[start:], len(body)))
+    return parts
+
+
+def _starts_lowercase(text: str) -> bool:
+    """True, когда первое буквенное слово элемента начинается со строчной буквы."""
+    for char in text:
+        if char.isalpha():
+            return char.islower()
+        if char.isdigit():
+            return False
+    return False
+
+
+def _has_dash_quantity(text: str) -> bool:
+    """True, когда количество в ``text`` записано через тире («- 10 м»)."""
+    match = QTY_RE.search(text)
+    return match is not None and match.group(0).lstrip().startswith(_DASHES)
+
+
+def _join_continuations(parts: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Присоединить куски, продолжающие предыдущую позицию строчной буквой.
+
+    Кусок присоединяется через ``", "``, только если у предыдущего элемента
+    количество записано без тире (характеристика вида «объем 0,17 м3») и
+    присоединённый текст сам заканчивается количеством с единицей измерения.
+    """
+    joined: list[tuple[str, int]] = []
+    for text, end in parts:
+        if (
+            joined
+            and _starts_lowercase(text)
+            and not _has_dash_quantity(joined[-1][0])
+            and QTY_RE.search(text[:end]) is not None
+        ):
+            previous, previous_end = joined[-1]
+            joined[-1] = (f"{previous}, {text}", end)
+        else:
+            joined.append((text, end))
+    return joined
 
 
 def _clean_name(name: str) -> tuple[str, str | None]:
@@ -123,6 +171,22 @@ def _clean_name(name: str) -> tuple[str, str | None]:
     name = _INCL_RE.sub(" ", name)
     name = _SPACES_RE.sub(" ", name).strip(_TRIM_CHARS)
     return name, note
+
+
+def _generic_prefix(prefix: str, name: str) -> bool:
+    """True, когда наименование элемента дублирует обобщающее слово префикса.
+
+    Слова сравниваются по первым :data:`_GENERIC_PREFIX_LEN` буквам без учёта
+    регистра: «Реле промежуточные: Реле указательное РУ21/1» не получает префикс.
+    """
+    prefix_word = next((word for word in prefix.split() if word.isalpha()), "")
+    name_word = next((word for word in name.split() if word.isalpha()), "")
+    if not prefix_word or not name_word:
+        return False
+    return (
+        prefix_word[:_GENERIC_PREFIX_LEN].casefold()
+        == name_word[:_GENERIC_PREFIX_LEN].casefold()
+    )
 
 
 def _parse_element(element: str) -> tuple[FormulaItem | None, str | None]:
@@ -184,10 +248,10 @@ def parse_formula(text: str) -> FormulaResult:
     items: list[FormulaItem] = []
     leftovers: list[str] = []
 
-    for element in _split_body(body):
+    for element, _ in _join_continuations(_split_body(body)):
         item, leftover = _parse_element(element)
         if item is not None:
-            if prefix:
+            if prefix and not _generic_prefix(prefix, item.name):
                 item.name = f"{prefix} {item.name}"
             items.append(item)
         elif leftover is not None:

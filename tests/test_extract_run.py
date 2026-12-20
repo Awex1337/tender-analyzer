@@ -10,6 +10,7 @@ import openpyxl
 import pytest
 from docx import Document
 
+from tender.extract.base import ExtractResult
 from tender.extract.run import NoInventoryError, run_extract
 from tender.ingest.inventory import (
     DocType,
@@ -34,6 +35,14 @@ HEADER = (
 
 SECTION = "Раздел 1. Монтажные работы"
 
+# Заголовки таблицы машин и механизмов в книге ВОР.
+MACHINE_HEADER = (
+    "№ пп",
+    "Наименование машин и механизмов",
+    "Кол-во",
+    "Назначение",
+)
+
 # Заголовки таблицы требований Word-документа.
 DOCX_HEADER = ("№", "Наименование", "Ед. изм.", "Кол-во", "Примечание")
 
@@ -56,7 +65,7 @@ def _work_dir(tmp_path: Path) -> Path:
 
 
 def _write_vor(path: Path) -> Path:
-    """Книга ВОР: две работы с формулами и одна неразобранная формула."""
+    """Книга ВОР: две работы с формулами, одна неразобранная формула и лист машин."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "ОПУ"
@@ -68,6 +77,12 @@ def _write_vor(path: Path) -> Path:
     sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 20 шт.", ""))
     sheet.append((3, "Установка короба", "100 шт", 2.0, "", "Короб металл. 10х10 - 12 м", ""))
     sheet.append((4, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
+
+    machines = workbook.create_sheet("Машин и механизмов")
+    machines.append(MACHINE_HEADER)
+    machines.append((1, "Кран-балка 5 т", "2", "монтаж конструкций"))
+    machines.append((2, "Бетононасос", "1", "подача бетона"))
+
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
     return path
@@ -126,7 +141,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_run_extract_saves_all_results(work: Path) -> None:
-    """Прогон создаёт positions.json, works.json, positions.xlsx и unparsed.md."""
+    """Прогон создаёт positions.json, works.json, machines.json, positions.xlsx и unparsed.md."""
     summary = run_extract(SLUG, None)
 
     assert summary.positions == 4
@@ -142,6 +157,7 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     assert summary.saved == [
         str(work / "positions.json"),
         str(work / "works.json"),
+        str(work / "machines.json"),
         str(work / "positions.xlsx"),
         str(work / "unparsed.md"),
     ]
@@ -174,6 +190,41 @@ def test_run_extract_saves_all_results(work: Path) -> None:
 
     unparsed = (work / "unparsed.md").read_text(encoding="utf-8")
     assert "Материалы по месту" in unparsed
+
+
+def test_run_extract_saves_machines(work: Path) -> None:
+    """Строки таблиц машин попадают в ``machines.json``, а ``summary.machines`` их считает."""
+    summary = run_extract(SLUG, None)
+
+    assert summary.machines == 2
+    assert summary.works == 4
+
+    machines = json.loads((work / "machines.json").read_text(encoding="utf-8"))
+    assert [machine["name"] for machine in machines] == ["Кран-балка 5 т", "Бетононасос"]
+    assert [machine["quantity"] for machine in machines] == [2.0, 1.0]
+    assert [machine["purpose"] for machine in machines] == [
+        "монтаж конструкций",
+        "подача бетона",
+    ]
+    assert machines[0]["file"] == "ВОР/ВОР 1.xlsx"
+    assert machines[0]["sheet"] == "Машин и механизмов"
+    assert machines[0]["table"] == 2
+    assert machines[0]["row"] == 2
+
+
+def test_machines_json_written_when_empty(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Без машин ``machines.json`` всё равно создаётся, но пустым."""
+    monkeypatch.setattr(
+        "tender.extract.run.extract_vor",
+        lambda doc, path, llm=None: ExtractResult(),
+    )
+
+    summary = run_extract(SLUG, None)
+
+    assert summary.machines == 0
+    assert json.loads((work / "machines.json").read_text(encoding="utf-8")) == []
 
 
 def test_positions_xlsx_sheet_and_header(work: Path) -> None:

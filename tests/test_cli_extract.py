@@ -114,8 +114,12 @@ def test_extract_no_llm(
     assert code == 0
     printed = capsys.readouterr().out
     assert "LLM отключён" in printed
+    assert "Работ: 1" in printed
+    assert "Машин: 0" in printed
+    assert f"machines.json: {work / 'machines.json'}" in printed
 
     assert (work / "positions.json").is_file()
+    assert (work / "machines.json").is_file()
 
 
 def test_eval_with_tender(

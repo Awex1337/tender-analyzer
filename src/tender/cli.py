@@ -113,12 +113,15 @@ def _run_extract(args: argparse.Namespace) -> int:
 
     for line in summary.report:
         print(line)
+    print(f"Работ: {summary.works}")
+    print(f"Машин: {summary.machines}")
     print(f"Трудных ячеек: {summary.hard_cells}, не разобрано: {summary.unparsed}")
     print(f"Вызовов LLM: {summary.llm_calls}")
     print(f"Время: {summary.duration_s:.1f} с")
     print("Сохранено:")
     for path in summary.saved:
         print(path)
+    print(f"machines.json: {work_dir(slug) / 'machines.json'}")
     for warning in summary.warnings:
         print(f"Предупреждение: {warning}")
     return _EXIT_OK

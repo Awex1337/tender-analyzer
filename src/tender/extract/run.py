@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from tender.config import work_dir
-from tender.extract.base import ExtractResult, HardCell, WorkItem
+from tender.extract.base import ExtractResult, HardCell, MachineItem, WorkItem
 from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.llm_cells import extract_hard_cells, write_unparsed
 from tender.extract.vor_xlsx import extract as extract_vor
@@ -35,6 +35,7 @@ __all__ = ["ExtractSummary", "NoInventoryError", "run_extract"]
 INVENTORY_NAME = "inventory.json"
 POSITIONS_NAME = "positions.json"
 WORKS_NAME = "works.json"
+MACHINES_NAME = "machines.json"
 POSITIONS_XLSX_NAME = "positions.xlsx"
 UNPARSED_NAME = "unparsed.md"
 
@@ -58,6 +59,8 @@ class ExtractSummary(BaseModel):
         report: Строки человекочитаемого отчёта.
         warnings: Предупреждения всех документов и разбора ячеек.
         positions: Число позиций в итоговом перечне.
+        works: Число работ ведомости объёмов работ.
+        machines: Число строк таблиц машин и механизмов.
         hard_cells: Число «трудных» ячеек, пришедших из документов.
         unparsed: Число ячеек, которые не разобрал ни правилами разбора, ни LLM.
         llm_calls: Число запросов к модели.
@@ -69,6 +72,8 @@ class ExtractSummary(BaseModel):
     report: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     positions: int = 0
+    works: int = 0
+    machines: int = 0
     hard_cells: int = 0
     unparsed: int = 0
     llm_calls: int = 0
@@ -140,11 +145,24 @@ def _dedup(positions: list[Position]) -> list[Position]:
     return list(merged.values())
 
 
+def _write_json_list(path: Path, items: list[BaseModel]) -> None:
+    """Записать список моделей в JSON-файл ``path`` (тот же стиль, что и у ``works.json``)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            [item.model_dump() for item in items], ensure_ascii=False, indent=2
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 def _save_results(
     slug: str,
     wd: Path,
     positions: list[Position],
     works: list[WorkItem],
+    machines: list[MachineItem],
     unparsed: list[HardCell],
 ) -> list[str]:
     """Записать результаты прогона и вернуть пути записанных файлов."""
@@ -158,15 +176,12 @@ def _save_results(
     saved.append(str(positions_path))
 
     works_path = wd / WORKS_NAME
-    works_path.parent.mkdir(parents=True, exist_ok=True)
-    works_path.write_text(
-        json.dumps(
-            [work.model_dump() for work in works], ensure_ascii=False, indent=2
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    _write_json_list(works_path, works)
     saved.append(str(works_path))
+
+    machines_path = wd / MACHINES_NAME
+    _write_json_list(machines_path, machines)
+    saved.append(str(machines_path))
 
     xlsx_path = wd / POSITIONS_XLSX_NAME
     export_mat_xlsx(positions, xlsx_path)
@@ -209,6 +224,7 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
     summary = ExtractSummary()
     positions: list[Position] = []
     works: list[WorkItem] = []
+    machines: list[MachineItem] = []
     unparsed: list[HardCell] = []
 
     for doc in inventory.documents:
@@ -240,12 +256,15 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
         doc_positions = _dedup([*result.positions, *cells.positions])
         positions.extend(doc_positions)
         works.extend(result.works)
+        machines.extend(result.machines)
 
         summary.per_doc[doc.path] = len(doc_positions)
         summary.report.append(f"{doc.path}: {len(doc_positions)} позиций")
 
     summary.positions = len(positions)
+    summary.works = len(works)
+    summary.machines = len(machines)
     summary.unparsed = len(unparsed)
-    summary.saved = _save_results(slug, wd, positions, works, unparsed)
+    summary.saved = _save_results(slug, wd, positions, works, machines, unparsed)
     summary.duration_s = time.monotonic() - started
     return summary

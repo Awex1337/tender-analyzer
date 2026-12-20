@@ -197,7 +197,8 @@ def test_mounted_quantity_column_is_not_characteristics(tmp_path: Path) -> None:
     assert position.name == "Шкаф ШЭ"
     assert position.quantity == 2
     assert position.unit == "шт"
-    assert position.characteristics == "IP54"
+    assert position.mark == "IP54"
+    assert position.characteristics is None
 
 
 def test_demolition_table_note(tmp_path: Path) -> None:

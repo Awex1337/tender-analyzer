@@ -27,6 +27,7 @@ class SourceRef(BaseModel):
     sheet: str | None = None
     page: int | None = None
     row: int | None = None
+    table: int | None = None
     snippet: str | None = None
 
 
@@ -46,7 +47,7 @@ class Position(BaseModel):
     customer_supplied: bool = False
     note: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)
-    confidence: float | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
 
 
 class PositionList(BaseModel):

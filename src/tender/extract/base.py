@@ -1,0 +1,56 @@
+"""Базовые модели разбора документов пакета тендера.
+
+Здесь описываются «трудные» ячейки (текст, который не удалось разобрать на
+позиции), работы ВОР и общий результат разбора документа.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from tender.schema import Position
+
+__all__ = ["ExtractResult", "HardCell", "WorkItem", "snippet"]
+
+# Максимальная длина сниппета в ``SourceRef``.
+_SNIPPET_LIMIT = 300
+
+
+class HardCell(BaseModel):
+    """Ячейка документа, текст которой не удалось разобрать на позиции."""
+
+    cell_id: str
+    text: str
+    file: str = ""
+    sheet: str | None = None
+    table: int | None = None
+    section: str | None = None
+    work_name: str | None = None
+    row: int | None = None
+
+
+class WorkItem(BaseModel):
+    """Строка ведомости объёмов работ (без привязки к конкретному материалу)."""
+
+    name: str
+    unit: str | None = None
+    quantity: float | None = None
+    file: str = ""
+    sheet: str | None = None
+    section: str | None = None
+    row: int | None = None
+    materials_ref: list[int] = Field(default_factory=list)
+
+
+class ExtractResult(BaseModel):
+    """Результат разбора одного документа пакета тендера."""
+
+    positions: list[Position] = Field(default_factory=list)
+    hard_cells: list[HardCell] = Field(default_factory=list)
+    works: list[WorkItem] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+def snippet(text: str) -> str:
+    """Обрезанный по краям текст не длиннее 300 символов."""
+    return text.strip()[:_SNIPPET_LIMIT]

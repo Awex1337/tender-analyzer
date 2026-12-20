@@ -327,7 +327,7 @@ def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
 
 def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     """Прочитать таблицу: заголовок (со склейкой строк) и роли колонок."""
-    rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+    rows = [[_normalize_cell(cell.text) for cell in row.cells] for row in table.rows]
     if not rows:
         return _Table(number=number, heading=heading)
 
@@ -413,6 +413,16 @@ def _parse_quantity_cell(cell: str) -> tuple[float | None, str | None, str | Non
 def _cell_lines(cell: str) -> list[str]:
     """Непустые строки ячейки без обрамляющих пробелов."""
     return [line.strip() for line in cell.splitlines() if line.strip()]
+
+
+def _normalize_cell(text: str) -> str:
+    """Текст ячейки в одну строку: переводы строк становятся пробелами.
+
+    Перевод строки внутри ячейки означает конец строки перечня, а не часть
+    наименования или количества, поэтому в ``rows`` таблицы попадают уже
+    схлопнутые значения.
+    """
+    return _flatten(text)
 
 
 def _line_quantity(line: str) -> float | None:
@@ -610,37 +620,39 @@ def _position_from_row(
         ``None``). Пустой список позиций означает, что строка позицией не является.
     """
     name_index = table.roles.get("name")
-    name = _cell_at(cells, name_index)
+    qty_index = table.roles.get("qty")
+    unit_index = table.roles.get("unit")
+
+    # Ячейки читаются до нормализации: многострочные наименования и количества
+    # сопоставляются построчно, а в ``rows`` таблицы лежат уже схлопнутые значения.
+    raw_name = _raw_cell(table, row_index, name_index)
+    raw_qty = _raw_cell(table, row_index, qty_index)
+    raw_unit = _raw_cell(table, row_index, unit_index)
+
+    name = _normalize_cell(raw_name)
     if not name or _ONLY_DIGITS_RE.fullmatch(name):
         return [], [], None
 
     if _is_work_name(name):
         return [], [_work_from_row(doc, table, row_index, cells)], None
 
-    qty_index = table.roles.get("qty")
-    unit_index = table.roles.get("unit")
-    qty_cell = _cell_at(cells, qty_index)
     unit_cell = _cell_at(cells, unit_index)
-
-    unit: str | None = None
-    fixed_unit = fix_unit(unit_cell)
-    if fixed_unit:
-        unit = fixed_unit
+    unit: str | None = fix_unit(unit_cell)
 
     quantity: float | None = None
     notes: list[str] = []
-    quantity_note: str | None = None
     confidence = 0.85
 
-    parsed, quantity_note = _parse_quantity_lines(
-        qty_cell, _cell_at(cells, name_index), unit_cell, unit
-    )
+    parsed, quantity_note = _parse_quantity_lines(raw_qty, raw_name, raw_unit, unit)
     if quantity_note is not None:
         # Несколько количеств не сопоставлены с наименованиями: позиция одна,
         # количество неизвестно, а текст количеств уходит в примечание.
-        quantity = None
         notes.append(quantity_note)
         confidence = 0.5
+        warning = (
+            f"таблица {table.number}, строка {row_index}: "
+            "несколько количеств, не удалось сопоставить с наименованиями"
+        )
     elif parsed:
         # Многострочное количество: каждая строка даёт свою позицию.
         positions = [
@@ -660,9 +672,12 @@ def _position_from_row(
         ]
         return positions, [], None
     else:
-        quantity, _, note = _parse_quantity_cell(qty_cell)
+        quantity, parsed_unit, note = _parse_quantity_cell(raw_qty)
+        if parsed_unit and not unit:
+            unit = parsed_unit
         if note:
             notes.append(note)
+        warning = None
 
     mark: str | None = None
     characteristics: str | None = None
@@ -707,7 +722,18 @@ def _position_from_row(
         characteristics=characteristics,
         confidence=confidence,
     )
-    return [position], [], None
+    return [position], [], warning
+
+
+def _raw_cell(table: _Table, row_index: int, column: int | None) -> str:
+    """Значение ячейки до нормализации: многострочные ячейки сохраняют строки."""
+    if column is None:
+        return ""
+    offset = row_index - table.first_row_index
+    if offset < 0 or offset >= len(table.rows):
+        return ""
+    cells = table.rows[offset]
+    return cells[column] if column < len(cells) else ""
 
 
 def _build_position(

@@ -42,7 +42,7 @@ QTY_RE = re.compile(
 # наличие тире у количества, не доходящего до конца элемента. Тире допускается и
 # в начале текста («- 10 м»), иначе проверка тире для первого элемента не срабатывает.
 _QTY_ANY_RE = re.compile(
-    r"(?:(?:^|\s)[-–—]\s*|\sV\s*=\s*|\s)(\d[\d \u00a0]*(?:[.,]\d+)?)\s*(" + U + r")\.?"
+    r"(?:^|(?<=\s))(?:[-–—]\s*|V\s*=\s*|\s*)(\d[\d \u00a0]*(?:[.,]\d+)?)\s*(" + U + r")\.?"
 )
 
 # Строка, состоящая только из цифр и пробелов (например, «1 2 3 4 5 6»).
@@ -147,13 +147,20 @@ def _starts_lowercase(text: str) -> bool:
 
 
 def _has_dash_quantity(text: str) -> bool:
-    """True, когда количество в ``text`` записано через тире («- 10 м»).
+    """True, когда **последнее** количество в ``text`` записано через тире («- 10 м»).
 
-    Ищется количество в любом месте текста: у «кабель ВВГ - 10 м, провод ПуГВ»
-    привязанное к концу ``QTY_RE`` нашло бы только последнее количество.
+    Количество ищется в любом месте текста: у «кабель ВВГ - 10 м, провод ПуГВ»
+    привязанное к концу ``QTY_RE`` нашло бы только последнее количество. Берётся
+    именно последнее вхождение — оно и определяет, самодостаточен ли элемент.
     """
-    match = _QTY_ANY_RE.search(text)
-    return match is not None and match.group(0).lstrip().startswith(_DASHES)
+    matches = _QTY_ANY_RE.findall(text)
+    if not matches:
+        return False
+    last = matches[-1]
+    start = text.rfind(last[0])
+    if start == -1:
+        return False
+    return text[max(0, start - 1) : start].strip() in ("", *_DASHES)
 
 
 def _join_continuations(parts: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -169,7 +176,7 @@ def _join_continuations(parts: list[tuple[str, int]]) -> list[tuple[str, int]]:
             joined
             and _starts_lowercase(text)
             and not _has_dash_quantity(joined[-1][0])
-            and QTY_RE.search(text) is not None
+            and _QTY_ANY_RE.search(text) is not None
         ):
             previous, previous_end = joined[-1]
             joined[-1] = (f"{previous}, {text}", end)

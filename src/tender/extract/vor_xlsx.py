@@ -163,7 +163,6 @@ def _read_sheet(
         name = _cell_text(row, name_col)
         qty_text = _cell_text(row, qty_col)
         formula = _cell_text(row, formula_col)
-        row_number = row[0].row
 
         # Строка раздела: заполнена ровно одна ячейка и в ней нет количества.
         filled = [text for text in texts if text]

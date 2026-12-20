@@ -253,7 +253,7 @@ def test_unit_header_spellings(unit_header: str, tmp_path: Path) -> None:
     assert result.positions[0].unit == norm_unit("шт")
 
 
-@pytest.mark.parametrize("qty_header", ["Кол-во", "Количество", "Кол.", "Колво"])
+@pytest.mark.parametrize("qty_header", ["Кол-во", "Количество", "Кол.", "Кол-во,"])
 def test_qty_header_spellings(qty_header: str, tmp_path: Path) -> None:
     """Любое написание заголовка количества даёт количество позиции."""
     path = _write_doc(

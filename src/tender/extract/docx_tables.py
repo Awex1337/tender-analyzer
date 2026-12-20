@@ -91,6 +91,9 @@ _WORD_SPLIT_RE = re.compile(r"[\s-]+")
 # Заглавные буквы (кириллица и латиница) в значении колонки параметров.
 _UPPER_RE = re.compile(r"[А-ЯЁA-Z]")
 
+# Любая буква (кириллица или латиница) в значении колонки параметров.
+_LETTER_RE = re.compile(r"[А-Яа-яЁёA-Za-z]")
+
 # Максимальная длина значения, которое считается обозначением продукции.
 _DESIGNATION_LIMIT = 60
 
@@ -366,7 +369,7 @@ def _looks_like_designation(text: str) -> bool:
     flat = _flatten(text)
     if not flat or len(flat) > _DESIGNATION_LIMIT or "," in flat:
         return False
-    return any(char.isdigit() for char in flat) and bool(_UPPER_RE.search(flat))
+    return any(char.isdigit() for char in flat) and bool(_LETTER_RE.search(flat))
 
 
 def _unique_cells(cells: list[str]) -> list[str]:

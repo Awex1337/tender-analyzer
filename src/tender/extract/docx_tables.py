@@ -40,6 +40,12 @@ _PARAMS_KEYWORDS = (
     "технические характеристики",
 )
 
+# Заголовки колонки нумерации строк: роль «количество» они получить не должны.
+_NUMBER_HEADERS = ("№", "N", "N/N", "N/N-п")
+
+# Минимум непустых ячеек в строке нумерации колонок («1 2 3 4 5»).
+_MIN_NUMBERING_CELLS = 3
+
 # Ключевые слова таблицы требований.
 _REQUIREMENT_KEYWORDS = ("требуемое значение", "наименование параметра")
 
@@ -117,14 +123,18 @@ def _is_unit_header(header: str) -> bool:
 
 
 def _is_qty_header(header: str) -> bool:
-    """Колонка количества: ключевое слово, слово на «кол» или отдельное слово «кол».
+    """Колонка количества: ключевое слово или слово, начинающееся на «кол».
 
     ``norm_text`` убирает дефисы вместе с точками, поэтому «Кол-во» превращается
     в «колво»: отдельное слово «кол» здесь не встречается, а «колво» — это слово,
-    которое начинается на «кол».
+    которое начинается на «кол». Колонка нумерации строк («№») ролью количества
+    не считается: иначе строка вида «1 | Шкаф ШЭ | шт | 5» давала бы позицию
+    с количеством 1 вместо пропуска нумерации.
     """
     if _match_role(header, _QTY_KEYWORDS):
         return True
+    if norm_text(header) in _NUMBER_HEADERS:
+        return False
     for variant in _header_variants(header):
         for word in variant.replace("_", " ").split():
             if word == "кол" or word.startswith("кол"):
@@ -174,9 +184,15 @@ def _is_requirement_header(header: list[str]) -> bool:
 
 
 def _is_numbering_row(cells: list[str]) -> bool:
-    """Строка нумерации: все непустые ячейки состоят только из цифр."""
+    """Строка нумерации: все непустые ячейки состоят только из цифр.
+
+    Требуются минимум три непустые ячейки: строка с одним номером («1») неотличима
+    от строки данных, а нумерация колонок всегда занимает несколько колонок.
+    """
     values = [cell for cell in cells if cell]
-    return bool(values) and all(_ONLY_DIGITS_RE.fullmatch(cell) for cell in values)
+    if len(values) < _MIN_NUMBERING_CELLS:
+        return False
+    return all(_ONLY_DIGITS_RE.fullmatch(cell) for cell in values)
 
 
 def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
@@ -301,7 +317,12 @@ def _position_from_row(
     characteristics: str | None = None
 
     qty_index = table.roles.get("qty")
-    if qty_index is not None and qty_index < len(cells):
+    # Колонка нумерации строк («№») количеством быть не может.
+    if (
+        qty_index is not None
+        and qty_index < len(cells)
+        and norm_text(table.roles.get("qty_header", "")) not in _NUMBER_HEADERS
+    ):
         quantity, unit, note = _parse_quantity(cells[qty_index])
         if note:
             notes.append(note)

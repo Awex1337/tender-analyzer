@@ -90,6 +90,21 @@ def test_extract_missing_inventory(
     assert "нет описи" in captured.out + captured.err
 
 
+def test_extract_missing_inventory_without_no_llm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Без описи команда падает до обращения к LLM: ни сети, ни сообщений о модели."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+
+    code = main(["extract", "--tender", SLUG])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "нет описи" in captured.out + captured.err
+    assert "Модель LLM" not in captured.out
+    assert "LLM отключён" not in captured.out
+
+
 def test_extract_no_llm(
     work: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

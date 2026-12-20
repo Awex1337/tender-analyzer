@@ -85,6 +85,9 @@ def _run_extract(args: argparse.Namespace) -> int:
     """Extract positions from the tender package using the inventory."""
     slug = args.tender
     wd = work_dir(slug)
+    if not (wd / "inventory.json").is_file():
+        raise ValueError(_NO_INVENTORY.format(slug=slug))
+
     llm = None
     if args.no_llm:
         print("LLM отключён")

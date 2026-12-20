@@ -7,6 +7,7 @@ filesystem side effects (nothing is created on disk).
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 #: Environment variable that overrides the default data directory location.
@@ -14,6 +15,17 @@ DATA_DIR_ENV_VAR = "TENDER_DATA_DIR"
 
 #: Data directory used when ``TENDER_DATA_DIR`` is unset or empty.
 DEFAULT_DATA_DIR = "~/tender-data"
+
+# Переменные окружения с настройками LLM и их значения по умолчанию.
+LLM_BASE_ENV_VAR = "TENDER_LLM_BASE"
+LLM_MODEL_ENV_VAR = "TENDER_LLM_MODEL"
+LLM_MAX_CHARS_ENV_VAR = "TENDER_LLM_MAX_CHARS"
+LLM_TIMEOUT_ENV_VAR = "TENDER_LLM_TIMEOUT"
+
+DEFAULT_LLM_BASE = "http://localhost:1234/v1"
+DEFAULT_LLM_MODEL = "auto"
+DEFAULT_LLM_MAX_CHARS = 40000
+DEFAULT_LLM_TIMEOUT = 300.0
 
 
 def data_dir() -> Path:
@@ -40,3 +52,99 @@ def gold_dir() -> Path:
         ``data_dir() / "gold"``.
     """
     return data_dir() / "gold"
+
+
+def work_dir(slug: str) -> Path:
+    """Return the working directory of a single tender.
+
+    The directory is not created: the caller decides when to make it.
+
+    Args:
+        slug: Name of the tender (folder inside ``<data_dir>/work``).
+
+    Returns:
+        ``data_dir() / "work" / slug``.
+    """
+    return data_dir() / "work" / slug
+
+
+def llm_cache_dir() -> Path:
+    """Return the directory with the LLM response cache.
+
+    The directory is not created.
+
+    Returns:
+        ``data_dir() / "cache" / "llm"``.
+    """
+    return data_dir() / "cache" / "llm"
+
+
+@dataclass(frozen=True, slots=True)
+class LLMSettings:
+    """Immutable settings of the LLM endpoint.
+
+    Attributes:
+        base_url: Base URL of the OpenAI-compatible endpoint.
+        model: Name of the model.
+        max_chars: Maximum length of the prompt in characters.
+        timeout: Request timeout in seconds.
+    """
+
+    base_url: str
+    model: str
+    max_chars: int
+    timeout: float
+
+
+def _env_str(name: str, default: str) -> str:
+    """Value of the environment variable ``name`` or ``default`` when it is empty."""
+    configured = os.environ.get(name)
+    if not configured or not configured.strip():
+        return default
+    return configured.strip()
+
+
+def _env_int(name: str, default: int) -> int:
+    """Integer value of the environment variable ``name`` or ``default`` when it is empty."""
+    configured = _env_str(name, "")
+    if not configured:
+        return default
+    try:
+        return int(configured)
+    except ValueError:
+        raise ValueError(
+            f"Переменная {name} должна быть целым числом, получено: {configured!r}"
+        ) from None
+
+
+def _env_float(name: str, default: float) -> float:
+    """Float value of the environment variable ``name`` or ``default`` when it is empty."""
+    configured = _env_str(name, "")
+    if not configured:
+        return default
+    try:
+        return float(configured)
+    except ValueError:
+        raise ValueError(
+            f"Переменная {name} должна быть числом, получено: {configured!r}"
+        ) from None
+
+
+def llm_settings() -> LLMSettings:
+    """Read the LLM settings from the environment on every call.
+
+    An unset or empty variable means the default value. Nothing is read at
+    import time, so tests may change the environment between calls.
+
+    Returns:
+        Settings of the LLM endpoint.
+
+    Raises:
+        ValueError: A numeric variable holds a non-numeric value.
+    """
+    return LLMSettings(
+        base_url=_env_str(LLM_BASE_ENV_VAR, DEFAULT_LLM_BASE),
+        model=_env_str(LLM_MODEL_ENV_VAR, DEFAULT_LLM_MODEL),
+        max_chars=_env_int(LLM_MAX_CHARS_ENV_VAR, DEFAULT_LLM_MAX_CHARS),
+        timeout=_env_float(LLM_TIMEOUT_ENV_VAR, DEFAULT_LLM_TIMEOUT),
+    )

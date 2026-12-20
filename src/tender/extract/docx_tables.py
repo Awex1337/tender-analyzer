@@ -77,6 +77,8 @@ class _Table(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     roles: dict[int, _Role] = Field(default_factory=dict)
     is_requirement: bool = False
+    #: 1-based номер первой строки данных внутри ``table.rows`` документа.
+    first_row_index: int = 1
 
 
 def _tag_name(element: object) -> str:
@@ -171,11 +173,15 @@ def _is_requirement_header(header: list[str]) -> bool:
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
 
 
-def _merge_header(row0: list[str], row1: list[str]) -> list[str]:
-    """Склеить вторую строку в заголовок, если она не содержит цифр и не пустая."""
+def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
+    """Склеенный заголовок или ``None``, если вторая строка заголовком не является.
+
+    Строка не склеивается, если содержит цифры (нумерация колонок) либо в ней
+    меньше двух различных непустых значений (одиночный подзаголовок или пустая строка).
+    """
     values = [cell for cell in row1 if cell]
     if _has_digit(" ".join(row1)) or len(set(values)) < 2:
-        return row0
+        return None
 
     merged: list[str] = []
     for index, cell in enumerate(row0):
@@ -193,8 +199,10 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     header = rows[0]
     data_start = 1
     if len(rows) > 1:
-        header = _merge_header(header, rows[1])
-        data_start = 2
+        merged = _glue_header(header, rows[1])
+        if merged is not None:
+            header = merged
+            data_start = 2
 
     is_requirement = _is_requirement_header(header)
     roles = _REQUIREMENT_ROLES if is_requirement else _assign_roles(header)
@@ -204,6 +212,7 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
         rows=rows[data_start:],
         roles=roles,
         is_requirement=is_requirement,
+        first_row_index=data_start + 1,
     )
 
 
@@ -318,7 +327,7 @@ def _position_from_row(
         quantity=quantity,
         category=category,
         group=group,
-        section=table.heading[:_SECTION_LIMIT] or None,
+        section=(table.heading or "")[:_SECTION_LIMIT] or None,
         note="; ".join(notes) or None,
         characteristics=characteristics,
         sources=[
@@ -396,12 +405,12 @@ def _apply_requirements(
         if not text:
             continue
 
-        # Берётся ближайшая позиционная таблица выше текущей.
+        # Кандидаты — из ближайшей позиционной таблицы выше, заголовок — из таблицы требований.
         target: Position | None = None
         for previous in reversed(tables[:index]):
             if previous.is_requirement:
                 continue
-            target = _best_position(built.get(previous.number, []), previous.heading)
+            target = _best_position(built.get(previous.number, []), table.heading)
             if target is not None:
                 break
 
@@ -444,7 +453,7 @@ def extract(
 
         table_positions: list[Position] = []
         for offset, cells in enumerate(table.rows):
-            row_index = offset + 1
+            row_index = table.first_row_index + offset
             if _is_numbering_row(cells):
                 continue
             if _is_group_row(cells, table.roles.get("name")):

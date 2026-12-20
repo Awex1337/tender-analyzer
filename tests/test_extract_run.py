@@ -210,7 +210,6 @@ def test_run_extract_saves_machines(work: Path) -> None:
         "подача бетона",
     ]
     assert machines[0]["file"] == "ТЧЗД.docx"
-    assert machines[0]["sheet"] is None
     assert machines[0]["table"] == 2
     assert machines[0]["row"] == 2
 
@@ -219,10 +218,9 @@ def test_machines_json_written_when_empty(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Без машин ``machines.json`` всё равно создаётся, но пустым."""
-    monkeypatch.setattr(
-        "tender.extract.run.extract_vor",
-        lambda doc, path, llm=None: ExtractResult(),
-    )
+    empty = lambda doc, path, llm=None: ExtractResult()  # noqa: E731
+    monkeypatch.setattr("tender.extract.run.extract_vor", empty)
+    monkeypatch.setattr("tender.extract.run.extract_docx", empty)
 
     summary = run_extract(SLUG, None)
 

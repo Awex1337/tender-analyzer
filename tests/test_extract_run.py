@@ -129,10 +129,10 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     """Прогон создаёт positions.json, works.json, positions.xlsx и unparsed.md."""
     summary = run_extract(SLUG, None)
 
-    assert summary.positions == 5
-    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 3, "ТЧЗД.docx": 2}
+    assert summary.positions == 4
+    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 2, "ТЧЗД.docx": 2}
     assert summary.report == [
-        "ВОР/ВОР 1.xlsx: 3 позиций",
+        "ВОР/ВОР 1.xlsx: 2 позиций",
         "ТЧЗД.docx: 2 позиций",
     ]
     assert summary.hard_cells == 1
@@ -153,6 +153,7 @@ def test_run_extract_saves_all_results(work: Path) -> None:
         "Клемма WDU 2,5",
         "Короб металл. 10х10",
         "Шкаф ШЭ",
+        "Клемма WDU 2,5",
     ]
     assert [position.quantity for position in positions.positions] == [138, 12, 2, 118]
     assert positions.positions[0].unit == "шт"

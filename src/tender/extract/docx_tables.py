@@ -394,6 +394,7 @@ def _position_from_row(
 
     quantity: float | None = None
     unit: str | None = None
+    mark: str | None = None
     notes: list[str] = []
     characteristics: str | None = None
 

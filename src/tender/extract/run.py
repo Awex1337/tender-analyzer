@@ -102,13 +102,18 @@ def _source_key(source: SourceRef) -> tuple[str, str | None, int | None, int | N
 
 
 def _dedup_key(position: Position) -> tuple:
-    """Ключ точного дубликата: имя, марка, единица, количество и все источники."""
+    """Ключ точного дубликата: имя, марка, единица, количество и все источники.
+
+    Источники собираются в ``frozenset``: набор не зависит от порядка и не
+    сравнивает элементы между собой, поэтому ``None`` в ``sheet``/``page``/
+    ``row``/``table`` не приводит к ``TypeError``.
+    """
     return (
         norm_text(position.name),
         position.mark or "",
         position.unit or "",
         position.quantity,
-        tuple(sorted(_source_key(s) for s in position.sources)),
+        frozenset(_source_key(s) for s in position.sources),
     )
 
 

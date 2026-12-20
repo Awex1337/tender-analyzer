@@ -331,3 +331,39 @@ def test_exact_duplicate_removed(work: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert positions.positions[0].name == "Клемма WDU 2,5"
     assert positions.positions[0].quantity == 118
     assert summary.positions == 1
+
+
+def test_dedup_with_mixed_none_sources(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Дубликаты с несколькими источниками (``None`` и ``int`` в полях) схлопываются без ошибки.
+
+    Источники в разных позициях идут в разном порядке, а ``page``/``table`` то
+    ``None``, то число: сравнение кортежей между ``None`` и ``int`` раньше
+    приводило к ``TypeError``.
+    """
+
+    def fake_extract(doc, path, llm=None):
+        from tender.schema import Position, SourceRef
+
+        first = SourceRef(file="ВОР/ВОР 1.xlsx", sheet="ОПУ", row=5, page=None, table=None)
+        second = SourceRef(file="ВОР/ВОР 1.xlsx", sheet=None, row=None, page=1, table=2)
+        pos = Position(
+            name="Клемма WDU 2,5",
+            unit="шт",
+            quantity=118,
+            sources=[first, second],
+        )
+        # Тот же набор источников, но в обратном порядке.
+        return ExtractResult(positions=[pos, pos.model_copy(deep=True)])
+
+    monkeypatch.setattr("tender.extract.run.extract_vor", fake_extract)
+    monkeypatch.setattr(
+        "tender.extract.run.extract_docx", lambda doc, path, llm=None: ExtractResult()
+    )
+
+    summary = run_extract(SLUG, None)
+
+    positions = load_positions(work / "positions.json")
+    assert len(positions.positions) == 1
+    assert positions.positions[0].name == "Клемма WDU 2,5"
+    assert len(positions.positions[0].sources) == 2
+    assert summary.positions == 1

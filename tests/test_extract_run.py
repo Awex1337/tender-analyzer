@@ -56,7 +56,7 @@ def _work_dir(tmp_path: Path) -> Path:
 
 
 def _write_vor(path: Path) -> Path:
-    """Книга ВОР: две одинаковые формулы (дубликаты) и одна неразобранная."""
+    """Книга ВОР: две работы с формулами и одна неразобранная формула."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "ОПУ"
@@ -66,7 +66,8 @@ def _write_vor(path: Path) -> Path:
     sheet.append((SECTION,))
     sheet.append((1, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 118 шт.", ""))
     sheet.append((2, "Установка клемм", "100 шт", 4.55, "", "Клемма WDU 2,5 - 20 шт.", ""))
-    sheet.append((3, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
+    sheet.append((3, "Установка короба", "100 шт", 2.0, "", "Короб металл. 10х10 - 12 м", ""))
+    sheet.append((4, "Прочие работы", "100 шт", 1.0, "", "Материалы по месту", ""))
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
     return path
@@ -128,11 +129,10 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     """Прогон создаёт positions.json, works.json, positions.xlsx и unparsed.md."""
     summary = run_extract(SLUG, None)
 
-    assert summary.positions == 4
-    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 2, "ТЧЗД.docx": 2}
-    # Одинаковые позиции внутри одного документа объединены, между документами — нет.
+    assert summary.positions == 5
+    assert summary.per_doc == {"ВОР/ВОР 1.xlsx": 3, "ТЧЗД.docx": 2}
     assert summary.report == [
-        "ВОР/ВОР 1.xlsx: 2 позиций",
+        "ВОР/ВОР 1.xlsx: 3 позиций",
         "ТЧЗД.docx: 2 позиций",
     ]
     assert summary.hard_cells == 1
@@ -151,21 +151,23 @@ def test_run_extract_saves_all_results(work: Path) -> None:
     assert positions.origin == "pipeline"
     assert [position.name for position in positions.positions] == [
         "Клемма WDU 2,5",
+        "Короб металл. 10х10",
         "Шкаф ШЭ",
     ]
-    assert [position.quantity for position in positions.positions] == [138, 2, 118]
+    assert [position.quantity for position in positions.positions] == [138, 12, 2, 118]
     assert positions.positions[0].unit == "шт"
-    # Две строки ВОР дали две позиции, склеенные в одну с двумя источниками.
+    # Две строки ВОР дали одну позицию: количества сложены, источники объединены.
     assert len(positions.positions[0].sources) == 2
-    # Позиция из ТЧЗД.docx не объединена с позицией из ВОР.
-    assert positions.positions[1].quantity == 2
-    assert positions.positions[1].group is None
-    assert positions.positions[2].quantity == 118
+    # Позиция из ТЧЗД.docx не объединена с такой же позицией из ВОР.
+    assert positions.positions[2].quantity == 2
+    assert positions.positions[2].group is None
+    assert positions.positions[3].quantity == 118
 
     works = json.loads((work / "works.json").read_text(encoding="utf-8"))
     assert [work_item["name"] for work_item in works] == [
         "Установка клемм",
         "Установка клемм",
+        "Установка короба",
         "Прочие работы",
     ]
 

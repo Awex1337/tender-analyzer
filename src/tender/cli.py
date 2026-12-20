@@ -12,12 +12,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from tender.config import data_dir, gold_dir
+from tender.config import data_dir, gold_dir, llm_cache_dir, llm_settings, work_dir
 from tender.evaluate import evaluate, report_markdown
+from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
 from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
+from tender.llm.client import LLMClient, LLMError
 from tender.schema import PositionList, load_positions, save_positions
 
 __all__ = ["main"]
@@ -28,6 +30,9 @@ _UNGROUPED = "без группы"
 # Process exit codes of the CLI.
 _EXIT_OK = 0
 _EXIT_ERROR = 1
+
+# Сообщение об отсутствии описи пакета тендера.
+_NO_INVENTORY = "нет описи, сначала выполните tender ingest --tender {slug}"
 
 
 def _require_file(path: str) -> Path:
@@ -76,20 +81,72 @@ def _run_legacy(args: argparse.Namespace) -> int:
     return _EXIT_OK
 
 
+def _run_extract(args: argparse.Namespace) -> int:
+    """Extract positions from the tender package using the inventory."""
+    slug = args.tender
+    wd = work_dir(slug)
+
+    if not (wd / "inventory.json").is_file():
+        raise ValueError(_NO_INVENTORY.format(slug=slug))
+
+    llm = None
+    if args.no_llm:
+        print("LLM отключён")
+    else:
+        settings = llm_settings()
+        llm = LLMClient.from_settings(
+            settings,
+            cache_dir=llm_cache_dir(),
+            log_path=wd / "logs" / "llm.jsonl",
+            use_cache=not args.no_cache,
+        )
+        try:
+            llm.resolve_model()
+            print(f"Модель LLM: {llm.resolved_model}")
+        except LLMError as e:
+            print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
+            llm = None
+
+    summary = run_extract(slug, llm, only=args.only)
+
+    for line in summary.report:
+        print(line)
+    print(f"Трудных ячеек: {summary.hard_cells}, не разобрано: {summary.unparsed}")
+    print(f"Вызовов LLM: {summary.llm_calls}")
+    print(f"Время: {summary.duration_s:.1f} с")
+    print("Сохранено:")
+    for path in summary.saved:
+        print(path)
+    for warning in summary.warnings:
+        print(f"Предупреждение: {warning}")
+    return _EXIT_OK
+
+
 def _run_eval(args: argparse.Namespace) -> int:
     """Compare a prediction against the reference estimate."""
-    gold = load_positions(_require_file(args.gold))
-    pred = load_positions(_require_file(args.pred))
+    if args.tender:
+        slug = args.tender
+        gold_path = Path(args.gold) if args.gold else gold_dir() / f"{slug}.json"
+        pred_path = Path(args.pred) if args.pred else work_dir(slug) / "positions.json"
+        report_path = Path(args.report) if args.report else work_dir(slug) / "eval.md"
+    elif args.gold and args.pred:
+        gold_path = Path(args.gold)
+        pred_path = Path(args.pred)
+        report_path = Path(args.report) if args.report else None
+    else:
+        raise ValueError("укажите --tender или --gold и --pred")
+
+    gold = load_positions(_require_file(gold_path))
+    pred = load_positions(_require_file(pred_path))
 
     report = evaluate(gold, pred, threshold=args.threshold)
     text = report_markdown(report)
     print(text, end="")
 
-    if args.report:
-        target = Path(args.report)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-        print(f"Отчёт сохранён: {target}")
+    if report_path:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(text, encoding="utf-8")
+        print(f"Отчёт сохранён: {report_path}")
     return _EXIT_OK
 
 
@@ -129,8 +186,9 @@ def _build_parser() -> argparse.ArgumentParser:
     legacy.set_defaults(handler=_run_legacy)
 
     evaluation = subcommands.add_parser("eval", help="Сверить результат с эталоном.")
-    evaluation.add_argument("--gold", required=True, help="JSON эталона.")
-    evaluation.add_argument("--pred", required=True, help="JSON результата.")
+    evaluation.add_argument("--tender", default=None, help="Имя тендера (папка в <data_dir>).")
+    evaluation.add_argument("--gold", default=None, help="JSON эталона.")
+    evaluation.add_argument("--pred", default=None, help="JSON результата.")
     evaluation.add_argument(
         "--threshold", type=float, default=80.0, help="Порог схожести (по умолчанию 80)."
     )
@@ -147,6 +205,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Не пересобирать опись, если она уже есть в рабочей папке.",
     )
     ingest.set_defaults(handler=_run_ingest)
+
+    extract = subcommands.add_parser("extract", help="Разобрать пакет тендера.")
+    extract.add_argument("--tender", required=True, help="Имя тендера.")
+    extract.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
+    extract.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
+    extract.add_argument("--only", default=None, help="Разобрать только указанный документ.")
+    extract.set_defaults(handler=_run_extract)
 
     return parser
 

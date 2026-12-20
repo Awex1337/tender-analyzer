@@ -1,0 +1,206 @@
+"""Тесты клиента LLM на ``httpx.MockTransport``: сеть не используется."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from tender.llm.client import (
+    LLMClient,
+    LLMError,
+    LLMResponseError,
+    LLMUnavailable,
+    PromptTooLarge,
+)
+
+BASE_URL = "http://llm.test/v1"
+
+SCHEMA = {"type": "object", "properties": {"value": {"type": "integer"}}}
+
+
+class Answer(BaseModel):
+    value: int
+
+
+def _chat(content: str) -> dict[str, Any]:
+    """Готовый ответ чат-комплишенов с текстом ``content``."""
+    return {
+        "choices": [{"message": {"content": content}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+
+
+def _handler(
+    requests: list[dict[str, Any]], answers: list[Any]
+) -> httpx.MockTransport:
+    """Транспорт, который пишет тела запросов и выдаёт ответы по порядку."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        answer = answers.pop(0) if answers else _chat(json.dumps({"value": 1}))
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"error": "нет structured output"})
+        return httpx.Response(200, json=answer)
+
+    return httpx.MockTransport(handle)
+
+
+def _client(
+    requests: list[dict[str, Any]],
+    answers: list[Any] | None = None,
+    **kwargs: Any,
+) -> LLMClient:
+    """Клиент с фиксированной моделью и мок-транспортом."""
+    kwargs.setdefault("model", "qwen3-30b")
+    kwargs.setdefault("transport", _handler(requests, answers or []))
+    return LLMClient(BASE_URL, **kwargs)
+
+
+def test_json_schema_request_and_result() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(requests, [_chat(json.dumps({"value": 1}))])
+
+    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert result.value == 1
+    assert client.calls == 1
+    body = requests[0]
+    assert body["temperature"] == 0
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["schema"] == SCHEMA
+    assert body["model"] == "qwen3-30b"
+
+
+def test_fallback_without_response_format() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(
+        requests,
+        [400, _chat("Вот ответ: " + json.dumps({"value": 1}) + " готово")],
+    )
+
+    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert result.value == 1
+    assert "response_format" in requests[0]
+    assert "response_format" not in requests[1]
+    assert "Ответь только JSON по схеме:" in requests[1]["messages"][0]["content"]
+
+
+def test_retry_on_invalid_answer() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(
+        requests,
+        [_chat(json.dumps({"value": "abc"})), _chat(json.dumps({"value": 1}))],
+    )
+
+    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert result.value == 1
+    assert client.calls == 2
+    assert "Предыдущий ответ не прошёл проверку" in requests[1]["messages"][1]["content"]
+
+
+def test_retry_failure_raises() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(
+        requests,
+        [_chat(json.dumps({"value": "abc"})), _chat(json.dumps({"value": "def"}))],
+    )
+
+    with pytest.raises(LLMResponseError):
+        client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+
+def test_cache_is_reused_and_can_be_disabled(tmp_path: Path) -> None:
+    requests: list[dict[str, Any]] = []
+    cache_dir = tmp_path / "cache"
+    client = _client(requests, [], cache_dir=cache_dir)
+
+    first = client.extract_json("система", "пользователь", SCHEMA, Answer)
+    second = client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert first.value == second.value == 1
+    assert len(requests) == 1
+    assert client.cache_hits == 1
+
+    other = _client(requests, [], cache_dir=cache_dir, use_cache=False)
+    other.extract_json("система", "пользователь", SCHEMA, Answer)
+    assert len(requests) == 2
+
+
+def test_prompt_too_large_sends_nothing() -> None:
+    requests: list[dict[str, Any]] = []
+    client = _client(requests, [], max_chars=10)
+
+    with pytest.raises(PromptTooLarge):
+        client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    assert requests == []
+    assert client.calls == 0
+
+
+def test_auto_model_resolves_to_first_chat_model() -> None:
+    requests: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "text-embedding-nomic"}, {"id": "qwen3-30b"}]},
+            )
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat(json.dumps({"value": 1})))
+
+    client = LLMClient(BASE_URL, "auto", transport=httpx.MockTransport(handle))
+
+    assert client.resolve_model() == "qwen3-30b"
+    assert client.resolved_model == "qwen3-30b"
+    client.extract_json("система", "пользователь", SCHEMA, Answer)
+    assert requests[0]["model"] == "qwen3-30b"
+
+
+def test_no_chat_model_raises() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"id": "text-embedding-nomic"}]})
+
+    client = LLMClient(BASE_URL, "auto", transport=httpx.MockTransport(handle))
+
+    with pytest.raises(LLMError):
+        client.resolve_model()
+
+
+def test_unavailable_server() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("нет связи", request=request)
+
+    client = LLMClient(BASE_URL, "qwen3-30b", transport=httpx.MockTransport(handle))
+
+    with pytest.raises(LLMUnavailable):
+        client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+
+def test_log_records_cache_hit(tmp_path: Path) -> None:
+    requests: list[dict[str, Any]] = []
+    log_path = tmp_path / "logs" / "llm.jsonl"
+    client = _client(requests, [], cache_dir=tmp_path / "cache", log_path=log_path)
+
+    client.extract_json("система", "пользователь", SCHEMA, Answer)
+    client.extract_json("система", "пользователь", SCHEMA, Answer)
+
+    lines = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert len(lines) == 2
+    assert lines[0]["cache_hit"] is False
+    assert lines[1]["cache_hit"] is True
+    assert lines[0]["prompt_tokens"] == 10
+    assert lines[0]["completion_tokens"] == 5

@@ -190,6 +190,26 @@ def test_letter_o_next_to_a_digit_matches_zero() -> None:
     assert report.extras == []
 
 
+def test_latin_o_next_to_a_dash_matches_zero() -> None:
+    gold = _gold(_position("Опорная рама 0-1", quantity=4, unit="шт"))
+    pred = _pred(_position("Опорная рама O-1", quantity=4, unit="шт"))
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 1
+    assert report.extras == []
+
+
+def test_letter_o_glued_to_a_digit_matches_zero() -> None:
+    gold = _gold(_position("Профиль 01", quantity=6, unit="м"))
+    pred = _pred(_position("Профиль о1", quantity=6, unit="м"))
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 1
+    assert report.extras == []
+
+
 def test_cable_size_with_a_comma_is_not_a_size_without_it() -> None:
     gold = _gold(_position("Кабель", mark="КВВГЭнг-LS 4х2,5", quantity=120, unit="м"))
     pred = _pred(_position("Кабель", mark="КВВГЭнг-LS 4х25", quantity=120, unit="м"))

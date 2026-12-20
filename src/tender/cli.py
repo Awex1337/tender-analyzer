@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tender.config import data_dir, gold_dir, llm_cache_dir, llm_settings, work_dir
 from tender.evaluate import evaluate, report_markdown
-from tender.extract.run import NoInventoryError, run_extract
+from tender.extract import run_extract
 from tender.gold import load_gold
 from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
@@ -84,11 +84,6 @@ def _run_legacy(args: argparse.Namespace) -> int:
 def _run_extract(args: argparse.Namespace) -> int:
     """Extract positions from the tender package using the inventory."""
     slug = args.tender
-    wd = work_dir(slug)
-
-    if not (wd / "inventory.json").is_file():
-        raise ValueError(_NO_INVENTORY.format(slug=slug))
-
     llm = None
     if args.no_llm:
         print("LLM отключён")
@@ -107,7 +102,10 @@ def _run_extract(args: argparse.Namespace) -> int:
             print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
             llm = None
 
-    summary = run_extract(slug, llm, only=args.only)
+    try:
+        summary = run_extract(slug, llm, only=args.only)
+    except NoInventoryError:
+        raise ValueError(_NO_INVENTORY.format(slug=slug))
 
     for line in summary.report:
         print(line)

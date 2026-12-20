@@ -128,6 +128,24 @@ def test_mixed_line_keeps_leftover() -> None:
     assert result.leftovers == ["прочие материалы по месту"]
 
 
+def test_quantity_with_non_breaking_space() -> None:
+    """Неразрывный пробел внутри количества не мешает разбору."""
+    result = parse_formula("Кабель - 1\xa0000 м")
+
+    assert len(result.items) == 1
+    assert result.items[0].quantity == 1000.0
+    assert result.items[0].unit == norm_unit("м")
+
+
+def test_incl_does_not_eat_next_word() -> None:
+    """Оговорка «в т.ч.» вырезается, но следующее слово остаётся в наименовании."""
+    result = parse_formula("Кабель в т.ч. медный - 100 м")
+
+    assert len(result.items) == 1
+    assert result.items[0].name == "Кабель медный"
+    assert result.items[0].quantity == 100.0
+
+
 def test_fix_unit() -> None:
     """Приведение написаний единиц измерения к канонической форме."""
     assert fix_unit("м.п.") == norm_unit("м")

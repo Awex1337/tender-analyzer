@@ -37,8 +37,8 @@ _ONLY_DIGITS_RE = re.compile(r"[\d\s]+")
 # Ссылка вида «согласно 0070.0-ПВМ-ИОС1.2-Т4-ОЛ1».
 _ACCORDING_RE = re.compile(r"согласно\s+(\S+)")
 
-# Оговорка «в т.ч.» вместе с приписанным к ней количеством.
-_INCL_RE = re.compile(r"\bв\s*т\.?\s*ч\.?\s*\S*")
+# Оговорка «в т.ч.»: вырезается только сама оговорка, следующее слово сохраняется.
+_INCL_RE = re.compile(r"\bв\s*т\.?\s*ч\.?")
 
 # Пробелы во всех формах.
 _SPACES_RE = re.compile(r"\s+")
@@ -134,7 +134,7 @@ def _parse_element(element: str) -> tuple[FormulaItem | None, str | None]:
     if match is None:
         return None, text
 
-    quantity = float(match.group(1).replace(" ", "").replace(",", "."))
+    quantity = float(re.sub(r"\s+", "", match.group(1)).replace(",", "."))
     name, note = _clean_name(text[: match.start()])
     if not name:
         return None, text

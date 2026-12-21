@@ -139,7 +139,7 @@ def compare_text(p: Position, params: bool = True) -> str:
             parts.append(mark)
     text = " ".join(parts)
 
-    if params and p.characteristics:
+    if params and p.characteristics and not _NUMBER_RE.search(text):
         chars = _clean(p.characteristics)
         if len(chars) <= _MAX_PARAMS_LEN and "масс" not in p.characteristics.lower():
             parts.append(chars)
@@ -312,9 +312,7 @@ def marks(p: Position) -> set[str]:
         for word in _WORD_LETTERS_RE.findall(text):
             if len(_UPPER_RE.findall(word)) < 2:
                 continue
-            lowered = _LATIN_LETTER_RE.sub(
-                lambda match: _HOMOGLYPHS[match.group()], word.lower()
-            )
+            lowered = word.lower().translate(_HOMOGLYPHS)
             if lowered in _STOP_MARKS:
                 continue
             result.add(lowered)
@@ -331,7 +329,7 @@ def first_noun(p: Position) -> str:
         Укороченное слово или пустая строка.
     """
     for word in _WORD_LETTERS_RE.findall(p.name):
-        if len(_CYRILIC_LETTER_RE.findall(word)) >= 4:
+        if _CYRILIC_LETTER_RE.search(word):
             return word[:4].lower()
     return ""
 

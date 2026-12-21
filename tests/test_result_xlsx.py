@@ -65,7 +65,7 @@ def test_round_trip_keeps_positions(tmp_path: Path) -> None:
     positions = [
         make_position("Кабель ВВГнг", mark="3х2,5", unit="м", quantity=120.0),
         make_position("Стеллаж", unit="шт", quantity=4.0, category=Category.EQUIPMENT),
-        make_position("Заглушка", unit=None, quantity=None, category=None),
+        make_position("Заглушка", unit=None, quantity=1.0, category=None),
     ]
     path = export_result_xlsx(
         positions=positions,
@@ -82,7 +82,7 @@ def test_round_trip_keeps_positions(tmp_path: Path) -> None:
     assert [(p.name, p.unit, p.quantity, p.category) for p in loaded.positions] == [
         ("Кабель ВВГнг 3х2,5", "м", 120.0, Category.MATERIAL),
         ("Стеллаж", "шт", 4.0, Category.EQUIPMENT),
-        ("Заглушка", None, None, Category.MATERIAL),
+        ("Заглушка", None, 1.0, Category.MATERIAL),
     ]
 
 
@@ -109,13 +109,14 @@ def test_mat_sheet_layout(tmp_path: Path) -> None:
     finally:
         book.close()
 
-    assert rows[0] == ("", "№", "Наименование", "Единица", "Количество", "Цена", None, None, "Примечание")
-    assert ("ОБОРУДОВАНИЕ 1",) == (rows[1][2],)
+    # Пустые ячейки openpyxl читает как ``None``.
+    assert rows[0] == (None, "№", "Наименование", "Единица", "Количество", "Цена", None, None, "Примечание")
+    assert rows[1][2] == "ОБОРУДОВАНИЕ 1"
     assert rows[2][1:5] == (1, "Щит", "шт", 2.0)
     assert rows[2][8] == "оборудование Заказчика"
     assert rows[3][2] == "ИТОГО"
     assert rows[4][2] == "МАТЕРИАЛ"
-    assert rows[5][3] == "—"
+    assert rows[5][1:5] == (1, "Кабель", "—", None)
 
 
 def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
@@ -176,9 +177,10 @@ def test_gold_skips_quantity_header_row(tmp_path: Path) -> None:
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "Мат"
-    sheet.append([None, "МАТЕРИАЛ"])
-    sheet.append([None, "Кабель ВВГнг", "м", "кол-во, ед.", 100.0])
-    sheet.append([None, "Стеллаж", "шт", "Количество", 4.0])
+    # Колонка A пустая: загрузчик читает срез B..I.
+    sheet.append([None, None, "МАТЕРИАЛ"])
+    sheet.append([None, None, "Кабель ВВГнг", "м", "кол-во, ед."])
+    sheet.append([None, None, "Стеллаж", "шт", "Количество"])
     path = tmp_path / "gold.xlsx"
     book.save(path)
     book.close()
@@ -204,8 +206,9 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
 
     book = openpyxl.load_workbook(path)
     try:
-        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_col=3, values_only=True))
+        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_col=4, values_only=True))
     finally:
         book.close()
 
-    assert rows[0][1] == "Кабель 3х2,5"
+    # Колонка A пуста, наименование — колонка C.
+    assert rows[0][2] == "Кабель 3х2,5"

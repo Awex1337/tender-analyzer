@@ -133,6 +133,12 @@ _CAPTION_X_PAD = 20.0
 #: Компактная форма слова «количество» в заголовке соседней таблицы.
 _QTY_ANCHOR = "кол"
 
+#: Максимальное расстояние между x вертикальных линий, чтобы считать их одной двойной линией.
+_MERGE_RULE_GAP = 8.0
+
+#: Допуск совпадения ``top`` линии заголовка с верхом полосы заголовка, в пунктах.
+_HEADER_LINE_TOL = 2.0
+
 #: Символы, из которых состоит разделительная строка Markdown-таблицы.
 _MD_SEPARATOR_CHARS = frozenset("-: ")
 
@@ -250,8 +256,13 @@ def _h_rules_around(layout: PageLayout, anchor: Word) -> tuple[float, float] | N
     Returns:
         Пара ``(top, bottom)`` полос заголовка или ``None``, если одной из линий нет.
     """
-    above = [rule for rule in layout.h_rules if rule.top < anchor.top]
-    below = [rule for rule in layout.h_rules if rule.bottom > anchor.bottom]
+    # Линия задаёт полосу заголовка, только если она проходит над якорем по x:
+    # короткий отрезок в соседней колонке не должен обрезать заголовок.
+    def _spans(rule: Rule) -> bool:
+        return rule.x0 <= anchor.x0 + _RULE_EPS and rule.x1 >= anchor.x1 - _RULE_EPS
+
+    above = [rule for rule in layout.h_rules if rule.top < anchor.top and _spans(rule)]
+    below = [rule for rule in layout.h_rules if rule.bottom > anchor.bottom and _spans(rule)]
     if not above or not below:
         return None
     return max(rule.top for rule in above), min(rule.bottom for rule in below)
@@ -307,6 +318,34 @@ def _band_words_of(layout: PageLayout, band: tuple[float, float]) -> list[Word]:
     ]
 
 
+def _header_line(layout: PageLayout, anchor: Word, band: tuple[float, float]) -> Rule | None:
+    """Самая длинная горизонтальная линия у верха полосы заголовка, накрывающая якорь.
+
+    По границам этой линии определяется ширина таблицы: вертикальные линии за её
+    пределами колонками не считаются, поэтому подпись вроде «М1:500» слева от
+    таблицы не расширяет её и не попадает в заголовок.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+        band: Границы полосы заголовка ``(top, bottom)``.
+
+    Returns:
+        Линия заголовка или ``None``, если такой линии нет.
+    """
+    top = band[0]
+    candidates = [
+        rule
+        for rule in layout.h_rules
+        if abs(rule.top - top) <= _HEADER_LINE_TOL
+        and rule.x0 <= anchor.x0 + _RULE_EPS
+        and rule.x1 >= anchor.x1 - _RULE_EPS
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda rule: rule.x1 - rule.x0)
+
+
 def _group_rules(
     layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
 ) -> list[Rule]:
@@ -328,6 +367,18 @@ def _group_rules(
     """
     if not v_rules:
         return []
+
+    # Линия заголовка задаёт ширину таблицы: вертикальные линии за её границами
+    # колонками этой таблицы не являются.
+    header_line = _header_line(layout, anchor, band)
+    if header_line is not None:
+        v_rules = [
+            rule
+            for rule in v_rules
+            if header_line.x0 - _RULE_EPS <= rule.x0 <= header_line.x1 + _RULE_EPS
+        ]
+        if not v_rules:
+            return []
 
     ordered = sorted(v_rules, key=lambda rule: rule.x0)
     left = max((rule for rule in ordered if rule.x0 <= anchor.x0), key=lambda rule: rule.x0)
@@ -725,7 +776,7 @@ def _frame_of(
         Рамка таблицы или ``None``, когда заголовок или колонки не найдены.
     """
     band = _band_of(layout, anchor)
-    v_rules = _group_rules(layout, anchor, band, _v_rules_crossing(layout, band))
+    v_rules = _merge_rules(_group_rules(layout, anchor, band, _v_rules_crossing(layout, band)))
     words = _band_words(layout, anchor, band, v_rules)
 
     cells = _cells_of(words)
@@ -758,9 +809,13 @@ def _frame_of(
         bounds = _cell_bounds(cells, x0, x1)
         header = [_cell_text(cell) for cell in cells]
 
-    header = [text for text in header if text]
-    if len(header) < _MIN_CELLS:
+    # Пустые ячейки заголовка выбрасываются вместе со своими границами: иначе
+    # роли колонок съезжают относительно физических колонок таблицы.
+    kept = [index for index, text in enumerate(header) if text]
+    if len(kept) < _MIN_CELLS:
         return None
+    header = [header[index] for index in kept]
+    bounds = [bounds[index] for index in kept]
 
     roles = _roles_of(header)
     if len(roles) < _MIN_ROLES:

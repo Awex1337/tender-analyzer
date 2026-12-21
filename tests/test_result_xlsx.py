@@ -117,6 +117,7 @@ def test_mat_sheet_layout(tmp_path: Path) -> None:
     assert rows[3][2] == "ИТОГО"
     assert rows[4][2] == "МАТЕРИАЛ"
     assert rows[5][1:5] == (1, "Кабель", "—", None)
+    assert rows[6][2] == "ИТОГО"
 
 
 def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
@@ -206,7 +207,8 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
 
     book = openpyxl.load_workbook(path)
     try:
-        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_col=4, values_only=True))
+        # Строка 2 — заголовок группы, строка 3 — первая позиция.
+        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_row=3, max_col=4, values_only=True))
     finally:
         book.close()
 

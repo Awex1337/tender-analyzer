@@ -178,14 +178,12 @@ def _write_mat_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None
         row += 1
 
         for number, position in enumerate(group, start=1):
-            source = _source(position)
+            # Колонка A остаётся пустой: загрузчик «Мат» читает срез B..I.
             sheet.cell(row=row, column=2, value=number)
             sheet.cell(row=row, column=3, value=_name_with_mark(position))
             sheet.cell(row=row, column=4, value=_unit_or_dash(position))
             sheet.cell(row=row, column=5, value=position.quantity)
             sheet.cell(row=row, column=9, value=_note(position) or None)
-            if source is not None:
-                sheet.cell(row=row, column=1, value=source.file)
             row += 1
 
         sheet.cell(row=row, column=3, value=_TOTAL_LABEL).font = Font(bold=True)

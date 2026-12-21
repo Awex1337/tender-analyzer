@@ -16,17 +16,30 @@ from typing import Any, Iterable
 
 from docx import Document
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 
 from tender.extract.base import ExtractResult
 from tender.ingest.inventory import DocumentRecord
+from tender.llm.client import LLMClient, LLMResponseError, LLMUnavailable, PromptTooLarge
+from tender.llm.prompts import load_prompt
+from tender.normalize import norm_text
+from tender.schema import Position, SourceRef
+
+from .vor_formula import fix_unit
 
 __all__ = [
+    "TZ_TEXT_SCHEMA",
     "Chunk",
+    "TzAnswer",
+    "TzItemsAnswer",
+    "TzPos",
     "build_chunks",
+    "drop_table_duplicates",
     "extract",
     "is_candidate",
     "is_heading",
     "is_list_item",
+    "make_batches",
 ]
 
 # Признаки заголовка: имя стиля и нумерованный текст вида «1.2.3 Наименование».
@@ -53,6 +66,94 @@ _MAX_PARAGRAPHS = 40
 _MAX_CHARS = 4000
 _MAX_TEXT = 6000
 
+# Ограничения пакета для LLM: суммарная длина пользовательского текста.
+_MAX_BATCH_CHARS = 8000
+
+# Минимальное сходство наименования позиции с текстом куска (в процентах).
+_MIN_SIMILARITY = 75
+
+# Порог сходства наименований при отсеве дублей табличного разбора.
+_DUP_THRESHOLD = 85
+
+# Значение confidence для позиций, найденных моделью.
+_CONFIDENCE = 0.6
+
+# Штраф к confidence, когда количество не подтверждается текстом куска.
+_QTY_PENALTY = 0.2
+
+# Максимальная длина сниппета в ``SourceRef``.
+_SNIPPET_LIMIT = 300
+
+# Число, записанное в тексте куска: пробелы внутри разрядов и запятая-разделитель.
+_NUMBER_RE = re.compile(r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?")
+
+# Признак поставки заказчика: только при нём ``customer_supplied`` сохраняется.
+_CUSTOMER_RE = re.compile(r"(?i)заказчик|давальч")
+
+# Наименования, которые на самом деле являются работами или услугами.
+_WORK_STEMS = (
+    "монтаж",
+    "демонтаж",
+    "прокладк",
+    "установк",
+    "укладк",
+    "наладк",
+    "пусконаладк",
+    "испытан",
+    "проверк",
+    "обучен",
+    "разработк",
+    "выполнен",
+)
+
+# Разделитель блоков кусков в пользовательском сообщении.
+_BLOCK_SEPARATOR = "\n\n"
+
+
+def _nullable(type_: dict[str, Any]) -> dict[str, Any]:
+    """Схема поля, которое может прийти как ``null``."""
+    return {"type": [type_, "null"]}
+
+
+def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    """Строгая JSON-схема объекта: все поля обязательны, лишние запрещены."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+# Схема ответа: строгий режим требует перечислить все ключи объекта.
+TZ_TEXT_SCHEMA: dict[str, Any] = _object(
+    {
+        "items": {
+            "type": "array",
+            "items": _object(
+                {
+                    "chunk_id": {"type": "string"},
+                    "positions": {
+                        "type": "array",
+                        "items": _object(
+                            {
+                                "name": {"type": "string"},
+                                "mark": _nullable("string"),
+                                "quantity": _nullable("number"),
+                                "unit": _nullable("string"),
+                                "customer_supplied": {"type": "boolean"},
+                            },
+                            ["name", "mark", "quantity", "unit", "customer_supplied"],
+                        ),
+                    },
+                },
+                ["chunk_id", "positions"],
+            ),
+        }
+    },
+    ["items"],
+)
+
 
 class Chunk(BaseModel):
     """Контекстный кусок текста ТЗ: заголовок раздела и абзацы вокруг кандидата."""
@@ -62,6 +163,29 @@ class Chunk(BaseModel):
     text: str
     first_par: int
     par_range: tuple[int, int]
+
+
+class TzPos(BaseModel):
+    """Одна позиция поставки, найденная моделью в куске текста ТЗ."""
+
+    name: str
+    mark: str | None = None
+    quantity: float | None = None
+    unit: str | None = None
+    customer_supplied: bool = False
+
+
+class TzAnswer(BaseModel):
+    """Ответ модели по одному куску текста."""
+
+    chunk_id: str
+    positions: list[TzPos] = Field(default_factory=list)
+
+
+class TzItemsAnswer(BaseModel):
+    """Ответ модели по пакету кусков текста."""
+
+    items: list[TzAnswer] = Field(default_factory=list)
 
 
 def _style_name(par: Any) -> str:
@@ -273,31 +397,228 @@ def build_chunks(paragraphs: list[Any]) -> list[Chunk]:
     return chunks
 
 
+def format_chunk(chunk: Chunk) -> str:
+    """Блок одного куска в пользовательском сообщении: ``c<номер>: <текст>``."""
+    return f"{chunk.id}: {chunk.text}"
+
+
+def make_batches(chunks: list[Chunk], max_chars: int = _MAX_BATCH_CHARS) -> list[list[Chunk]]:
+    """Разбить куски на пакеты с суммарной длиной пользовательского текста.
+
+    Пакет закрывается, когда добавление следующего куска превысит ``max_chars``
+    символов. Один кусок длиннее ``max_chars`` образует отдельный пакет.
+
+    Args:
+        chunks: Куски в исходном порядке.
+        max_chars: Максимум символов пользовательского текста в пакете.
+
+    Returns:
+        Список пакетов кусков; пустой список кусков даёт пустой список пакетов.
+    """
+    batches: list[list[Chunk]] = []
+    batch: list[Chunk] = []
+    size = 0
+
+    for chunk in chunks:
+        chunk_chars = len(format_chunk(chunk))
+        if batch and size + chunk_chars > max_chars:
+            batches.append(batch)
+            batch = []
+            size = 0
+        batch.append(chunk)
+        size += chunk_chars
+
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _numbers(text: str) -> set[str]:
+    """Числа из текста куска в канонической форме: запятая заменена точкой."""
+    return {
+        match.group(0).replace(" ", "").replace("\xa0", "").replace(",", ".")
+        for match in _NUMBER_RE.finditer(text)
+    }
+
+
+def _is_work_name(name: str) -> bool:
+    """Начинается ли наименование с признака работы («монтаж», «пусконаладка»...)."""
+    lowered = (name or "").strip().casefold()
+    return any(lowered.startswith(stem) for stem in _WORK_STEMS)
+
+
+def _to_position(pos: TzPos, chunk: Chunk, doc: DocumentRecord) -> Position:
+    """Собрать :class:`tender.schema.Position` из ответа модели по куску."""
+    return Position(
+        name=pos.name,
+        mark=pos.mark,
+        quantity=pos.quantity,
+        unit=fix_unit(pos.unit),
+        category=None,
+        customer_supplied=pos.customer_supplied,
+        section=chunk.section,
+        sources=[
+            SourceRef(
+                file=doc.path,
+                row=chunk.first_par,
+                snippet=chunk.text[:_SNIPPET_LIMIT],
+            )
+        ],
+        confidence=_CONFIDENCE,
+    )
+
+
+def _apply_answer(
+    answer: TzAnswer,
+    batch: list[Chunk],
+    doc: DocumentRecord,
+    positions: list[Position],
+    stats: dict[str, int],
+    warnings: list[str],
+) -> None:
+    """Перенести позиции одного ответа в результат разбора с проверками."""
+    by_id = {chunk.id: chunk for chunk in batch}
+    chunk = by_id.get(answer.chunk_id)
+    if chunk is None:
+        warnings.append(
+            f"{doc.path}: LLM вернул неизвестный кусок {answer.chunk_id}, ответ отброшен"
+        )
+        return
+
+    numbers = _numbers(chunk.text)
+    customer_ok = bool(_CUSTOMER_RE.search(chunk.text))
+
+    for pos in answer.positions:
+        if _is_work_name(pos.name):
+            stats["dropped"] += 1
+            warnings.append(
+                f"{doc.path}: кусок {answer.chunk_id}: «{pos.name}» — работа или услуга, отброшена"
+            )
+            continue
+
+        if fuzz.token_set_ratio(norm_text(pos.name), norm_text(chunk.text)) < _MIN_SIMILARITY:
+            stats["dropped"] += 1
+            warnings.append(
+                f"{doc.path}: кусок {answer.chunk_id}: позиция «{pos.name}» "
+                "не найдена в тексте куска, отброшена"
+            )
+            continue
+
+        quantity = pos.quantity
+        confidence = _CONFIDENCE
+        if quantity is None or f"{quantity:g}" not in numbers:
+            quantity = None
+            confidence -= _QTY_PENALTY
+
+        customer_supplied = pos.customer_supplied and customer_ok
+        if pos.customer_supplied and not customer_supplied:
+            warnings.append(
+                f"{doc.path}: кусок {answer.chunk_id}: «{pos.name}» — признак поставки "
+                "заказчика в тексте куска не найден, флаг сброшен"
+            )
+
+        position = _to_position(pos, chunk, doc)
+        position.quantity = quantity
+        position.confidence = confidence
+        position.customer_supplied = customer_supplied
+        positions.append(position)
+
+
+def _extract_positions(
+    chunks: list[Chunk], doc: DocumentRecord, llm: Any, stats: dict[str, int], warnings: list[str]
+) -> list[Position]:
+    """Отправить куски в LLM пакетами и собрать проверенные позиции."""
+    positions: list[Position] = []
+    system = load_prompt("common") + "\n\n" + load_prompt("tz_text")
+
+    for batch in make_batches(chunks):
+        user = _BLOCK_SEPARATOR.join(format_chunk(chunk) for chunk in batch)
+        try:
+            answer = llm.extract_json(system, user, TZ_TEXT_SCHEMA, TzItemsAnswer)
+        except (LLMUnavailable, PromptTooLarge, LLMResponseError) as error:
+            warnings.append(f"{doc.path}: LLM не разобрал куски текста ТЗ: {error}")
+            continue
+        finally:
+            stats["llm_calls"] += 1
+
+        for item in answer.items:
+            _apply_answer(item, batch, doc, positions, stats, warnings)
+
+    return positions
+
+
+def drop_table_duplicates(
+    text_positions: list[Position],
+    table_positions: list[Position],
+    threshold: int = _DUP_THRESHOLD,
+) -> list[Position]:
+    """Отбросить позиции текстового разбора, дублирующиеся с табличными.
+
+    Сравниваются только позиции одного документа: у табличной позиции берутся
+    ``sources[0].file`` и наименование. Позиция текстового разбора отбрасывается,
+    если её наименование сходится с любым табличным не меньше чем на ``threshold``.
+
+    Args:
+        text_positions: Позиции, найденные в текстовой части ТЗ.
+        table_positions: Позиции, найденные в табличной части того же документа.
+        threshold: Минимальное сходство наименований в процентах.
+
+    Returns:
+        Список позиций текстового разбора без дублей.
+    """
+    table_names: dict[str, list[str]] = {}
+    for position in table_positions:
+        if not position.sources:
+            continue
+        table_names.setdefault(position.sources[0].file, []).append(position.name)
+
+    kept: list[Position] = []
+    for position in text_positions:
+        file = position.sources[0].file if position.sources else ""
+        names = table_names.get(file, [])
+        if any(
+            fuzz.token_set_ratio(norm_text(position.name), norm_text(name)) >= threshold
+            for name in names
+        ):
+            continue
+        kept.append(position)
+    return kept
+
+
 def extract(
     doc: DocumentRecord, path: Path, llm: Any = None
 ) -> ExtractResult:
-    """Разобрать текстовую часть ТЗ и собрать контекстные куски.
+    """Разобрать текстовую часть ТЗ: собрать куски и извлечь позиции через LLM.
 
-    Позиции пока не извлекаются: для них нужен LLM, который подключается
-    отдельным шагом. В ``stats`` попадает число собранных кусков.
+    Без LLM позиции не извлекаются: возвращаются пустой список позиций и число
+    собранных кусков в ``stats['candidates']``. С клиентом LLM каждый пакет
+    кусков отправляется в модель, а ответы проверяются по тексту куска.
 
     Args:
         doc: Запись описи документа.
         path: Путь к файлу ``.docx``.
-        llm: Клиент LLM; в этой части разбора не используется.
+        llm: Клиент LLM или ``None``, если LLM в прогоне не используется.
 
     Returns:
-        Результат разбора с пустым списком позиций и ``stats['candidates']``.
+        Результат разбора с позициями и ``stats``: ``candidates``, ``llm_calls``,
+        ``dropped``.
     """
     paragraphs = Document(str(path)).paragraphs
     chunks = build_chunks(paragraphs)
 
+    positions: list[Position] = []
+    warnings: list[str] = []
+    stats = {"candidates": len(chunks), "llm_calls": 0, "dropped": 0}
+
+    if llm is not None and chunks:
+        positions = _extract_positions(chunks, doc, llm, stats, warnings)
+
     return ExtractResult(
-        positions=[],
+        positions=positions,
         hard_cells=[],
         works=[],
         machines=[],
-        warnings=[],
+        warnings=warnings,
         dismantled=[],
-        stats={"candidates": len(chunks)},
+        stats=stats,
     )

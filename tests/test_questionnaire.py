@@ -296,3 +296,59 @@ def test_scan_page_uses_ocr_and_lowers_confidence(tmp_path: Path) -> None:
     assert result.positions[0].unit == "шт"
     assert result.positions[0].confidence == pytest.approx(0.7 * 0.8)
     assert result.positions[0].sources[0].ocr is True
+
+
+def test_quantity_obem_zakaza(tmp_path: Path) -> None:
+    """«Объем заказа» и «Объём заказа» распознаются как количество."""
+    # «Объем заказа 4 шкафа»
+    path = make_pdf_cyr(tmp_path / "card1.pdf", [_page(_HEADING, "Объем заказа 4 шкафа")])
+    result = extract(_doc(path), path)
+    assert result.positions[0].quantity == 4.0
+
+    # «Объём заказа: 2 комплекта»
+    path = make_pdf_cyr(tmp_path / "card2.pdf", [_page(_HEADING, "Объём заказа: 2 комплекта")])
+    result = extract(_doc(path), path)
+    assert result.positions[0].quantity == 2.0
+
+    # «Количество: 3 шт»
+    path = make_pdf_cyr(tmp_path / "card3.pdf", [_page(_HEADING, "Количество: 3 шт")])
+    result = extract(_doc(path), path)
+    assert result.positions[0].quantity == 3.0
+
+
+def test_heading_on_separate_line(tmp_path: Path) -> None:
+    """Заголовок на отдельной строке, наименование на следующей."""
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        c.drawString(50, 780, "Карта заказа")
+        c.setFont(font, 10)
+        c.drawString(50, 760, "шкафов управления выключателя ШУ-1")
+
+    path = make_pdf_cyr(tmp_path / "card.pdf", [draw])
+    result = extract(_doc(path), path)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].name == "Шкафов управления выключателя ШУ-1"
+
+
+def test_quantity_too_far_or_next_line(tmp_path: Path) -> None:
+    """Число дальше 30 нецифровых символов или на следующей строке не распознаётся."""
+    # Число дальше 30 символов.
+    path = make_pdf_cyr(
+        tmp_path / "card1.pdf",
+        [_page(_HEADING, "Количество: " + "x" * 35 + "5 шт")]
+    )
+    result = extract(_doc(path), path)
+    assert result.positions[0].quantity is None
+
+    # Число на следующей строке.
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        c.drawString(50, 780, _HEADING)
+        c.setFont(font, 10)
+        c.drawString(50, 760, "Количество:")
+        c.drawString(50, 740, "5 шт")
+
+    path = make_pdf_cyr(tmp_path / "card2.pdf", [draw])
+    result = extract(_doc(path), path)
+    assert result.positions[0].quantity is None

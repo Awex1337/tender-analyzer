@@ -41,8 +41,8 @@ _PREFIX_RE = re.compile(
 # Числа текста страницы для проверки ответа LLM.
 _NUM_RE = re.compile(r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?")
 
-# Количество основной позиции: слово «количество» и ближайшее число.
-_QTY_RE = re.compile(r"(?i)количеств\w*[^\d\n]{0,30}(\d+(?:[.,]\d+)?)")
+# Количество основной позиции: «количество» или «объём заказа» и ближайшее число.
+_QTY_RE = re.compile(r"(?i)(?:количеств\w*|объ[её]м\s+заказа)[^\d\n]{0,30}(\d+(?:[.,]\d+)?)")
 
 # Единица измерения сразу за найденным числом; никогда не подставляется по умолчанию.
 _UNIT_RE = re.compile(r"^\s*(" + U + r")\.?\b", re.IGNORECASE)
@@ -88,6 +88,14 @@ class QuestionAnswer(BaseModel):
     quantity: float | None = None
 
 
+def _normalize_subject(subject: str) -> str | None:
+    """Нормализовать наименование: обрезать префиксы и мусор, заглавная первая буква."""
+    cleaned = _PREFIX_RE.sub("", subject).strip(_TRIM_CHARS)
+    if len(cleaned) < _MIN_NAME_LEN or not any(char.isalpha() for char in cleaned):
+        return None
+    return cleaned[0].upper() + cleaned[1:]
+
+
 def parse_heading(line: str) -> str | None:
     """Вынуть наименование оборудования из строки-заголовка опросного листа.
 
@@ -107,10 +115,36 @@ def parse_heading(line: str) -> str | None:
     if match is None:
         return None
 
-    object_ = _PREFIX_RE.sub("", line[match.end() :]).strip(_TRIM_CHARS)
-    if len(object_) < _MIN_NAME_LEN or not any(char.isalpha() for char in object_):
-        return None
-    return object_[0].upper() + object_[1:]
+    return _normalize_subject(line[match.end() :])
+
+
+def _heading_line(lines: list[str]) -> str | None:
+    """Найти строку-заголовок и вернуть её как есть или с наименованием со следующей строки.
+
+    Если строка соответствует заголовку, но не содержит наименования, берётся
+    следующая непустая строка. Возвращается исходная строка (для сниппета) или
+    строка с добавленным наименованием.
+    """
+    for i, line in enumerate(lines):
+        if _HEADING_RE.search(line):
+            # Попробовать распарсить как есть.
+            parsed = parse_heading(line)
+            if parsed is not None:
+                return line
+            
+            # Наименование на следующей непустой строке.
+            for j in range(i + 1, len(lines)):
+                next_line = lines[j].strip()
+                if next_line:
+                    subject = _normalize_subject(next_line)
+                    if subject is not None:
+                        # Вернуть строку с добавленным наименованием через двоеточие
+                        # для совместимости с parse_heading.
+                        return f"{line} {next_line}"
+            # Заголовок есть, но наименования нет нигде.
+            return None
+    
+    return None
 
 
 def _numbers(text: str) -> set[float]:
@@ -274,10 +308,8 @@ def extract(
         title = page.layout.sheet_title if page.layout is not None else None
         heading_line = title if title and parse_heading(title) else None
         if heading_line is None:
-            heading_line = next(
-                (line for line in text.splitlines() if parse_heading(line) is not None),
-                None,
-            )
+            lines = text.splitlines()
+            heading_line = _heading_line(lines)
         if heading_line is not None:
             main = _main_position(doc, page, heading_line, text, llm, stats, result.warnings)
             if main is not None:

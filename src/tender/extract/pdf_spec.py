@@ -24,8 +24,14 @@ from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.llm.prompts import load_prompt
 from tender.normalize import norm_text
-from tender.pdf.clean import layout_from_pdf_page, stamp_keyword_count
-from tender.pdf.table import RawTable, compact, detect_frames, find_tables
+from tender.pdf.clean import layout_from_pdf_page, layout_from_words, stamp_keyword_count
+from tender.pdf.table import (
+    RawTable,
+    compact,
+    detect_frames,
+    find_tables,
+    markdown_tables,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.ingest.inventory import DocumentRecord
@@ -160,6 +166,9 @@ _NO_LAYOUT_WARNING = "{path}: стр. {page} — разметка страниц
 
 #: Текст предупреждения о пропущенном листе распознавания.
 _OCR_WARNING = "{path}: стр. {page} — лист распознавания не разобран, страница пропущена"
+
+#: Текст предупреждения об ошибке распознавания страницы.
+_OCR_ERROR_WARNING = "{path}: стр. {page} — ошибка OCR ({error}), страница пропущена"
 
 #: Текст предупреждения о строке без наименования.
 _NO_NAME_WARNING = "{path}: стр. {page}, таблица {table}, строка {row} — строка без наименования пропущена"
@@ -962,6 +971,42 @@ def _tables_of(page: Any) -> list[tuple[Any, str]]:
     return [(table, _caption_of(page, frame)) for table, frame in zip(find_tables(page), frames, strict=False)]
 
 
+def _page_size(path: Path, number: int) -> tuple[float, float]:
+    """Размер страницы ``number`` в пунктах: pdfplumber, при неудаче pypdfium2.
+
+    Args:
+        path: Путь к файлу документа.
+        number: Номер страницы, начиная с 1.
+
+    Returns:
+        Пара ``(ширина, высота)`` в пунктах.
+    """
+    try:
+        with pdfplumber.open(str(path)) as pdf:
+            page = pdf.pages[number - 1]
+            return float(page.width), float(page.height)
+    except Exception:  # noqa: BLE001 - размер нужен только для разметки распознавания
+        pass
+
+    try:
+        import pypdfium2 as pdfium
+
+        with pdfium.PdfDocument(str(path)) as pdf:
+            page = pdf[number - 1]
+            width, height = page.get_size()
+            return float(width), float(height)
+    except Exception:  # noqa: BLE001 - без размера разметка строится с нулевой высотой
+        return 0.0, 0.0
+
+
+def _markdown_tables(text: str, number: int) -> list[RawTable]:
+    """Таблицы из текста распознавания с проставленным номером листа."""
+    tables = markdown_tables(text)
+    for table in tables:
+        table.page = number
+    return tables
+
+
 def iter_pages(
     doc: DocumentRecord,
     path: Path,
@@ -971,29 +1016,57 @@ def iter_pages(
 ) -> Any:
     """Перебрать страницы документа и отдать их данные.
 
-    Страницы из :attr:`DocumentRecord.scan_pages` пропускаются: без OCR их текст
-    недостоверен, о пропуске добавляется предупреждение. Остальные страницы
-    открываются pdfplumber и разбираются в разметку листа.
+    Страницы из :attr:`DocumentRecord.scan_pages` распознаются, когда задан
+    ``ocr``: по словам строится разметка листа, по голому тексту отдаётся
+    ``markdown`` для разбора таблиц. Без ``ocr`` такие страницы пропускаются с
+    предупреждением. Ошибка распознавания тоже превращается в предупреждение, и
+    перебор страниц продолжается. Остальные страницы открываются pdfplumber и
+    разбираются в разметку листа.
 
     Args:
         doc: Запись описи документа.
         path: Путь к файлу документа.
-        ocr: Клиент распознавания; в этом шаге не используется.
+        ocr: Клиент распознавания; ``None`` отключает распознавание сканов.
         warnings: Список, куда добавляются предупреждения.
         stats: Счётчики разбора; ключ ``pages`` растёт на каждой обработанной странице.
 
     Yields:
         :class:`PageData` по страницам документа.
     """
-    del ocr  # Распознавание подключается отдельным шагом.
     notes = warnings if warnings is not None else []
     counters = stats if stats is not None else {}
+    scans = set(doc.scan_pages)
 
     for number in range(1, max(doc.pages or 0, 0) + 1):
-        if number in set(doc.scan_pages):
-            notes.append(
-                _SCAN_WARNING.format(path=doc.path, page=number)
-            )
+        if number in scans:
+            if ocr is None:
+                notes.append(
+                    _SCAN_WARNING.format(path=doc.path, page=number)
+                )
+                continue
+
+            try:
+                page = ocr.page(path, doc.sha256, number)
+            except Exception as error:  # noqa: BLE001 - распознавание не должно ронять разбор
+                notes.append(
+                    _OCR_ERROR_WARNING.format(path=doc.path, page=number, error=error)
+                )
+                continue
+
+            counters["pages"] = counters.get("pages", 0) + 1
+            if page.words:
+                width, height = _page_size(path, number)
+                yield PageData(
+                    number=number,
+                    layout=layout_from_words(page.words, number, width, height, ocr=True),
+                    ocr=True,
+                )
+            elif page.text.strip():
+                yield PageData(number=number, markdown=page.text, ocr=True)
+            else:
+                notes.append(
+                    _OCR_WARNING.format(path=doc.path, page=number)
+                )
             continue
 
         try:
@@ -1021,12 +1094,14 @@ def extract(
     Страницы перебираются :func:`iter_pages`, на каждой странице ищутся таблицы
     :func:`tender.pdf.table.find_tables`, а их строки разбираются
     :func:`table_positions`. Номер таблицы — сквозной по документу, начиная с 1.
+    Страницы, пришедшие из распознавания без разметки, разбираются по таблицам
+    Markdown из текста распознавания.
 
     Args:
         doc: Запись описи документа.
         path: Путь к файлу документа.
         llm: Клиент LLM; передаётся в разбор таблицы.
-        ocr: Клиент распознавания; в этом шаге не используется.
+        ocr: Клиент распознавания сканированных страниц.
 
     Returns:
         :class:`~tender.extract.base.ExtractResult` с позициями, демонтажем,
@@ -1050,7 +1125,14 @@ def extract(
             ocr=page.ocr,
         )
 
-        for table, caption in _tables_of(page.layout):
+        if page.layout is not None:
+            found = _tables_of(page.layout)
+        elif page.markdown:
+            found = [(table, table.caption) for table in _markdown_tables(page.markdown, page.number)]
+        else:
+            found = []
+
+        for table, caption in found:
             table_no += 1
             ctx = TableContext(
                 doc_path=doc.path,

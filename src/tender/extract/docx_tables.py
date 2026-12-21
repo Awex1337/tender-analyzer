@@ -425,14 +425,30 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     )
 
 
-def _is_group_row(cells: list[str], name_index: int | None) -> bool:
-    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования."""
+def _is_single_cell_row(table: Table, row: _Row) -> bool:
+    """Одна ли физическая ячейка у строки: её ширина покрывает всю ширину таблицы."""
+    spans = _row_spans(row)
+    if len(spans) != 1:
+        return False
+    return spans[0][1] >= sum(span for _, span in _row_spans(table.rows[0]))
+
+
+def _is_group_row(
+    cells: list[str], name_index: int | None, single_cell: bool = False
+) -> bool:
+    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования.
+
+    Правило «заполнена только колонка наименования» работает только для строки из
+    одной физической ячейки: у строки с несколькими ячейками, выровненной по сетке
+    первой строки, дубли текста могут оставить непустой только колонку наименования,
+    и такая строка данными является.
+    """
     values = [cell for cell in cells if cell]
     if not values:
         return False
     if len(set(values)) == 1:
         return True
-    if name_index is None:
+    if name_index is None or not single_cell:
         return False
     return len(values) == 1 and name_index < len(cells) and cells[name_index] == values[0]
 
@@ -1003,7 +1019,9 @@ def extract(
             row_index = table.first_row_index + offset
             if _is_numbering_row(cells):
                 continue
-            if _is_group_row(cells, table.roles.get("name")):
+            if _is_group_row(
+                cells, table.roles.get("name"), _is_single_cell_row(table, table.rows[offset])
+            ):
                 text = _flatten(next(cell for cell in cells if cell))
                 group = text
                 category = _group_category(text)
@@ -1039,7 +1057,9 @@ def _read_machine_table(
         row_index = table.first_row_index + offset
         if _is_numbering_row(cells):
             continue
-        if _is_group_row(cells, table.roles.get("name")):
+        if _is_group_row(
+            cells, table.roles.get("name"), _is_single_cell_row(table, table.rows[offset])
+        ):
             continue
 
         name = _flatten(_cell_at(cells, table.roles.get("name")))

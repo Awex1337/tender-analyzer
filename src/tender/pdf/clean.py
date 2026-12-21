@@ -312,64 +312,140 @@ _RULE_TOL = 1.0
 #: Максимальный разрыв между соседними отрезками одной линии, в пунктах.
 _RULE_GAP = 3.0
 
+#: Типы границ отрезка, нужные для сортировки и склейки.
+_Ends = tuple[float, float]
 
-def merge_rules(rules: list[Rule], horizontal: bool) -> list[Rule]:
-    """Склеить соседние отрезки линий в более длинные.
 
-    Горизонтальные отрезки считаются соседними, когда совпадает ``top`` (в допуске
-    :data:`_RULE_TOL`) и разрыв между ними не больше :data:`_RULE_GAP`; вертикальные
-    — когда совпадает ``x0`` и разрыв по ``top`` не больше :data:`_RULE_GAP`.
+def _cluster_key(rule: Rule, horizontal: bool) -> float:
+    """Координата, по которой отрезок относится к своей линии.
+
+    Args:
+        rule: Отрезок линии.
+        horizontal: True для горизонтальных отрезков, False для вертикальных.
+
+    Returns:
+        ``top`` для горизонтальных отрезков, ``x0`` для вертикальных.
+    """
+    return rule.top if horizontal else rule.x0
+
+
+def _rule_ends(rule: Rule, horizontal: bool) -> _Ends:
+    """Начало и конец отрезка вдоль его оси.
+
+    Args:
+        rule: Отрезок линии.
+        horizontal: True для горизонтальных отрезков, False для вертикальных.
+
+    Returns:
+        Пара ``(начало, конец)``: ``x0``/``x1`` или ``top``/``bottom``.
+    """
+    return (rule.x0, rule.x1) if horizontal else (rule.top, rule.bottom)
+
+
+def _cluster_rules(rules: list[Rule], horizontal: bool) -> list[list[Rule]]:
+    """Разбить отрезки на кластеры по совпадающей координате.
+
+    Отрезок попадает в кластер, если его координата (:data:`_cluster_key`) отличается
+    от координаты первого отрезка кластера не более чем на :data:`_RULE_TOL`. Внутри
+    кластера отрезки сортируются вдоль своей оси, поэтому результат не зависит от
+    порядка входных отрезков.
 
     Args:
         rules: Отрезки линий одной ориентации.
         horizontal: True для горизонтальных отрезков, False для вертикальных.
 
     Returns:
-        Склеенные отрезки в исходном порядке групп.
+        Кластеры в порядке появления их первого отрезка; внутри — отсортированные
+        отрезки.
     """
-    if not rules:
-        return []
-
-    groups: list[list[Rule]] = []
+    clusters: list[list[Rule]] = []
     for rule in rules:
-        for group in groups:
-            first = group[0]
-            if horizontal:
-                same = abs(rule.top - first.top) <= _RULE_TOL
-                gap = max(rule.x0, first.x0) - min(rule.x1, first.x1)
-            else:
-                same = abs(rule.x0 - first.x0) <= _RULE_TOL
-                gap = max(rule.top, first.top) - min(rule.bottom, first.bottom)
-            if same and gap <= _RULE_GAP:
-                group.append(rule)
+        key = _cluster_key(rule, horizontal)
+        for cluster in clusters:
+            if abs(key - _cluster_key(cluster[0], horizontal)) <= _RULE_TOL:
+                cluster.append(rule)
                 break
         else:
-            groups.append([rule])
+            clusters.append([rule])
+
+    for cluster in clusters:
+        cluster.sort(key=lambda item: _rule_ends(item, horizontal))
+    return clusters
+
+
+def _chain_rules(group: list[Rule], horizontal: bool) -> list[Rule]:
+    """Склеить отсортированные отрезки кластера в цепочку.
+
+    Отрезок присоединяется к текущему, если разрыв между накопленным концом и его
+    началом не больше :data:`_RULE_GAP`; иначе начинается новая линия.
+
+    Args:
+        group: Отрезки одного кластера, отсортированные вдоль оси.
+        horizontal: True для горизонтальных отрезков, False для вертикальных.
+
+    Returns:
+        Склеенные отрезки.
+    """
+    chains: list[list[Rule]] = []
+    for rule in group:
+        start, end = _rule_ends(rule, horizontal)
+        if chains:
+            chain = chains[-1]
+            _, chain_end = _rule_ends(chain[-1], horizontal)
+            if start - chain_end <= _RULE_GAP:
+                chain.append(rule)
+                continue
+        chains.append([rule])
 
     merged: list[Rule] = []
-    for group in groups:
+    for chain in chains:
         if horizontal:
-            top = sum(rule.top for rule in group) / len(group)
-            bottom = sum(rule.bottom for rule in group) / len(group)
+            top = sum(rule.top for rule in chain) / len(chain)
+            bottom = sum(rule.bottom for rule in chain) / len(chain)
             merged.append(
                 Rule(
-                    x0=min(rule.x0 for rule in group),
-                    x1=max(rule.x1 for rule in group),
+                    x0=min(rule.x0 for rule in chain),
+                    x1=max(rule.x1 for rule in chain),
                     top=top,
                     bottom=bottom,
                 )
             )
         else:
-            x0 = sum(rule.x0 for rule in group) / len(group)
-            x1 = sum(rule.x1 for rule in group) / len(group)
+            x0 = sum(rule.x0 for rule in chain) / len(chain)
+            x1 = sum(rule.x1 for rule in chain) / len(chain)
             merged.append(
                 Rule(
                     x0=x0,
                     x1=x1,
-                    top=min(rule.top for rule in group),
-                    bottom=max(rule.bottom for rule in group),
+                    top=min(rule.top for rule in chain),
+                    bottom=max(rule.bottom for rule in chain),
                 )
             )
+    return merged
+
+
+def merge_rules(rules: list[Rule], horizontal: bool) -> list[Rule]:
+    """Склеить соседние отрезки линий в более длинные.
+
+    Отрезки сначала разбиваются на кластеры по совпадающей координате (``top`` для
+    горизонтальных, ``x0`` для вертикальных, допуск :data:`_RULE_TOL`), внутри
+    кластера сортируются вдоль оси и склеиваются цепочкой, пока разрыв между
+    накопленным концом и началом следующего отрезка не больше
+    :data:`_RULE_GAP`.
+
+    Args:
+        rules: Отрезки линий одной ориентации.
+        horizontal: True для горизонтальных отрезков, False для вертикальных.
+
+    Returns:
+        Склеенные отрезки; порядок не зависит от порядка входных отрезков.
+    """
+    if not rules:
+        return []
+
+    merged: list[Rule] = []
+    for cluster in _cluster_rules(rules, horizontal):
+        merged.extend(_chain_rules(cluster, horizontal))
     return merged
 
 

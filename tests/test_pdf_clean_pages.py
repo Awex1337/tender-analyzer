@@ -158,6 +158,32 @@ def test_merge_rules_vertical() -> None:
     assert merged[0].bottom == 200.0
 
 
+def test_merge_rules_chains_three_horizontal() -> None:
+    """Цепочка из трёх горизонтальных отрезков склеивается независимо от порядка."""
+    segments = [
+        Rule(x0=0.0, x1=50.0, top=100.0, bottom=100.0),
+        Rule(x0=52.0, x1=100.0, top=100.0, bottom=100.0),
+        Rule(x0=102.0, x1=150.0, top=100.0, bottom=100.0),
+    ]
+
+    expected = [Rule(x0=0.0, x1=150.0, top=100.0, bottom=100.0)]
+    for order in (segments, list(reversed(segments)), [segments[2], segments[0], segments[1]]):
+        assert merge_rules(order, horizontal=True) == expected
+
+
+def test_merge_rules_chains_three_vertical() -> None:
+    """Цепочка из трёх вертикальных отрезков склеивается независимо от порядка."""
+    segments = [
+        Rule(x0=50.0, x1=50.0, top=0.0, bottom=100.0),
+        Rule(x0=50.0, x1=50.0, top=102.0, bottom=200.0),
+        Rule(x0=50.0, x1=50.0, top=202.0, bottom=300.0),
+    ]
+
+    expected = [Rule(x0=50.0, x1=50.0, top=0.0, bottom=300.0)]
+    for order in (segments, list(reversed(segments)), [segments[2], segments[0], segments[1]]):
+        assert merge_rules(order, horizontal=False) == expected
+
+
 def test_merge_rules_empty() -> None:
     """Пустой список отрезков остаётся пустым."""
     assert merge_rules([], horizontal=True) == []

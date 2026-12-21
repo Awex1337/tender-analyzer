@@ -64,7 +64,7 @@ def _answer(row_ids: list[str], name: str, **kwargs: Any) -> dict[str, Any]:
 
 def test_llm_position_accepted() -> None:
     """Позиция из ответа модели попадает в результат с уверенностью 0.7."""
-    table = _table([["Шкаф ЩРН-1", "", "", ""]])
+    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
     llm = FakeLLM([{"rows": [_answer(["r1"], "Шкаф ЩРН-1", quantity=2.0, unit="шт")]}])
 
     result = table_positions(table, _ctx(), llm)
@@ -93,7 +93,7 @@ def test_invented_name_dropped() -> None:
 
 def test_invented_quantity_cleared() -> None:
     """Количество, которого нет в строках, обнулено, уверенность снижена."""
-    table = _table([["Кабель ВВГнг(А)-3х4", "", "", ""]])
+    table = _table([["Кабель ВВГнг(А)-3х4", "120", "", ""]])
     llm = FakeLLM([{"rows": [_answer(["r1"], "Кабель ВВГнг(А)-3х4", quantity=99.0)]}])
 
     result = table_positions(table, _ctx(), llm)
@@ -116,13 +116,16 @@ def test_unknown_row_ids_dropped() -> None:
 
 def test_long_table_batches_with_overlap() -> None:
     """Длинная таблица разбита на пакеты со сдвигом в две строки без повторов."""
-    rows = [[f"Позиция номер {index}", "", "", ""] for index in range(1, 401)]
+    rows = [
+        [f"Кабель силовой ВВГнг(А)-3х16 позиция номер {index}", "1", "м", ""]
+        for index in range(1, 401)
+    ]
     table = _table(rows)
     llm = FakeLLM(
         [
-            {"rows": [_answer(["r1"], "Позиция номер 1")]},
-            {"rows": [_answer(["r399"], "Позиция номер 399")]},
-            {"rows": [_answer(["r400"], "Позиция номер 400")]},
+            {"rows": [_answer(["r1"], "Кабель силовой ВВГнг(А)-3х16 позиция номер 1")]},
+            {"rows": [_answer(["r399"], "Кабель силовой ВВГнг(А)-3х16 позиция номер 399")]},
+            {"rows": [_answer(["r400"], "Кабель силовой ВВГнг(А)-3х16 позиция номер 400")]},
         ]
     )
 
@@ -137,7 +140,7 @@ def test_long_table_batches_with_overlap() -> None:
 
 def test_llm_unavailable_falls_back_to_rules() -> None:
     """Недоступная модель: таблица разобрана правилами с уверенностью 0.4."""
-    table = _table([["Шкаф ЩРН-1", "2", "шт", ""]])
+    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
     llm = FakeLLM(error=LLMUnavailable("нет ключа"))
 
     result = table_positions(table, _ctx(), llm)
@@ -149,7 +152,7 @@ def test_llm_unavailable_falls_back_to_rules() -> None:
 
 def test_clean_table_makes_no_llm_calls() -> None:
     """Чистая таблица разбирается правилами, модель не вызывается."""
-    table = _table([["Шкаф ЩРН-1", "2", "шт", ""]])
+    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
     llm = FakeLLM([{"rows": []}])
 
     result = table_positions(table, _ctx(), llm)

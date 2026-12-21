@@ -452,20 +452,25 @@ def _confidence(ocr: bool, base: float = _CONFIDENCE_CLEAN) -> float:
 def _is_clean(table: RawTable, data_rows: list[list[str]]) -> bool:
     """True, когда таблица разобрана уверенно: есть роли name и qty и числа в строках.
 
+    Чистота считается по всем непустым строкам таблицы, а не только по строкам,
+    дошедшим до разбора позиций: строка-группа или строка-продолжение не делает
+    таблицу неразобранной.
+
     Args:
         table: Разобранная таблица.
-        data_rows: Строки таблицы без строк-групп.
+        data_rows: Строки таблицы без строк-групп; используются, когда они есть.
 
     Returns:
         True для чистой таблицы.
     """
     if "name" not in table.roles or "qty" not in table.roles:
         return False
-    if not data_rows:
+    rows = data_rows or [row for row in table.rows if not _is_empty_row(row)]
+    if not rows:
         return False
     qty = table.roles["qty"]
-    numeric = sum(1 for row in data_rows if _quantity_of(_cell(row, qty))[0] is not None)
-    return numeric / len(data_rows) >= _CLEAN_QTY_SHARE
+    numeric = sum(1 for row in rows if _quantity_of(_cell(row, qty))[0] is not None)
+    return numeric / len(rows) >= _CLEAN_QTY_SHARE
 
 
 def _median_gap(table: RawTable) -> float:
@@ -875,9 +880,11 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
     if not _is_clean(table, data_rows) and llm is not None:
         parsed = TableResult()
         if _llm_positions(table, ctx, llm, parsed):
+            # Позиции и отброшенные строки целиком принадлежат разбору модели:
+            # счётчик правил здесь не суммируется, иначе строка считается дважды.
             result.positions = parsed.positions
             result.warnings.extend(parsed.warnings)
-            result.dropped += parsed.dropped
+            result.dropped = parsed.dropped
             result.llm_calls += parsed.llm_calls
 
     if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title):

@@ -9,6 +9,7 @@ from docx import Document
 
 from tender.extract.tz_text import drop_table_duplicates, extract
 from tender.ingest.inventory import DocumentRecord
+from tender.llm.client import LLMUnavailable, PromptTooLarge, LLMResponseError
 from tender.schema import Position, SourceRef
 
 # Кусок с ЗИП: количество и единица измерения есть в тексте.
@@ -280,10 +281,18 @@ def test_list_chunk_gives_several_positions(tmp_path: Path) -> None:
     assert result.positions[0].section == "2. Комплектность"
 
 
-def test_llm_error_gives_warning(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        LLMUnavailable("модель недоступна"),
+        PromptTooLarge("промпт слишком большой"),
+        LLMResponseError("модель вернула некорректный ответ"),
+    ],
+)
+def test_llm_error_gives_warning(tmp_path: Path, error: Exception) -> None:
     """Ошибка LLM даёт предупреждение и не ломает разбор."""
     path = make_docx(tmp_path / "tz.docx", [("1. Материалы", "Heading 1"), (_ZIP_LINE, None)])
-    llm = FakeLLM(error=RuntimeError("модель недоступна"))
+    llm = FakeLLM(error=error)
 
     result = extract(make_record(path), path, llm)
 

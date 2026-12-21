@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -433,12 +434,16 @@ def make_batches(chunks: list[Chunk], max_chars: int = _MAX_BATCH_CHARS) -> list
     return batches
 
 
-def _numbers(text: str) -> set[str]:
-    """Числа из текста куска в канонической форме: запятая заменена точкой."""
-    return {
-        match.group(0).replace(" ", "").replace("\xa0", "").replace(",", ".")
-        for match in _NUMBER_RE.finditer(text)
-    }
+def _numbers(text: str) -> set[float]:
+    """Числа из текста куска как float."""
+    result = set()
+    for match in _NUMBER_RE.finditer(text):
+        cleaned = match.group(0).replace(" ", "").replace("\xa0", "").replace(",", ".")
+        try:
+            result.add(float(cleaned))
+        except ValueError:
+            pass
+    return result
 
 
 def _is_work_name(name: str) -> bool:
@@ -506,7 +511,7 @@ def _apply_answer(
 
         quantity = pos.quantity
         confidence = _CONFIDENCE
-        if quantity is None or f"{quantity:g}" not in numbers:
+        if quantity is None or not any(math.isclose(quantity, num, rel_tol=1e-9) for num in numbers):
             quantity = None
             confidence -= _QTY_PENALTY
 

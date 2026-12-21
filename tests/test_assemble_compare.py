@@ -65,7 +65,7 @@ def test_compare_text_fixes_mojibake() -> None:
 
 def test_sum_key_drops_punctuation_and_brackets() -> None:
     p = pos("Опора шинная ОШ-110/II, 4500мм", mark="ОШ-110/II")
-    # Дефис и слэш не входят в список заменяемых знаков, поэтому сохраняются.
+    # Заменяются только «.», «,», «;», «:» вне цифр; дефис и слэш сохраняются.
     assert sum_key(p) == "опора шинная ош-110/ii 4500мм"
 
 

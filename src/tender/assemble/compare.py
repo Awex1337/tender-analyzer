@@ -35,7 +35,7 @@ _STANDARD_RE = re.compile(r"(?<![а-я])(?:гост|ост|ту|сто)\s*р?\s*
 
 # Напряжение в разделе «кабель» вынимается из номера: «4х2,5-660» -> «4х2,5».
 _VOLTAGE_RE = re.compile(
-    r"(х\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
+    r"([хx]\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
 )
 # Единицы площади и объёма: «мм2», «м3» не являются размерами.
 _UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
@@ -47,8 +47,6 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _PUNCT_RE = re.compile(r"(?<!\d)[.,;:](?!\d)")
 _SPACES_RE = re.compile(r"\s+")
 
-# Знаки препинания в наименовании и марке: они не несут смысла для сравнения.
-_PUNCTUATION_RE = re.compile(r"[^\w\s]")
 
 # Перечисления стандартов и марок, которые не помогают отличить позицию.
 _STOP_MARKS = frozenset({"гост", "ост", "ту", "сто", "ухл", "хл"})
@@ -113,7 +111,8 @@ def _clean(text: str) -> str:
     result = _NAME_MARK_RE.sub("х", result)
     result = _NG_A_RE.sub("нг", result)
     result = _STANDARD_RE.sub("", result)
-    return _SPACES_RE.sub(" ", _PUNCTUATION_RE.sub(" ", result)).strip()
+    # Знаки препинания (дефис, слэш, запятая) сохраняются: они входят в марки.
+    return _SPACES_RE.sub(" ", result).strip()
 
 
 def compare_text(p: Position, params: bool = True) -> str:
@@ -199,9 +198,9 @@ def similarity(a: str, b: str) -> tuple[float, float]:
     def shorten(text: str) -> str:
         def repl(match: re.Match[str]) -> str:
             word = match.group()
-            if len(_WORD_LETTERS_RE.findall(word)) >= 3:
-                return word[:4]
-            return word
+            letters = _CYRILIC_LETTER_RE.findall(word) + _LATIN_LETTER_RE.findall(word)
+            # Усекаем буквенную часть слова, не задевая цифры внутри токена.
+            return word[: len(word) - len(letters) + min(len(letters), 4)]
 
         return _WORD_LETTERS_RE.sub(repl, text)
 

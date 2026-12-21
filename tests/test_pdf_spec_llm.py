@@ -130,7 +130,7 @@ def test_long_table_batches_with_overlap() -> None:
             {"rows": [_answer(["r100"], "Кабель силовой ВВГнг(А)-3х16 номер 100 с запасом по длине строки")]},
             {"rows": [_answer(["r199"], "Кабель ВВГнг 199")]},
             {"rows": [_answer(["r200"], "Кабель силовой ВВГнг(А)-3х16 номер 200 с запасом по длине строки")]},
-        }
+        ]
     )
 
     result = table_positions(table, _ctx(), llm)

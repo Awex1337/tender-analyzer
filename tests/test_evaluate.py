@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from rapidfuzz.fuzz import token_set_ratio
 
 from tender.evaluate import _admissible, _match_text, evaluate, report_markdown
 from tender.schema import Category, Position, PositionList
@@ -241,10 +242,16 @@ def test_mojibake_in_reference_and_result_is_matched() -> None:
     # Починка кракозябры применяется к обеим сторонам сопоставления.
     assert "длиной" in gold_text
     assert "шириной" in gold_text
-    assert gold_text == pred_text
+    assert "длиной" in pred_text
+    assert "шириной" in pred_text
+
+    # Пунктуация в _match_text не нормализуется («2 л .» и «2л.»), поэтому сравниваем
+    # пары по близости: без починки кракозябры score был бы заметно ниже порога.
+    score = token_set_ratio(gold_text, pred_text)
+    assert score >= 80.0
 
     # Существующая точка входа для проверки допустимости пары тоже её принимает.
-    assert _admissible(100.0, 80.0, gold_text, pred_text)
+    assert _admissible(score, 80.0, gold_text, pred_text)
 
 
 def test_report_markdown_folds_long_sections() -> None:

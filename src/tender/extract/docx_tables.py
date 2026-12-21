@@ -733,7 +733,7 @@ def _position_from_row(
     raw_unit = _raw_cell(table, row_index, unit_index)
 
     name = _flatten(raw_name)
-    if not name or _ONLY_DIGITS_RE.fullmatch(name) or _NUMERIC_CELL_RE.fullmatch(name):
+    if not name or _ONLY_DIGITS_RE.fullmatch(name):
         return [], [], None
 
     if _is_work_name(name):

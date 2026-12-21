@@ -70,6 +70,8 @@ class Inventory(BaseModel):
     created_at: datetime
     documents: list[DocumentRecord] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    #: Версия правил классификации; 0 — опись, собранная до введения версий.
+    rules_version: int = 0
 
 
 def sha256_file(path: Path) -> str:

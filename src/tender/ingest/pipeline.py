@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from tender.ingest.classify import classify, is_relevant
+from tender.ingest.classify import RULES_VERSION, classify, is_relevant
 from tender.ingest.convert import ConversionResult, convert_all
 from tender.ingest.dedup import mark_answer_books, mark_duplicates
 from tender.ingest.inventory import (
@@ -209,7 +209,9 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     inv_path = work / _INVENTORY_NAME
 
     if keep and inv_path.is_file():
-        return load_inventory(inv_path)
+        existing = load_inventory(inv_path)
+        if existing.rules_version == RULES_VERSION:
+            return existing
 
     if not raw.is_dir():
         raise FileNotFoundError(f"сырая папка не найдена: {raw}")
@@ -235,6 +237,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         tender=slug,
         created_at=datetime.now(),
         documents=records,
+        rules_version=RULES_VERSION,
     )
     if found:
         inv.warnings.append("в raw лежит книга расчёта — ей место рядом с raw")

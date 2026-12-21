@@ -25,6 +25,8 @@ from tender.config import (
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
+from tender.ingest.classify import RULES_VERSION
+from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
@@ -97,6 +99,12 @@ def _run_extract(args: argparse.Namespace) -> int:
     wd = work_dir(slug)
     if not (wd / "inventory.json").is_file():
         raise ValueError(_NO_INVENTORY.format(slug=slug))
+
+    if load_inventory(wd / "inventory.json").rules_version != RULES_VERSION:
+        print(
+            "Предупреждение: опись собрана старыми правилами, "
+            f"выполните tender ingest --tender {slug}"
+        )
 
     llm = None
     if args.no_llm:

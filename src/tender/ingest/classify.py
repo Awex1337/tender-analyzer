@@ -12,7 +12,10 @@ from tender.ingest.dedup import norm_name
 from tender.ingest.inventory import DocType
 from tender.ingest.unpack import ARCHIVE_EXTS
 
-__all__ = ["RELEVANT_TYPES", "classify", "is_relevant"]
+__all__ = ["RELEVANT_TYPES", "RULES_VERSION", "classify", "is_relevant"]
+
+#: Версия правил классификации: опись, собранная другой версией, пересобирается.
+RULES_VERSION = 2
 
 #: Типы документов, которые участвуют в сверке с эталоном.
 RELEVANT_TYPES = {

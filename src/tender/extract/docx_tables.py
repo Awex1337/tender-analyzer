@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from docx import Document
 from docx.table import Table, _Row
@@ -640,13 +640,22 @@ def _first_line(text: str) -> str:
 def _looks_like_designation(text: str) -> bool:
     """Похоже ли значение колонки параметров на обозначение продукции.
 
-    Обозначение — короткая запись без запятой, с хотя бы одной цифрой и хотя бы
-    одной заглавной буквой: «ШО-220/II УХЛ1». Запись вида «0,4 кВ, до 630 А»
-    обозначением не считается: в ней есть запятая.
+    Обозначение — короткая запись с хотя бы одной цифрой и хотя бы одной
+    заглавной буквой: «ШО-220/II УХЛ1». Запятая допустима только между двумя
+    цифрами — это десятичная запятая («АБВ 2,5», «КВВГнг 4х1,5»); любая другая
+    запятая («0,4 кВ, до 630 А», «РП-1, 220В») означает, что перед нами не
+    обозначение.
     """
     flat = _flatten(text)
-    if not flat or len(flat) > _DESIGNATION_LIMIT or "," in flat:
+    if not flat or len(flat) > _DESIGNATION_LIMIT:
         return False
+    for index, char in enumerate(flat):
+        if char != ",":
+            continue
+        before = flat[index - 1] if index else ""
+        after = flat[index + 1] if index + 1 < len(flat) else ""
+        if not (before.isdigit() and after.isdigit()):
+            return False
     return any(char.isdigit() for char in flat) and bool(_UPPER_RE.search(flat))
 
 
@@ -724,6 +733,7 @@ def _position_from_row(
     cells: list[str],
     group: str | None,
     category: Category | None,
+    name_group: str | None = None,
 ) -> tuple[list[Position], list[WorkItem], str | None]:
     """Собрать позиции и работы из строки данных.
 
@@ -742,6 +752,18 @@ def _position_from_row(
     raw_unit = _raw_cell(table, row_index, unit_index)
 
     name = _flatten(raw_name)
+    designation: str | None = None
+    if not name:
+        # Строка без наименования: имя берётся из подзаголовка таблицы, а обозначение
+        # («КВВГнг 4х1,5») уходит в марку.
+        designation = _flatten(_cell_at(cells, table.roles.get("mark")))
+        if not designation:
+            designation = _flatten(_cell_at(cells, table.roles.get("params")))
+        if designation and any(char.isalpha() for char in designation):
+            name = name_group or designation
+            # ``raw_name`` используется для построчных количеств: там тоже должно
+            # быть имя позиции, а не пустая строка.
+            raw_name = name
     if not name or _ONLY_DIGITS_RE.fullmatch(name):
         return [], [], None
 
@@ -814,8 +836,11 @@ def _position_from_row(
     params_text = _cell_at(cells, params_index)
     if params_text:
         # Без колонки марки короткое обозначение уходит в марку и не дублируется
-        # в характеристиках.
-        if mark is None and _looks_like_designation(params_text):
+        # в характеристиках. Обозначение из колонки параметров строки без
+        # наименования становится маркой всегда.
+        if designation and designation == _flatten(params_text):
+            mark = designation
+        elif mark is None and _looks_like_designation(params_text):
             mark = _flatten(params_text)
         else:
             characteristics = params_text
@@ -1016,6 +1041,11 @@ def extract(
     category: Category | None = None
 
     for table in tables:
+        # Подзаголовок внутри таблицы: строка, где заполнена только колонка
+        # наименования и нет колонки категории («Кабель контрольный с медными
+        # жилами»). Даёт имя строкам без наименования; сбрасывается на каждой
+        # строке-группе, закрытой колонкой категории.
+        name_group: str | None = None
         if table.is_requirement or "name" not in table.roles:
             continue
 
@@ -1036,9 +1066,14 @@ def extract(
                 text = _group_text(cells, table.roles.get("name"))
                 group = text
                 category = _group_category(text)
+                name_group = (
+                    text
+                    if any(not cell for cell in cells) and category is None
+                    else None
+                )
                 continue
             row_positions, row_works, warning = _position_from_row(
-                doc, table, row_index, cells, group, category
+                doc, table, row_index, cells, group, category, name_group
             )
             table_positions.extend(row_positions)
             works.extend(row_works)

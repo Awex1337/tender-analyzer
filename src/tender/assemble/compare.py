@@ -72,7 +72,7 @@ _HOMOGLYPHS = str.maketrans(
     }
 )
 
-_CYRILIC_LETTER_RE = re.compile(r"[а-яё]")
+_CYRILIC_LETTER_RE = re.compile(r"[а-яёА-ЯЁ]")
 _LATIN_LETTER_RE = re.compile(r"[a-z]")
 _UPPER_RE = re.compile(r"[A-ZА-ЯЁ]")
 _WORD_LETTERS_RE = re.compile(r"[^\W\d_]+", re.UNICODE)

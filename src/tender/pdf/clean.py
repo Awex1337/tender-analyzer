@@ -18,25 +18,26 @@ __all__ = [
     "split_stamp",
 ]
 
-#: Категории ячеек заголовка штампа: набор компактных написаний.
-_STAMP_CATEGORIES: tuple[frozenset[str], ...] = (
-    frozenset({"изм"}),
-    frozenset({"колуч"}),
-    frozenset({"лист"}),
-    frozenset({"док", "докум", "ндок", "nдок"}),
-    frozenset({"подп"}),
-    frozenset({"дата"}),
-    frozenset({"разраб"}),
-    frozenset({"провер"}),
-    frozenset({"нконтр"}),
-    frozenset({"гип"}),
-    frozenset({"утв"}),
+#: Категории ячеек заголовка штампа: префиксы и точные написания компактной формы.
+#: «док» ищется только как точное совпадение, иначе «Документация» тоже подошла бы.
+_STAMP_CATEGORIES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"изм"}), frozenset()),
+    (frozenset({"колуч"}), frozenset()),
+    (frozenset({"лист"}), frozenset()),
+    (frozenset({"докум", "ндок", "nдок"}), frozenset({"док"})),
+    (frozenset({"подп"}), frozenset()),
+    (frozenset({"дата"}), frozenset()),
+    (frozenset({"разраб"}), frozenset()),
+    (frozenset({"провер"}), frozenset()),
+    (frozenset({"нконтр"}), frozenset()),
+    (frozenset({"гип"}), frozenset()),
+    (frozenset({"утв"}), frozenset()),
 )
 
 #: Категории, которые ищутся только по склейке двух соседних слов.
-_JOINED_CATEGORIES: tuple[frozenset[str], ...] = (
-    frozenset({"колуч"}),
-    frozenset({"ндок", "nдок"}),
+_JOINED_CATEGORIES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"колуч"}), frozenset()),
+    (frozenset({"ндок", "nдок"}), frozenset()),
 )
 
 #: Шифр листа: буквы, цифры и дефис, длина не меньше шести символов.
@@ -50,9 +51,6 @@ _TOKEN_EDGES = ",;:()"
 
 #: Минимальное число кириллических букв в строке названия листа.
 _MIN_TITLE_LETTERS = 6
-
-#: Сколько строк над штампом просматриваем в поисках шифра и названия.
-_CODE_AREA_TOP = 100.0
 
 #: Допуск по вертикали при отсечении слов штампа.
 _STAMP_TOP_TOL = 2.0
@@ -95,13 +93,28 @@ def compact(s: str) -> str:
     return re.sub(r"[\W_]+", "", s.lower())
 
 
+def _matches_category(value: str, category: tuple[frozenset[str], frozenset[str]]) -> bool:
+    """True, когда компактная ``value`` подходит под написания категории.
+
+    Args:
+        value: Компактная форма слова или склейки слов.
+        category: Пара ``(префиксы, точные написания)`` категории.
+
+    Returns:
+        True, если ``value`` начинается с одного из префиксов или равна одному
+        из точных написаний.
+    """
+    prefixes, exact = category
+    return value in exact or any(value.startswith(prefix) for prefix in prefixes)
+
+
 def _category_of(text: str) -> int | None:
     """Номер категории, которой начинается ``text``, иначе ``None``."""
     value = compact(text)
     if not value:
         return None
-    for index, spellings in enumerate(_STAMP_CATEGORIES):
-        if any(value.startswith(spelling) for spelling in spellings):
+    for index, category in enumerate(_STAMP_CATEGORIES):
+        if _matches_category(value, category):
             return index
     return None
 
@@ -127,8 +140,8 @@ def _categories(line: list[Word]) -> set[int]:
         joined = compact(left.text + right.text)
         if not joined:
             continue
-        for index, spellings in enumerate(_JOINED_CATEGORIES):
-            if any(joined.startswith(spelling) for spelling in spellings):
+        for index, category in enumerate(_JOINED_CATEGORIES):
+            if _matches_category(joined, category):
                 found.add(index)
     return found
 

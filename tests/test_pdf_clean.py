@@ -69,6 +69,20 @@ def test_words_above_stamp_stay_in_content() -> None:
     assert info.stamp_words == words[6:]
 
 
+def test_document_word_is_not_a_stamp_header() -> None:
+    """«Документация» не считается категорией номера документа, а «№ док.» считается."""
+    words = [
+        *_row(["Документация", "Лист", "Изм."], 500.0),
+        *_row(["Изм.", "Кол.уч.", "Лист", "№ док.", "Подп.", "Дата"], 520.0),
+    ]
+
+    info = split_stamp(words)
+
+    assert info.stamp_top == 520.0
+    assert info.content_words == words[:3]
+    assert info.stamp_words == words[3:]
+
+
 def test_no_stamp_row_keeps_everything() -> None:
     """Без строки заголовков штампа все слова остаются содержимым."""
     words = [*_row(["Кабель", "силовой"], 100.0), _word("Лист", 300.0, 500.0)]

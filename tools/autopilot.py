@@ -282,15 +282,20 @@ class TruncatedAnswer(RuntimeError):
     """Облако упёрлось в лимит ответа. Такой ответ нельзя «чинить» — только запросить заново."""
 
 
+class ReasoningOverflow(RuntimeError):
+    """Весь лимит ответа ушёл на рассуждение (провайдер не соблюдает его бюджет), текста нет."""
+
+
 # ---------------------------------------------------------- облачная модель
 
 class Cloud:
-    def __init__(self, base, key, model, log_dir: Path, tag="cloud", reasoning=4000):
+    def __init__(self, base, key, model, log_dir: Path, tag="cloud", reasoning=4000, effort="low"):
         self.base, self.key, self.model = base.rstrip("/"), key, model
         self.tag = tag
         self.last_log = None
         self.repair = None           # функция починки битого JSON (локальной моделью)
-        self.reasoning = reasoning   # бюджет рассуждения (thinking); 0 — не передавать
+        self.reasoning = reasoning   # запас лимита ответа под рассуждение, токенов
+        self.effort = effort         # усилие рассуждения: low/medium/high; "" — не передавать
         self.log_dir = log_dir
         self.calls = 0
         self.tokens_in = 0
@@ -307,7 +312,20 @@ class Cloud:
         for attempt in range(1, 4):
             try:
                 try:
-                    text = self._chat(system, user, max_tokens)
+                    try:
+                        text = self._chat(system, user, max_tokens)
+                    except ReasoningOverflow as e:
+                        # Новые модели Claude рассуждают всегда, бюджет в токенах не соблюдают;
+                        # управлять можно только усилием (effort) и общим лимитом ответа.
+                        if max_tokens >= 64000:
+                            raise
+                        log(f"  облако: {e}")
+                        if self.effort not in ("", "low"):
+                            self.effort = "low"
+                        max_tokens = min(max_tokens * 2, 64000)
+                        log(f"  повторяю: усилие рассуждения {self.effort or 'по умолчанию'}, лимит "
+                            f"ответа {max_tokens} токенов (оплачивается заново)")
+                        text = self._chat(system, user, max_tokens)
                 except TruncatedAnswer as e:
                     if bumped or max_tokens >= 64000:
                         raise
@@ -339,14 +357,12 @@ class Cloud:
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
         }
-        if self.reasoning:
-            # Модели с рассуждением: бюджет thinking задаём явно и сверху даём место на ответ.
-            # temperature вместе с thinking не передаётся (по документации провайдера).
-            body["reasoning"] = {"max_tokens": self.reasoning}
-            body["max_tokens"] = max_tokens + self.reasoning
-        else:
-            body["temperature"] = 0.2
-            body["max_tokens"] = max_tokens
+        # Модели Claude 5.x рассуждают всегда, а бюджет рассуждения в токенах провайдер не
+        # соблюдает (план и ревью съедали весь лимит на рассуждение). Передаём усилие (effort)
+        # и даём запас лимита под рассуждение сверх ответа. temperature с рассуждением не передаётся.
+        body["max_tokens"] = max_tokens + max(self.reasoning, 0)
+        if self.effort:
+            body["reasoning"] = {"effort": self.effort}
         req = urllib.request.Request(
             self.base + "/chat/completions", data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json",
@@ -356,9 +372,9 @@ class Cloud:
                 data = json.loads(r.read())
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="ignore")[:500]
-            if e.code == 400 and self.reasoning and "reason" in detail.lower():
+            if e.code == 400 and self.effort and ("reason" in detail.lower() or "effort" in detail.lower()):
                 log("  облако не принимает параметр reasoning — отключаю его и повторяю")
-                self.reasoning = 0
+                self.effort = ""
                 return self._chat(system, user, max_tokens)
             if e.code in (408, 429, 500, 502, 503, 504, 529):
                 raise TimeoutError(f"HTTP {e.code} от облака (временная ошибка): {detail[:200]}") from None
@@ -373,6 +389,11 @@ class Cloud:
             raw = unique_path(self.log_dir / f"{self.tag}-{self.calls:03d}-empty.json")
             raw.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             why = choice.get("finish_reason")
+            spent = ((usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+            if why in ("length", "max_tokens") and spent >= 0.9 * (usage.get("completion_tokens") or 1):
+                raise ReasoningOverflow(
+                    f"пустой ответ: все {spent} токенов ушли на рассуждение (усилие "
+                    f"{self.effort or 'по умолчанию'}); сырой ответ: {raw.name}")
             hint = (" — ответ не поместился в лимит; увеличьте --cloud-max-tokens"
                     if why == "length" else "")
             err = RuntimeError if why == "length" else ValueError   # обрезанный ответ не повторяем
@@ -434,8 +455,10 @@ class Autopilot:
         plan_model = self.a.plan_model or self.a.cloud_model
         same = plan_model == self.a.cloud_model
         self.cloud = Cloud(self.a.cloud_base, key, self.a.cloud_model, self.logs,
-                           "cloud" if same else "review", self.a.cloud_reasoning)
-        self.planner = (Cloud(self.a.cloud_base, key, plan_model, self.logs, "plan", self.a.cloud_reasoning)
+                           "cloud" if same else "review", self.a.cloud_reasoning,
+                           self.a.cloud_effort)
+        self.planner = (Cloud(self.a.cloud_base, key, plan_model, self.logs, "plan", self.a.cloud_reasoning,
+                              self.a.cloud_effort)
                         if plan_model != self.a.cloud_model else self.cloud)
         self.check_cloud_models(key, {self.a.cloud_model, plan_model})
         self.detect_local_model()
@@ -447,7 +470,22 @@ class Autopilot:
         current = git(self.repo, "rev-parse", "--abbrev-ref", "HEAD")
         saved = None
         if self.a.resume and self.plan_path.exists():
-            saved = json.loads(self.plan_path.read_text(encoding="utf-8")).get("branch")
+            old_plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+            saved = old_plan.get("branch")
+            spec_name = Path(self.a.spec).name
+            # план чужого прогона: другое ТЗ, или мы уже стоим в другой ветке автопилота
+            stale = (old_plan.get("spec") not in (None, spec_name)
+                     or (current.startswith("autopilot/") and saved and current != saved)
+                     or (old_plan.get("spec") is None and saved and not current.startswith("autopilot/")))
+            if stale:
+                keep = unique_path(self.state / f"plan-{(saved or 'old').replace('/', '_')}.json")
+                self.plan_path.rename(keep)
+                log(f"plan.json от другого прогона (ветка {saved}, ТЗ {old_plan.get('spec') or '?'}) "
+                    f"не продолжаю, сохранён как {keep.name}")
+                saved = None
+                if not current.startswith("autopilot/"):
+                    sys.exit("Нет прогона для продолжения по этому ТЗ. Запустите без --resume "
+                             "или перейдите в ветку прогона (git checkout autopilot/<дата>).")
         if self.a.resume and saved:
             if current != saved:
                 git(self.repo, "checkout", saved)   # чтобы не писать в main по ошибке
@@ -596,6 +634,7 @@ class Autopilot:
 
     def save(self, plan):
         plan["branch"] = self.branch
+        plan["spec"] = Path(self.a.spec).name
         self.plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # --- исполнитель
@@ -644,7 +683,7 @@ class Autopilot:
         tracked_set = set(tracked)
         scale = float(task.get("context_scale", 1.0))
         own = sum((self.repo / f).stat().st_size for f in files if (self.repo / f).is_file())
-        budget = int(self.a.context_chars * scale) - own
+        budget = int(self.context_budget() * scale) - own
         wanted = [f for f in task.get("read", []) if f in tracked_set]
         wanted += self.imported_files(files, tracked_set)
         if "pyproject.toml" in tracked_set:
@@ -660,6 +699,23 @@ class Autopilot:
             out.append(f)
             total += size
         return out
+
+    # Байт исходника на токен локальной модели. Замер на задаче 3 фазы 4.1: 79 КБ кода с русскими
+    # строками ≈ 20 тыс. токенов (3,9 байта на токен); берём 3,0 — с запасом.
+    BYTES_PER_TOKEN = 3.0
+
+    def context_budget(self):
+        """Байт под файлы задачи и справочные файлы.
+
+        Явный --context-chars — как задано. Иначе от контекста модели: минус ответ модели,
+        карта репозитория Aider (4096 токенов) и 6000 токенов на текст задачи, вывод тестов
+        и повторный круг исправления.
+        """
+        if self.a.context_chars:
+            return self.a.context_chars
+        reserve = min(8000, self.a.local_context // 4)
+        tokens = self.a.local_context - reserve - 4096 - 6000
+        return max(int(tokens * self.BYTES_PER_TOKEN), 20_000)
 
     def model_metadata(self):
         """Сообщает Aider размер контекста локальной модели.
@@ -701,12 +757,41 @@ class Autopilot:
             if not overflow or changed or scale <= 0.25:
                 return
             task["context_scale"] = scale / 2
-            log(f"  повторяю с меньшим контекстом (доля {task['context_scale']:.2f} от --context-chars)")
+            log(f"  повторяю с меньшим контекстом (доля {task['context_scale']:.2f} от бюджета)")
+
+    # Aider добавляет в чат каждый файл, имя которого модель упомянула в ответе, и при этом
+    # ВЫБРАСЫВАЕТ правки этого ответа (base_coder.send_message: check_for_file_mentions до
+    # apply_updates). Поэтому в ответе с правками упоминания не обрабатываются; ответ без правок
+    # («добавьте файлы X, Y») обрабатывается как обычно — файлы добавляются, модель продолжает.
+    NO_MENTIONS = ("import sys; from aider.coders import base_coder as b; "
+                   "_check = b.Coder.check_for_file_mentions; "
+                   "b.Coder.check_for_file_mentions = lambda self, content: None "
+                   "if ('>>>>>>> REPLACE' in content or '<<<<<<< SEARCH' in content) "
+                   "else _check(self, content); "
+                   "from aider.main import main; sys.exit(main())")
+
+    def aider_base_cmd(self):
+        """Команда запуска Aider: через его же Python, с отключёнными упоминаниями файлов."""
+        parts = self.a.aider_cmd.split()
+        if self.a.allow_mentions or len(parts) != 1:
+            return parts
+        exe = shutil.which(parts[0])
+        try:
+            first = Path(exe).read_text(errors="ignore").split("\n", 1)[0] if exe else ""
+        except OSError:
+            first = ""
+        python = first[2:].strip() if first.startswith("#!") else ""
+        if not python or " " in python or not Path(python).is_file():
+            if not getattr(self, "_mentions_warned", False):
+                log("  не нашёл Python Aider — упоминания файлов не отключены")
+                self._mentions_warned = True
+            return parts
+        return [python, "-c", self.NO_MENTIONS]
 
     def _run_aider_once(self, task, message: str, tag: str) -> bool:
         msg_file = unique_path(self.logs / f"task-{task['id']}-{tag}.md")
         msg_file.write_text(message, encoding="utf-8")
-        cmd = self.a.aider_cmd.split() + [
+        cmd = self.aider_base_cmd() + [
             "--model", f"openai/{self.a.local_model}",
             "--openai-api-base", self.a.local_base,
             "--openai-api-key", "local",
@@ -802,12 +887,19 @@ class Autopilot:
                 "autopilot: удалены файлы, созданные Aider по ошибке", check=False)
             log("  удалены ошибочно созданные файлы: " + ", ".join(repr(j) for j in junk))
 
-    def fail_task(self, plan, task):
+    def fail_task(self, plan, task, green=False):
         """Задача не доведена: её код откатывается, попытка остаётся в отдельной ветке.
 
         Без отката следующие задачи начинались с красными тестами, рецензент отправлял их на
         доработку, а исполнитель «чинил» чужие файлы (так в фазе 4 провалилось 10 задач подряд).
+        Если тесты зелёные и файлы задачи на месте, код остаётся (статус remarks): претензия
+        рецензента бывает к мелочи (фаза 3.1, задача 4), а рабочий код нужен следующим задачам.
         """
+        if green and not self.a.rollback_green:
+            task["status"] = "remarks"
+            self.save(plan)
+            log("  тесты зелёные — код оставлен; замечание рецензента — в report.md")
+            return
         task["status"] = "needs_human"
         start = task.get("start_commit")
         head = git(self.repo, "rev-parse", "HEAD")
@@ -909,7 +1001,7 @@ class Autopilot:
 
             if task["attempts"] >= self.a.max_fix:
                 log(f"  задача {task['id']} не доведена за {self.a.max_fix} исправлений — нужен человек")
-                self.fail_task(plan, task)
+                self.fail_task(plan, task, green=(code == 0 and bool(self.a.test) and not missing))
                 return False
 
             task["attempts"] += 1
@@ -925,16 +1017,17 @@ class Autopilot:
         self.prepare()
         plan = self.make_plan()
         for task in plan["tasks"]:
-            if task.get("status") == "done":
-                continue
+            if task.get("status") in ("done", "remarks"):
+                continue   # remarks: код с зелёными тестами оставлен, замечание — в report.md
             resumed = task.get("status") in ("needs_human", "blocked")
             if resumed:
                 task["status"], task["attempts"] = "todo", 0  # при --resume пробуем заново
                 task.pop("context_scale", None)
-                if task.pop("failed_branch", None):
-                    # код задачи был откатан: начинаем от текущего состояния ветки, иначе
-                    # повторный откат стёр бы задачи, прошедшие после неё
-                    task.pop("start_commit", None)
+                task.pop("failed_branch", None)
+                # начинаем от текущего состояния ветки: код задачи откатан (или его не было),
+                # а после неё прошли другие задачи — их коммиты не её diff (фаза 4.1: задача 6
+                # при --resume получила на ревью код задачи 7), и повторный откат их бы стёр
+                task.pop("start_commit", None)
             blocker = self.blocked_by(plan, task)
             if blocker is not None:
                 task["status"] = "blocked"
@@ -959,6 +1052,11 @@ class Autopilot:
         for c in {id(x): x for x in (self.planner, self.cloud) if x}.values():
             lines += ["", f"Облако {c.tag} ({c.model}): запросов {c.calls}; токенов вход/выход: "
                           f"{c.tokens_in}/{c.tokens_out}"]
+        remarks = [t for t in plan["tasks"] if t.get("status") == "remarks"]
+        if remarks:
+            lines += ["", "Код оставлен при зелёных тестах, но рецензент не принял — проверить:"]
+            lines += [f"- {t['id']}: {(t.get('last_fix') or t.get('last_review') or '').strip()[:600]}"
+                      for t in remarks]
         failed = [t for t in plan["tasks"] if t.get("failed_branch")]
         if failed:
             lines += ["", "Откатанные задачи (попытки сохранены в ветках):"]
@@ -999,7 +1097,10 @@ def main():
     ap.add_argument("--plan-max-tokens", type=int, default=int(os.environ.get("PLAN_MAX_TOKENS", "32000")),
                     help="лимит ответа облака на план, без учёта рассуждения; при обрыве один раз удваивается")
     ap.add_argument("--cloud-reasoning", type=int, default=int(os.environ.get("CLOUD_REASONING", "4000")),
-                    help="бюджет рассуждения облачной модели в токенах; 0 — не передавать")
+                    help="запас лимита ответа облака под рассуждение, токенов (сверх ответа)")
+    ap.add_argument("--cloud-effort", default=os.environ.get("CLOUD_EFFORT", "low"),
+                    choices=["", "low", "medium", "high"],
+                    help="усилие рассуждения облака; пусто — не передавать")
     ap.add_argument("--prompt-lang", choices=sorted(PROMPTS), default=os.environ.get("PROMPT_LANG", "en"),
                     help="язык, на котором облако и локальная модель общаются между собой "
                          "(en — меньше токенов; консоль и отчёт всё равно по-русски)")
@@ -1014,13 +1115,17 @@ def main():
                     help="как Aider вносит правки: diff (только изменённые куски, быстрее) или whole (файл целиком)")
     ap.add_argument("--aider-args", default="", help='доп. флаги aider, напр. "--edit-format whole"')
     ap.add_argument("--aider-timeout", type=int, default=1800)
+    ap.add_argument("--rollback-green", action="store_true",
+                    help="откатывать недоведённую задачу и при зелёных тестах (по умолчанию код остаётся)")
+    ap.add_argument("--allow-mentions", action="store_true",
+                    help="не отключать в Aider добавление упомянутых в ответе файлов")
     ap.add_argument("--local-context", type=int, default=int(os.environ.get("LOCAL_CONTEXT", "32768")),
                     help="размер контекста локальной модели (как Context в LM Studio)")
     ap.add_argument("--local-max-tokens", type=int, default=16000,
                     help="предел длины одного ответа локальной модели в токенах")
-    ap.add_argument("--context-chars", type=int, default=30_000,
-                    help="бюджет файлов «только для чтения» в байтах (read из плана и импорты), "
-                         "за вычетом размера меняемых файлов")
+    ap.add_argument("--context-chars", type=int, default=0,
+                    help="бюджет файлов задачи и «только для чтения» в байтах; 0 — считать от "
+                         "--local-context (при 49152 токенах около 93 КБ)")
     ap.add_argument("--test-timeout", type=int, default=600)
     Autopilot(ap.parse_args()).run_all()
 

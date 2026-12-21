@@ -33,14 +33,6 @@ _SYMBOLS = {"\u00d7": "\u0427", "\u00f7": "\u0447", "\u00a8": "\u0401", "\u00b8"
 # Символы, которые не чинятся по таблице, но могут стоять рядом с исправленным словом.
 _SYMBOL_CHARS = frozenset(_SYMBOLS)
 
-# Латинские буквы с диакритикой, которые в cp1251 дают кириллицу: в настоящем латинском
-# слове (Café, naïve) они встречаются чаще, чем в кракозябре, поэтому одиночную такую
-# букву не чиним, если в прогоне нет других подозрительных символов.
-_LATIN_GUARDED = frozenset("\u00e8\u00e9\u00ea\u00e2\u00e0\u00e7\u00f1\u00f5\u00ef")
-
-# Символы, которые в латинице означают диаметр и т.п., а в cp1251 — кириллические буквы.
-# Одиночные такие символы не чиним: в инженерных надписях они встречаются как знаки.
-_LATIN_SIGNS = frozenset("\u00d8\u00f8")
 
 
 class Word(BaseModel):
@@ -97,8 +89,16 @@ def _is_cyrillic(char: str) -> bool:
     return "\u0400" <= char <= "\u04FF"
 
 
-def _fix_run(run: str) -> str:
-    """Починить одну буквенную последовательность по правилам модуля."""
+def _fix_run(run: str, repaired: bool) -> str:
+    """Починить одну буквенную последовательность по правилам модуля.
+
+    Args:
+        run: Буквенная последовательность из строки.
+        repaired: В строке до этой позиции уже было исправление.
+
+    Returns:
+        Починенная последовательность; длина всегда равна длине ``run``.
+    """
     suspicious = [char for char in run if _is_suspicious(char)]
     if not suspicious:
         return run
@@ -108,32 +108,11 @@ def _fix_run(run: str) -> str:
     if len(run) >= 2:
         # Сплошная кракозябра: чиним всю последовательность.
         return "".join(_decode_cp1251(char) for char in run)
-    # Одиночная подозрительная буква: чиним, кроме «защитных» латинских диакритик и знаков.
-    char = run
-    if char in _LATIN_GUARDED or char in _LATIN_SIGNS:
+    # Одиночная подозрительная буква: чиним только когда в строке уже есть исправление,
+    # иначе настоящая латиница (Café) и инженерные знаки (Ø) остаются без изменений.
+    if not repaired:
         return run
-    return _decode_cp1251(char)
-
-
-def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
-    """Починить символы «Ч», «ч», «Ё», «ё» рядом с исправленными последовательностями."""
-    if not fixed:
-        return line
-
-    chars = list(line)
-    for start, end in fixed:
-        for index in (start - 1, end):
-            if not 0 <= index < len(chars):
-                continue
-            char = chars[index]
-            if char not in _SYMBOL_CHARS:
-                continue
-            # Соседняя цифра означает, что символ — часть числа, а не буквенный префикс.
-            neighbour = chars[index - 1] if index == start - 1 else chars[end]
-            if neighbour.isdigit():
-                continue
-            chars[index] = _SYMBOLS[char]
-    return "".join(chars)
+    return _decode_cp1251(run)
 
 
 def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
@@ -172,14 +151,16 @@ def fix_mojibake(line: str) -> str:
     fixed: list[tuple[int, int]] = []
     pieces: list[str] = []
     position = 0
+    repaired = False
 
     for match in _LETTER_RUN_RE.finditer(line):
         pieces.append(line[position : match.start()])
         run = match.group()
-        repaired = _fix_run(run)
-        if repaired != run:
+        result = _fix_run(run, repaired)
+        if result != run:
             fixed.append((match.start(), match.end()))
-        pieces.append(repaired)
+            repaired = True
+        pieces.append(result)
         position = match.end()
 
     pieces.append(line[position:])
@@ -190,7 +171,7 @@ def fix_mojibake(line: str) -> str:
 def group_lines(words: list[Word], tol: float = 2.0) -> list[list[Word]]:
     """Разбить слова на строки по координате ``top``.
 
-    Слова, у которых ``top`` отличается от ``top`` первого слова строки не более
+    Слова, у которых ``top`` отличается от среднего ``top`` текущей строки не более
     чем на ``tol``, попадают в ту же строку.
 
     Args:

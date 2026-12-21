@@ -982,7 +982,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         if other is frame:
             continue
         other_x0, other_x1, other_top, other_bottom = other.area
-        if other_top >= header_bottom - _RULE_EPS:
+        if other_top >= header_top - _RULE_EPS:
             continue
         if other_x1 <= x0 or other_x0 >= x1:
             continue

@@ -44,13 +44,13 @@ def test_comma_inside_mark_is_kept() -> None:
 
 def test_according_becomes_note() -> None:
     """Ссылка «согласно <код>» уходит в ``note`` и убирается из наименования."""
-    result = parse_formula("Шкаф ШЭ, согласно 0070.0-ПВМ-ИОС1.2-Т4-ОЛ1 - 4 шт")
+    result = parse_formula("Шкаф ШЭ, согласно АБ-12-ЭМ.1-ОЛ1 - 4 шт")
 
     assert len(result.items) == 1
     item = result.items[0]
     assert item.name == "Шкаф ШЭ"
     assert item.note is not None
-    assert "0070.0-ПВМ-ИОС1.2-Т4-ОЛ1" in item.note
+    assert "АБ-12-ЭМ.1-ОЛ1" in item.note
     assert item.quantity == 4.0
 
 

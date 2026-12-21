@@ -22,12 +22,11 @@ def h_rule(top: float, x0: float = 40.0, x1: float = 560.0) -> Rule:
     return Rule(x0=x0, x1=x1, top=top, bottom=top)
 
 
-def v_rule(x: float, top: float = _TOP, bottom: float = 650.0) -> Rule:
+def v_rule(x: float, top: float = 30.0, bottom: float = 650.0) -> Rule:
     """Вертикальная линия на ``x`` от ``top`` до ``bottom``.
 
-    ``top`` по умолчанию равен верху слов заголовка: линия обязана пересекать
-    полосу заголовка и начинаться не выше слов, иначе линия заголовка не
-    находится и колонки таблицы не определяются.
+    ``top`` по умолчанию равен верху полосы заголовка (30): линия обязана
+    пересекать полосу заголовка целиком, иначе она колонками не считается.
     """
     return Rule(x0=x, x1=x, top=top, bottom=bottom)
 

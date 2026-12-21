@@ -61,8 +61,9 @@ _MARK_EXCLUDES = ("тип устанавлива", "тип демонтир", "�
 # Максимальная длина сжатой заголовка «ед…», который считается единицей измерения.
 _UNIT_COMPRESSED_LIMIT = 8
 
-# Заголовки колонки нумерации строк: роль «количество» они получить не должны.
-_NUMBER_HEADERS = ("№", "N", "N/N", "N/N-п")
+# Заголовки колонки нумерации строк в сжатой форме (только буквы и цифры):
+# роль «количество» и роль «наименование» они получить не должны.
+_NUMBER_HEADERS = frozenset({"№", "N", "NN", "NNп", "NNн", "Nп", "Nн"})
 
 # Минимум непустых ячеек в строке нумерации колонок («1 2 3 4 5»).
 _MIN_NUMBERING_CELLS = 3
@@ -203,6 +204,16 @@ def _is_unit_header(header: str) -> bool:
     return compressed.startswith("ед") and len(compressed) <= _UNIT_COMPRESSED_LIMIT
 
 
+def _is_number_header(header: str) -> bool:
+    """Заголовок колонки нумерации строк: «№», «N», «N/N», «№ п/п», «№/н».
+
+    Сравнение идёт по сжатой форме заголовка (только буквы и цифры), поэтому
+    написание и пунктуация заголовка роли не мешают.
+    """
+    _, compressed = _header_forms(header)
+    return compressed in _NUMBER_HEADERS
+
+
 def _is_qty_header(header: str) -> bool:
     """Колонка количества: ключевое слово или отдельное слово «кол».
 
@@ -210,7 +221,7 @@ def _is_qty_header(header: str) -> bool:
     вида «1 | Шкаф ШЭ | шт | 5» давала бы позицию с количеством 1 вместо
     пропуска нумерации.
     """
-    if norm_text(header) in _NUMBER_HEADERS:
+    if _is_number_header(header):
         return False
     return _match_role(header, _QTY_KEYWORDS)
 
@@ -423,16 +434,19 @@ def _is_group_row(cells: list[str], name_index: int | None) -> bool:
     values = [cell for cell in cells if cell]
     if not values:
         return False
-    if len(set(values)) == 1:
-        return True
     if name_index is None:
         return False
 
+    # Нумерация строк слева от колонки наименования при решении игнорируется.
     numbered = [
         cell
         for index, cell in enumerate(cells)
         if cell and not (index < name_index and _NUMERIC_CELL_RE.fullmatch(cell))
     ]
+    if not numbered:
+        return False
+    if len(set(numbered)) == 1:
+        return True
     if len(numbered) == 1 and name_index < len(cells) and cells[name_index] == numbered[0]:
         return _group_category(numbered[0]) is not None
     return False

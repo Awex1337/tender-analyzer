@@ -24,6 +24,9 @@ COL_NOTE = 7
 # Group headers are matched case sensitively, totals are not.
 _GROUP_RE = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
 _TOTAL_PREFIX = "итого"
+
+# Подстрока заголовка таблицы: ячейка количества вида «кол-во, ед.».
+_QTY_HEADER_PREFIX = "кол"
 _EQUIPMENT_PREFIX = "ОБОРУДОВАНИЕ"
 _CUSTOMER_HINT = "заказчик"
 
@@ -79,6 +82,12 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
 
             # (3) Totals are neither positions nor sections.
             if text.lower().startswith(_TOTAL_PREFIX):
+                continue
+
+            # (3a) A table header row: the quantity cell holds «кол-во, ед.» text.
+            if isinstance(quantity_cell, str) and norm_text(quantity_cell).startswith(
+                _QTY_HEADER_PREFIX
+            ):
                 continue
 
             # (4) A row with neither unit nor quantity is a sub-header.

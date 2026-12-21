@@ -1,0 +1,211 @@
+"""Сквозная проверка книги результата: экспорт «Мат» и её обратная загрузка."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+from tender.export.result_xlsx import (
+    SHEET_CHECK,
+    SHEET_MAT,
+    SHEET_NODES,
+    SHEET_REJECTED,
+    SHEET_WORKS,
+    export_result_xlsx,
+)
+from tender.extract.base import MachineItem, WorkItem
+from tender.gold import load_gold
+from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
+
+
+def make_position(
+    name: str,
+    *,
+    mark: str | None = None,
+    unit: str | None = "шт",
+    quantity: float | None = 2.0,
+    category: Category | None = Category.MATERIAL,
+    **kwargs: object,
+) -> Position:
+    """Позиция с источником в файле результата, чтобы загрузчик её принял."""
+    return Position(
+        name=name,
+        mark=mark,
+        unit=unit,
+        quantity=quantity,
+        category=category,
+        sources=[SourceRef(file="result.xlsx", sheet="Мат", row=2)],
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_export_writes_all_sheets(tmp_path: Path) -> None:
+    """Книга содержит лист «Мат» и все рабочие листы."""
+    path = export_result_xlsx(
+        positions=[make_position("Кабель ВВГнг")],
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        assert book.sheetnames == [SHEET_MAT, SHEET_CHECK, SHEET_REJECTED, SHEET_NODES, SHEET_WORKS]
+    finally:
+        book.close()
+
+
+def test_round_trip_keeps_positions(tmp_path: Path) -> None:
+    """Экспорт и повторная загрузка «Мат» сохраняют позиции."""
+    positions = [
+        make_position("Кабель ВВГнг", mark="3х2,5", unit="м", quantity=120.0),
+        make_position("Стеллаж", unit="шт", quantity=4.0, category=Category.EQUIPMENT),
+        make_position("Заглушка", unit=None, quantity=None, category=None),
+    ]
+    path = export_result_xlsx(
+        positions=positions,
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    loaded = load_gold(path, tender="тест")
+
+    assert [(p.name, p.unit, p.quantity, p.category) for p in loaded.positions] == [
+        ("Кабель ВВГнг 3х2,5", "м", 120.0, Category.MATERIAL),
+        ("Стеллаж", "шт", 4.0, Category.EQUIPMENT),
+        ("Заглушка", None, None, Category.MATERIAL),
+    ]
+
+
+def test_mat_sheet_layout(tmp_path: Path) -> None:
+    """Строки заголовков групп, итоги, пустая единица и пометка Заказчика."""
+    positions = [
+        make_position("Щит", category=Category.EQUIPMENT, customer_supplied=True),
+        make_position("Кабель", unit=None),
+    ]
+    path = export_result_xlsx(
+        positions=positions,
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        sheet = book[SHEET_MAT]
+        rows = [tuple(row) for row in sheet.iter_rows(min_col=1, max_col=9, values_only=True)]
+    finally:
+        book.close()
+
+    assert rows[0] == ("", "№", "Наименование", "Единица", "Количество", "Цена", None, None, "Примечание")
+    assert ("ОБОРУДОВАНИЕ 1",) == (rows[1][2],)
+    assert rows[2][1:5] == (1, "Щит", "шт", 2.0)
+    assert rows[2][8] == "оборудование Заказчика"
+    assert rows[3][2] == "ИТОГО"
+    assert rows[4][2] == "МАТЕРИАЛ"
+    assert rows[5][3] == "—"
+
+
+def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
+    """На лист «Проверка» попадают позиции с флагами и без количества."""
+    path = export_result_xlsx(
+        positions=[
+            make_position("Балка", flags=["node_multiplied"]),
+            make_position("Гайка", quantity=None),
+            make_position("Уголок"),
+        ],
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        rows = list(book[SHEET_CHECK].iter_rows(min_row=2, max_col=4, values_only=True))
+    finally:
+        book.close()
+
+    assert [row[0] for row in rows] == ["Балка", "Гайка"]
+    assert rows[0][3] == "количество умножено на число узлов"
+    assert rows[1][3] == "количество не указано"
+
+
+def test_works_sheet_has_kind_column(tmp_path: Path) -> None:
+    """Работы, машины и демонтаж пишутся на один лист с колонкой «вид»."""
+    path = export_result_xlsx(
+        positions=[],
+        rejected=[RejectedPosition(position=make_position("Кабель"), reason="нет в смете")],
+        details=[NodeDetail(node="Узел 1", count=4.0, position=make_position("Болт М12", quantity=8.0))],
+        works=[WorkItem(name="Монтаж стеллажа", unit="шт", quantity=3.0)],
+        machines=[MachineItem(name="Автокран", mark="КС-3574", quantity=1.0)],
+        dismantled=[make_position("Стеллаж б/у", category=Category.EQUIPMENT)],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        works = list(book[SHEET_WORKS].iter_rows(min_row=1, max_col=2, values_only=True))
+        rejected = list(book[SHEET_REJECTED].iter_rows(min_row=2, max_col=4, values_only=True))
+        nodes = list(book[SHEET_NODES].iter_rows(min_row=2, max_col=5, values_only=True))
+    finally:
+        book.close()
+
+    assert works[0][0] == "Вид"
+    assert [row[0] for row in works[1:]] == ["работа", "машина", "демонтаж"]
+    assert rejected[0][:4] == ("Кабель", 2.0, "шт", "нет в смете")
+    assert nodes[0][:5] == ("Узел 1", 4.0, "Болт М12", 8.0, "шт")
+
+
+def test_gold_skips_quantity_header_row(tmp_path: Path) -> None:
+    """Строка заголовка таблицы с «кол-во» в колонке количества не становится позицией."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Мат"
+    sheet.append([None, "МАТЕРИАЛ"])
+    sheet.append([None, "Кабель ВВГнг", "м", "кол-во, ед.", 100.0])
+    sheet.append([None, "Стеллаж", "шт", "Количество", 4.0])
+    path = tmp_path / "gold.xlsx"
+    book.save(path)
+    book.close()
+
+    loaded = load_gold(path, tender="тест")
+
+    assert [position.name for position in loaded.positions] == ["Кабель ВВГнг", "Стеллаж"]
+
+
+@pytest.mark.parametrize("mark", [None, "3х2,5"])
+def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> None:
+    """Марка не повторяется, если она уже есть в наименовании."""
+    positions = [make_position("Кабель 3х2,5", mark="3х2,5")] if mark else [make_position("Кабель")]
+    path = export_result_xlsx(
+        positions=positions,
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_col=3, values_only=True))
+    finally:
+        book.close()
+
+    assert rows[0][1] == "Кабель 3х2,5"

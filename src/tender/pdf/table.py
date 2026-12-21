@@ -95,8 +95,8 @@ _UNIT_PREFIX = "ед"
 #: Максимальная длина компактной формы заголовка единицы.
 _UNIT_MAX_LEN = 8
 
-#: Компактные формы, по которым ячейка относится к единице измерения.
-_UNIT_WORDS = ("единиц",)
+#: Компактная форма заголовка единицы измерения: «единица измерения».
+_UNIT_WORD = "единиц"
 
 #: Компактные формы, по которым ячейка относится к обозначению или марке.
 _MARK_WORDS = ("обозначен", "марк")
@@ -108,7 +108,7 @@ _MARK_PREFIX = "обозначен"
 _ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("name", (_NAME_PREFIX,), ()),
     ("qty", (_QTY_PREFIX,), ()),
-    ("unit", (), (_UNIT_WORDS[0],)),
+    ("unit", (_UNIT_PREFIX,), (_UNIT_WORD,)),
     ("mark", (), (_MARK_WORDS[0], _MARK_WORDS[1], _TYPE_WORD)),
     ("pos", (_POS_PREFIX,), ()),
     ("mass", (_MASS_PREFIX,), ()),
@@ -304,14 +304,12 @@ def _band_words(
         words = [word for word in words if word.x0 >= left - _RULE_EPS and word.x1 <= right + _RULE_EPS]
         return sorted(words, key=lambda item: (item.top, item.x0))
 
-    words.sort(key=lambda item: (item.top, item.x0))
+    # Слова связываются с якорем цепочкой по x: разрыв больше _WORD_GAP обрывает связь.
     picked = [anchor]
     for word in words:
         if word is anchor:
             continue
-        if any(
-            _gap(picked[-1], word) <= _WORD_GAP for _ in range(1)
-        ):
+        if any(_gap(seen, word) <= _WORD_GAP for seen in picked):
             picked.append(word)
     return sorted(picked, key=lambda item: (item.top, item.x0))
 
@@ -406,10 +404,10 @@ def _header_bottom(cells: list[list[Word]]) -> float:
 
 
 def _area_x(
-    layout: PageLayout,
     bounds: list[tuple[float, float]],
     v_rules: list[Rule],
     headers: list[TableFrame],
+    header_bottom: float,
 ) -> tuple[float, float]:
     """Границы области таблицы по x.
 
@@ -419,10 +417,10 @@ def _area_x(
     той же высоте.
 
     Args:
-        layout: Разметка листа.
         bounds: Границы колонок.
         v_rules: Вертикальные линии, пересекающие полосу заголовка.
         headers: Рамки всех заголовков листа.
+        header_bottom: Нижняя граница заголовка этой таблицы.
 
     Returns:
         Пара ``(x0, x1)``.
@@ -433,9 +431,10 @@ def _area_x(
     left = bounds[0][0] - _AREA_LEFT_PAD
     right = bounds[-1][1] + _AREA_RIGHT_PAD
     for other in headers:
-        if other is None or not other.columns:
+        if not other.columns:
             continue
-        if abs(other.header_bottom - bounds[0][0]) > _BAND_PAD:
+        # Обрезаем только соседний заголовок той же высоты: таблицы рядом не смешиваются.
+        if abs(other.header_bottom - header_bottom) > _BAND_PAD:
             continue
         if other.columns[0][0] >= bounds[-1][1]:
             right = min(right, other.columns[0][0])
@@ -573,7 +572,7 @@ def _frame_of(
         return None
 
     header_bottom = _header_bottom(cells)
-    x0, x1 = _area_x(layout, bounds, v_rules, headers)
+    x0, x1 = _area_x(bounds, v_rules, headers, header_bottom)
     bottom = _area_bottom(layout, header_bottom, v_rules, headers, x0, x1)
 
     return TableFrame(

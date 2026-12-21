@@ -36,7 +36,11 @@ _SYMBOL_CHARS = frozenset(_SYMBOLS)
 # Латинские буквы с диакритикой, которые в cp1251 дают кириллицу: в настоящем латинском
 # слове (Café, naïve) они встречаются чаще, чем в кракозябре, поэтому одиночную такую
 # букву не чиним, если в прогоне нет других подозрительных символов.
-_LATIN_GUARDED = frozenset("\u00e8\u00e9\u00ea\u00eb\u00e2\u00e0\u00e7\u00f1\u00f5\u00ef")
+_LATIN_GUARDED = frozenset("\u00e8\u00e9\u00ea\u00e2\u00e0\u00e7\u00f1\u00f5\u00ef")
+
+# Символы, которые в латинице означают диаметр и т.п., а в cp1251 — кириллические буквы.
+# Одиночные такие символы не чиним: в инженерных надписях они встречаются как знаки.
+_LATIN_SIGNS = frozenset("\u00d8\u00f8")
 
 
 class Word(BaseModel):
@@ -104,11 +108,32 @@ def _fix_run(run: str) -> str:
     if len(run) >= 2:
         # Сплошная кракозябра: чиним всю последовательность.
         return "".join(_decode_cp1251(char) for char in run)
-    # Одиночная подозрительная буква: чиним, кроме «защитных» латинских диакритик.
+    # Одиночная подозрительная буква: чиним, кроме «защитных» латинских диакритик и знаков.
     char = run
-    if char in _LATIN_GUARDED:
+    if char in _LATIN_GUARDED or char in _LATIN_SIGNS:
         return run
     return _decode_cp1251(char)
+
+
+def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
+    """Починить символы «Ч», «ч», «Ё», «ё» рядом с исправленными последовательностями."""
+    if not fixed:
+        return line
+
+    chars = list(line)
+    for start, end in fixed:
+        for index in (start - 1, end):
+            if not 0 <= index < len(chars):
+                continue
+            char = chars[index]
+            if char not in _SYMBOL_CHARS:
+                continue
+            # Соседняя цифра означает, что символ — часть числа, а не буквенный префикс.
+            neighbour = chars[index - 1] if index == start - 1 else chars[end]
+            if neighbour.isdigit():
+                continue
+            chars[index] = _SYMBOLS[char]
+    return "".join(chars)
 
 
 def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:

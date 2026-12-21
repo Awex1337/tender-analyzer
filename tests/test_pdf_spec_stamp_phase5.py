@@ -6,17 +6,23 @@ from pathlib import Path
 from typing import Any
 
 from tender.extract.pdf_spec import _ocr_page_data
-from tender.pdf.layout import PageLayout, Word
+from tender.pdf.layout import PageLayout, Rule, Word
 
 
 class _FakeOcrPage:
-    """Ответ распознавания: слова и текст, но ни слов штампа, ни линий."""
+    """Ответ распознавания: слова, текст и найденные линии разметки."""
 
-    def __init__(self, words: list[Word], text: str = "") -> None:
+    def __init__(
+        self,
+        words: list[Word],
+        text: str = "",
+        h_rules: list[Rule] | None = None,
+        v_rules: list[Rule] | None = None,
+    ) -> None:
         self.words = words
         self.text = text
-        self.h_rules: list[Any] = []
-        self.v_rules: list[Any] = []
+        self.h_rules: list[Rule] = list(h_rules or [])
+        self.v_rules: list[Rule] = list(v_rules or [])
 
 
 def _text_layout(sheet_code: str | None, sheet_title: str | None) -> PageLayout:
@@ -61,11 +67,23 @@ def test_ocr_page_data_keeps_ocr_sheet_code(tmp_path: Path) -> None:
         Word(text="Лист", x0=400.0, x1=440.0, top=700.0, bottom=712.0),
         Word(text="АБ-12-ЭМ.2-ОЛ1", x0=450.0, x1=570.0, top=700.0, bottom=712.0),
     ]
+    # Линии штампа: без них слова штампа не попадут в ``stamp_words``.
+    page = _FakeOcrPage(
+        words,
+        h_rules=[
+            Rule(top=690.0, x0=390.0, x1=580.0),
+            Rule(top=720.0, x0=390.0, x1=580.0),
+        ],
+        v_rules=[
+            Rule(x0=390.0, top=690.0, bottom=720.0),
+            Rule(x0=580.0, top=690.0, bottom=720.0),
+        ],
+    )
 
     layout = _ocr_page_data(
         tmp_path / "spec.pdf",
         1,
-        _FakeOcrPage(words),
+        page,
         _text_layout("АБ-12-ЭМ.1-ОЛ1", "Спецификация оборудования"),
     )
 

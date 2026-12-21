@@ -35,6 +35,7 @@ class FakeLLM:
 def _table(rows: list[list[str]], header: list[str] | None = None) -> RawTable:
     """Таблица без вертикальных линий: разбор правилами по ней не уверен."""
     return RawTable(
+        page=1,
         header=header or ["№ п/п", "Наименование", "Количество", "Ед. изм."],
         rows=rows,
         roles={"name": 1, "qty": 2, "unit": 3},

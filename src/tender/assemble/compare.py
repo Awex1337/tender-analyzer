@@ -261,7 +261,9 @@ def quantity_variants(p: Position) -> list[tuple[float, str | None]]:
 
     unit = p.unit.strip().lower() if p.unit else None
     factor, canonical = _UNIT_FACTORS.get(unit or "", (1.0, unit))
-    variants = [(p.quantity * factor, canonical)]
+    # Без базовой единицы канонической единицы тоже нет: «компл» -> «шт» не должно
+    # мешать согласованию с позицией, где единица не указана.
+    variants = [(p.quantity * factor, canonical if unit else None)]
 
     mass = mass_kg(p)
     if mass is not None and (unit is None or unit in _PIECE_UNITS):
@@ -364,11 +366,17 @@ def same_item(a: Position, b: Position) -> str | None:
     nested = counts_a <= counts_b or counts_b <= counts_a
 
     if equal:
+        # Наименование без марки: марка добавляется только когда её нет внутри
+        # наименования, поэтому в сравнении первых слов она лишняя.
+        head_a, head_b = compare_text(a, params=False), compare_text(b, params=False)
         if first_noun(a) and first_noun(a) == first_noun(b) and marks(a) & marks(b):
             return "марка"
-        set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))
+        set_ratio, sort_ratio = similarity(head_a, head_b)
         if set_ratio >= _SAME_ITEM_THRESHOLDS[0] and sort_ratio >= _SAME_ITEM_THRESHOLDS[1]:
             return "числа"
+        # Общая марка при отсутствии конфликтующих размеров опознаёт предмет.
+        if marks(a) & marks(b) and not (sizes_a and sizes_b):
+            return "марка"
 
     if nested and quantities_agree(a, b):
         set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))

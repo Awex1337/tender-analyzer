@@ -207,10 +207,10 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
 
     book = openpyxl.load_workbook(path)
     try:
-        # Строка 2 — заголовок группы, строка 3 — первая позиция.
-        rows = list(book[SHEET_MAT].iter_rows(min_row=3, max_row=3, max_col=4, values_only=True))
+        rows = list(book[SHEET_MAT].iter_rows(min_row=2, max_col=4, values_only=True))
     finally:
         book.close()
 
-    # Колонка A пуста, наименование — колонка C.
-    assert rows[0][2] == "Кабель 3х2,5"
+    # Колонка A пуста, наименование — колонка C; заголовки групп и итоги пропускаем.
+    names = [row[2] for row in rows if row[2] not in ("ОБОРУДОВАНИЕ 1", "МАТЕРИАЛ", "ИТОГО")]
+    assert names == ["Кабель 3х2,5"]

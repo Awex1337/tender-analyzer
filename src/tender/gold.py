@@ -30,10 +30,17 @@ _QTY_HEADER_PREFIX = "кол"
 _EQUIPMENT_PREFIX = "ОБОРУДОВАНИЕ"
 _CUSTOMER_HINT = "заказчик"
 
+# Заполнители пустых ячеек: длинное и обычное тире, минус.
+_EMPTY_PLACEHOLDERS = frozenset({"—", "–", "-"})
+
 
 def _is_empty(value: object) -> bool:
-    """Return ``True`` when a cell holds no value (``None`` or an empty string)."""
-    return value is None or value == ""
+    """Return ``True`` when a cell holds no value (``None``, an empty string or a dash)."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() in _EMPTY_PLACEHOLDERS
+    return False
 
 
 def _cell(row: tuple[Any, ...], index: int) -> Any:

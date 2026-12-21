@@ -82,6 +82,9 @@ _SECTION_LIMIT = 200
 # Строка, состоящая только из цифр и разделителей (нумерация строк).
 _ONLY_DIGITS_RE = re.compile(r"[\d\s.,]+")
 
+# Нумерация строки таблицы: только цифры, точки и пробелы («2.», «2.2»).
+_NUMERIC_CELL_RE = re.compile(r"[\d.\s]+")
+
 # Количество в одной строке ячейки: число, за которым идёт остаток текста.
 # Внутри числа допустимы только пробел и неразрывный пробел: перенос строки
 # separates два разных количества и склеивать их в одно нельзя.
@@ -410,7 +413,13 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
 
 
 def _is_group_row(cells: list[str], name_index: int | None) -> bool:
-    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования."""
+    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования.
+
+    Нумерация строк слева от колонки наименования («1», «2.», «2.2») при решении
+    игнорируется. Если кроме нумерации заполнено только наименование, строка
+    считается группой лишь тогда, когда из него читается категория («Оборудование»,
+    «Материалы»): «2.2 | Лента» позицией остаётся.
+    """
     values = [cell for cell in cells if cell]
     if not values:
         return False
@@ -418,7 +427,26 @@ def _is_group_row(cells: list[str], name_index: int | None) -> bool:
         return True
     if name_index is None:
         return False
-    return len(values) == 1 and name_index < len(cells) and cells[name_index] == values[0]
+
+    numbered = [
+        cell
+        for index, cell in enumerate(cells)
+        if cell and not (index < name_index and _NUMERIC_CELL_RE.fullmatch(cell))
+    ]
+    if len(numbered) == 1 and name_index < len(cells) and cells[name_index] == numbered[0]:
+        return _group_category(numbered[0]) is not None
+    return False
+
+
+def _group_text(cells: list[str], name_index: int | None) -> str:
+    """Текст строки-группы: первая непустая ячейка, не являющаяся нумерацией строки."""
+    for index, cell in enumerate(cells):
+        if not cell:
+            continue
+        if name_index is not None and index < name_index and _NUMERIC_CELL_RE.fullmatch(cell):
+            continue
+        return _flatten(cell)
+    return ""
 
 
 def _group_category(text: str) -> Category | None:
@@ -988,7 +1016,7 @@ def extract(
             if _is_numbering_row(cells):
                 continue
             if _is_group_row(cells, table.roles.get("name")):
-                text = _flatten(next(cell for cell in cells if cell))
+                text = _group_text(cells, table.roles.get("name"))
                 group = text
                 category = _group_category(text)
                 continue

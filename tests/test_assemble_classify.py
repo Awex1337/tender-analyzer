@@ -50,8 +50,8 @@ def test_dictionary_precedence_over_existing_category() -> None:
 def test_model_fallback_sets_category_and_flag() -> None:
     """Модель классифицирует неизвестные названия и помечает их флагом."""
     positions = [
-        Position(name="Шкаф с клеммами"),
-        Position(name="Клемма для шкафа"),
+        Position(name="Предмет А"),
+        Position(name="Предмет Б"),
     ]
     llm = FakeLLM(
         response=CategoryResponse(
@@ -68,10 +68,10 @@ def test_model_fallback_sets_category_and_flag() -> None:
     assert positions[1].category == Category.MATERIAL
     assert positions[0].flags == ["category_llm"]
     assert positions[1].flags == ["category_llm"]
-    assert resolved == ["Шкаф с клеммами", "Клемма для шкафа"]
+    assert resolved == ["Предмет А", "Предмет Б"]
     assert llm.calls == 1
-    assert "1. Шкаф с клеммами" in (llm.last_user or "")
-    assert "2. Клемма для шкафа" in (llm.last_user or "")
+    assert "1. Предмет А" in (llm.last_user or "")
+    assert "2. Предмет Б" in (llm.last_user or "")
 
 
 def test_model_error_uses_material_and_appends_warning() -> None:

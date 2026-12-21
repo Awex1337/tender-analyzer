@@ -23,6 +23,7 @@ __all__ = [
     "layout_from_words",
     "merge_rules",
     "split_stamp",
+    "stamp_keyword_count",
 ]
 
 #: Категории ячеек заголовка штампа: префиксы и точные написания компактной формы.
@@ -169,6 +170,24 @@ def _stamp_row(lines: list[list[Word]]) -> tuple[float, float] | None:
         if best is None or top > best[0]:
             best = (top, left)
     return best
+
+
+def stamp_keyword_count(text: str) -> int:
+    """Число категорий ячеек заголовка штампа, найденных в тексте.
+
+    Текст разбирается как строка штампа: категория ищется по компактной форме
+    отдельного слова и по компактной форме склейки двух соседних слов, поэтому
+    «Кол.» + «уч» даёт «колуч», а «Н.» + «контр.» — «нконтр».
+
+    Args:
+        text: Текст строки документа.
+
+    Returns:
+        Число различных категорий заголовка штампа в ``text``.
+    """
+    words = [Word(text=piece, x0=index, x1=index + 1.0, top=0.0, bottom=1.0)
+             for index, piece in enumerate(text.split())]
+    return len({category for category, _ in _keyword_hits(words)})
 
 
 def _token(word: Word) -> str:

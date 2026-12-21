@@ -173,6 +173,8 @@ class RawTable(BaseModel):
         rows: Строки таблицы: ячейки слева направо.
         row_gaps: Разрывы между соседними строками в пунктах.
         ruled: True, когда колонки заданы вертикальными линиями.
+        sheet_code: Шифр листа, на котором стоит таблица, или ``''``.
+        sheet_title: Название листа или ``''``.
     """
 
     page: int
@@ -182,6 +184,8 @@ class RawTable(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     row_gaps: list[float] = Field(default_factory=list)
     ruled: bool = False
+    sheet_code: str = ""
+    sheet_title: str = ""
 
 
 def _role_of(value: str) -> str | None:
@@ -1142,6 +1146,8 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
         rows=rows,
         row_gaps=gaps,
         ruled=ruled,
+        sheet_code=layout.sheet_code or "",
+        sheet_title=layout.sheet_title or "",
     )
 
 

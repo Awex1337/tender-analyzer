@@ -613,12 +613,16 @@ def _make_batches(
         row_chars = _row_chars(row[0], row[1])
         if batch and size + row_chars > max_chars:
             batches.append(batch)
-            batch = batch[-_OVERLAP_ROWS:]
-            size = len(
-                _HEADER_LABEL
-            ) + len(_CELL_SEP.join(cell.strip() for cell in header)) + 1 + sum(
-                _row_chars(number, cells) for number, cells in batch
+            # Новая пакет начинается с хвоста предыдущего и сразу включает строку,
+            # из-за переполнения закрытый: иначе она потерялась бы из разбора.
+            batch = [*batch[-_OVERLAP_ROWS:], row]
+            size = (
+                len(_HEADER_LABEL)
+                + len(_CELL_SEP.join(cell.strip() for cell in header))
+                + 1
+                + sum(_row_chars(number, cells) for number, cells in batch)
             )
+            continue
         batch.append(row)
         size += row_chars
 
@@ -885,6 +889,11 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
             result.positions = parsed.positions
             result.warnings.extend(parsed.warnings)
             result.dropped = parsed.dropped
+            result.llm_calls += parsed.llm_calls
+        else:
+            # Модель не ответила: остаётся разбор правилами, а предупреждение
+            # о недоступности дополняет уже собранные правилами позиции.
+            result.warnings = [*result.warnings, *parsed.warnings]
             result.llm_calls += parsed.llm_calls
 
     if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title):

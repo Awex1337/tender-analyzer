@@ -195,3 +195,27 @@ def test_lowest_stamp_row_used() -> None:
     assert info.stamp_top == 500.0
     assert info.content_words == words[:3]
     assert info.stamp_words == words[3:]
+
+
+def test_sheet_code_above_stamp_row_and_title_inside() -> None:
+    """Шифр в верхней графе штампа (выше строки «Изм. Кол.уч…») находится,
+    а строка спецификации над штампом не становится названием листа."""
+    words = (
+        [
+            _word("Лоток", 300.0, 420.0, size=14.0),
+            _word("кабельный", 340.0, 420.0, size=14.0),
+            _word("перфорированный", 400.0, 420.0, size=14.0),
+        ]
+        + [_word("АБ-12-ЭМ.1", 300.0, 460.0, size=12.0)]
+        + _stamp_words(["Изм.", "Кол.уч.", "Лист", "№ док.", "Подп.", "Дата"], top=500.0)
+        + [
+            _word("План", 300.0, 520.0, size=11.0),
+            _word("кабельных", 330.0, 520.0, size=11.0),
+            _word("трасс", 390.0, 520.0, size=11.0),
+        ]
+    )
+
+    info = split_stamp(words)
+
+    assert info.sheet_code == "АБ-12-ЭМ.1"
+    assert info.sheet_title == "План кабельных трасс"

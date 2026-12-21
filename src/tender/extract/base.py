@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 
+from tender.normalize import norm_text
 from tender.schema import Position
 
-__all__ = ["ExtractResult", "HardCell", "MachineItem", "WorkItem", "snippet"]
+__all__ = ["ExtractResult", "HardCell", "MachineItem", "WorkItem", "name_similarity", "snippet"]
 
 # Максимальная длина сниппета в ``SourceRef``.
 _SNIPPET_LIMIT = 300
@@ -71,3 +73,30 @@ class ExtractResult(BaseModel):
 def snippet(text: str) -> str:
     """Обрезанный по краям текст не длиннее 300 символов."""
     return text.strip()[:_SNIPPET_LIMIT]
+
+
+#: Длина основы слова при сравнении наименования с текстом: окончания падежей
+#: («комплект» / «комплекта») не должны мешать сравнению.
+_STEM = 4
+
+
+
+def _stems(text: str) -> str:
+    """Текст для сравнения: нормализован, буквенные слова обрезаны до основы."""
+    tokens = []
+    for token in norm_text(text).split():
+        token = token.strip(".,;:()«»\"'")
+        if not token:
+            continue
+        tokens.append(token[:_STEM] if token.isalpha() else token)
+    return " ".join(tokens)
+
+
+def name_similarity(name: str, text: str) -> float:
+    """Сходство наименования с исходным текстом, 0–100, без учёта окончаний слов.
+
+    Модель часто ставит слова в именительный падеж («Комплект ЗИП» при тексте
+    «поставку комплекта ЗИП»), поэтому буквенные слова сравниваются по первым
+    четырём буквам; числа и марки — целиком. Сравнение — ``fuzz.token_set_ratio``.
+    """
+    return fuzz.token_set_ratio(_stems(name), _stems(text))

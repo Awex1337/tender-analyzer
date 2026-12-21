@@ -1,10 +1,11 @@
 """Прогон разбора всего пакета тендера по описи документов.
 
 Модуль читает ``inventory.json`` рабочего каталога тендера, разбирает каждый
-релевантный документ (:mod:`tender.extract.vor_xlsx` и
-:mod:`tender.extract.docx_tables`), дорабатывает «трудные» ячейки через LLM,
-объединяет дубликаты внутри одного документа и сохраняет результаты:
-``positions.json``, ``works.json``, ``positions.xlsx`` и ``unparsed.md``.
+релевантный документ (ВОР в Excel, таблицы и текст DOCX, спецификации и опросные
+листы в PDF), дорабатывает «трудные» ячейки через LLM, объединяет дубликаты внутри
+одного документа и сохраняет результаты: ``positions.json``, ``works.json``,
+``machines.json``, ``dismantled.json``, ``positions.xlsx``, ``unparsed.md`` и
+``extract_report.md``.
 """
 
 from __future__ import annotations
@@ -12,16 +13,17 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from tender.config import work_dir
+from tender.export.mat_xlsx import export_mat_xlsx
+from tender.extract import pdf_spec, questionnaire, tz_text
 from tender.extract.base import ExtractResult, HardCell, MachineItem, WorkItem
 from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.llm_cells import extract_hard_cells, write_unparsed
 from tender.extract.vor_xlsx import extract as extract_vor
-from tender.export.mat_xlsx import export_mat_xlsx
 from tender.ingest.inventory import DocType, Inventory, load_inventory
 from tender.normalize import norm_text
 from tender.schema import Position, PositionList, SourceRef, save_positions
@@ -38,13 +40,16 @@ WORKS_NAME = "works.json"
 MACHINES_NAME = "machines.json"
 POSITIONS_XLSX_NAME = "positions.xlsx"
 UNPARSED_NAME = "unparsed.md"
+DISMANTLED_NAME = "dismantled.json"
+REPORT_NAME = "extract_report.md"
 
 # Расширения, разбираемые для каждого типа документа.
 _VOR_EXTS = frozenset({".xlsx", ".xlsm"})
 _DOCX_EXTS = frozenset({".docx"})
+_PDF_EXTS = frozenset({".pdf"})
 
-# Строка отчёта о документе, который в фазе 3 не разбирается.
-_UNSUPPORTED = "не поддерживается в фазе 3"
+# Строка отчёта о документе, тип которого не разбирается.
+_UNSUPPORTED = "тип документа не поддерживается"
 
 
 class NoInventoryError(Exception):
@@ -66,6 +71,9 @@ class ExtractSummary(BaseModel):
         llm_calls: Число запросов к модели.
         duration_s: Длительность прогона в секундах.
         saved: Пути записанных файлов результатов.
+        dismantled: Число позиций демонтажа.
+        ocr_pages: Число страниц, прочитанных через OCR.
+        dropped: Число строк и ответов, отброшенных проверкой.
     """
 
     per_doc: dict[str, int] = Field(default_factory=dict)
@@ -79,6 +87,9 @@ class ExtractSummary(BaseModel):
     llm_calls: int = 0
     duration_s: float = 0.0
     saved: list[str] = Field(default_factory=list)
+    dismantled: int = 0
+    ocr_pages: int = 0
+    dropped: int = 0
 
 
 def _suffix(doc_path: str) -> str:
@@ -87,12 +98,40 @@ def _suffix(doc_path: str) -> str:
     return suffix if suffix.startswith(".") else f".{suffix}" if suffix else ""
 
 
-def _extractor(doc_type: DocType, ext: str):
-    """Функция разбора для типа документа или ``None``, если тип не разбирается."""
+def _merge_results(first: ExtractResult, second: ExtractResult) -> ExtractResult:
+    """Сложить результаты двух экстракторов одного документа."""
+    stats = dict(first.stats)
+    for key, value in second.stats.items():
+        stats[key] = stats.get(key, 0) + value
+    return ExtractResult(
+        positions=[*first.positions, *second.positions],
+        hard_cells=[*first.hard_cells, *second.hard_cells],
+        works=[*first.works, *second.works],
+        machines=[*first.machines, *second.machines],
+        warnings=[*first.warnings, *second.warnings],
+        dismantled=[*first.dismantled, *second.dismantled],
+        stats=stats,
+    )
+
+
+def _extract_tech_part(doc: Any, path: Path, llm: Any) -> ExtractResult:
+    """Техническая часть DOCX: таблицы, затем явные поставки из текста без дублей таблиц."""
+    tables = extract_docx(doc, path, llm)
+    text = tz_text.extract(doc, path, llm)
+    text.positions = tz_text.drop_table_duplicates(text.positions, tables.positions)
+    return _merge_results(tables, text)
+
+
+def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
+    """Функция разбора ``(doc, path, llm)`` для типа документа или ``None``."""
     if doc_type is DocType.VOR and ext in _VOR_EXTS:
         return extract_vor
     if doc_type is DocType.TECH_PART and ext in _DOCX_EXTS:
-        return extract_docx
+        return _extract_tech_part
+    if doc_type in (DocType.SPEC_DRAWING, DocType.VOR) and ext in _PDF_EXTS:
+        return lambda doc, path, llm: pdf_spec.extract(doc, path, llm, ocr=ocr)
+    if doc_type is DocType.QUESTIONNAIRE and ext in _PDF_EXTS:
+        return lambda doc, path, llm: questionnaire.extract(doc, path, llm, ocr=ocr)
     return None
 
 
@@ -155,6 +194,9 @@ def _save_results(
     works: list[WorkItem],
     machines: list[MachineItem],
     unparsed: list[HardCell],
+    dismantled: list[Position],
+    report_rows: list[list[str]],
+    warnings: list[str],
 ) -> list[str]:
     """Записать результаты прогона и вернуть пути записанных файлов."""
     saved: list[str] = []
@@ -185,10 +227,57 @@ def _save_results(
     elif unparsed_path.exists():
         unparsed_path.unlink()
 
+    dismantled_path = wd / DISMANTLED_NAME
+    _write_json_list(dismantled_path, dismantled)
+    saved.append(str(dismantled_path))
+
+    report_path = wd / REPORT_NAME
+    _write_report(report_path, slug, report_rows, warnings)
+    saved.append(str(report_path))
+
     return saved
 
 
-def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None) -> ExtractSummary:
+_REPORT_HEADER = [
+    "документ",
+    "страниц",
+    "таблиц",
+    "позиций",
+    "демонтаж",
+    "отброшено проверкой",
+    "OCR-страниц",
+    "вызовов LLM",
+    "время, с",
+]
+
+
+def _write_report(path: Path, slug: str, rows: list[list[str]], warnings: list[str]) -> None:
+    """Записать ``extract_report.md``: таблица по документам и все предупреждения."""
+
+    def cell(value: str) -> str:
+        return value.replace("|", "\\|")
+
+    lines = [
+        f"# Отчёт извлечения: {slug}",
+        "",
+        "| " + " | ".join(_REPORT_HEADER) + " |",
+        "|" + "---|" * len(_REPORT_HEADER),
+    ]
+    lines.extend("| " + " | ".join(cell(value) for value in row) + " |" for row in rows)
+    lines += ["", "## Предупреждения", ""]
+    if warnings:
+        lines.extend(f"- {warning}" for warning in warnings)
+    else:
+        lines.append("Нет.")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def run_extract(
+    slug: str,
+    llm: LLMClient | None = None,
+    only: str | None = None,
+    ocr: Any = None,
+) -> ExtractSummary:
     """Разобрать все релевантные документы пакета тендера ``slug``.
 
     Args:
@@ -196,6 +285,7 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
         llm: Клиент LLM для разбора «трудных» ячеек или ``None``.
         only: Путь документа (как в описи), который нужно разобрать; остальные
             пропускаются.
+        ocr: OCR для страниц-сканов (:class:`tender.pdf.ocr.CachedOcr`) или ``None``.
 
     Returns:
         :class:`ExtractSummary` с перечнем позиций, отчётом и путями файлов.
@@ -217,6 +307,8 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
     works: list[WorkItem] = []
     machines: list[MachineItem] = []
     unparsed: list[HardCell] = []
+    dismantled: list[Position] = []
+    report_rows: list[list[str]] = []
 
     for doc in inventory.documents:
         if only is not None and doc.path != only:
@@ -225,11 +317,12 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
             continue
 
         ext = _suffix(doc.path)
-        extractor = _extractor(doc.doc_type, ext)
+        extractor = _extractor(doc.doc_type, ext, ocr)
         if extractor is None:
             summary.report.append(f"{doc.path}: {_UNSUPPORTED}")
             continue
 
+        doc_started = time.perf_counter()
         try:
             result: ExtractResult = extractor(doc, files_dir / doc.path, llm)
         except Exception as error:  # noqa: BLE001 - ошибка одного документа не роняет прогон
@@ -249,6 +342,27 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
         works.extend(result.works)
         machines.extend(result.machines)
 
+        dismantled.extend(result.dismantled)
+
+        stats = result.stats
+        summary.llm_calls += stats.get("llm_calls", 0)
+        summary.dismantled += len(result.dismantled)
+        summary.ocr_pages += stats.get("ocr_pages", 0)
+        summary.dropped += stats.get("dropped", 0)
+        report_rows.append(
+            [
+                doc.path,
+                str(stats.get("pages", 0)),
+                str(stats.get("tables", 0)),
+                str(len(doc_positions)),
+                str(len(result.dismantled)),
+                str(stats.get("dropped", 0)),
+                str(stats.get("ocr_pages", 0)),
+                str(stats.get("llm_calls", 0) + cells.calls),
+                f"{time.perf_counter() - doc_started:.1f}",
+            ]
+        )
+
         summary.per_doc[doc.path] = len(doc_positions)
         summary.report.append(f"{doc.path}: {len(doc_positions)} позиций")
 
@@ -256,6 +370,8 @@ def run_extract(slug: str, llm: LLMClient | None = None, only: str | None = None
     summary.works = len(works)
     summary.machines = len(machines)
     summary.unparsed = len(unparsed)
-    summary.saved = _save_results(slug, wd, positions, works, machines, unparsed)
+    summary.saved = _save_results(
+        slug, wd, positions, works, machines, unparsed, dismantled, report_rows, summary.warnings
+    )
     summary.duration_s = time.monotonic() - started
     return summary

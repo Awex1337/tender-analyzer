@@ -1,18 +1,20 @@
-"""Разбор неразобранных таблиц спецификации через LLM."""
+"""Разбор нечистых таблиц спецификации через LLM."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 
+from tender.extract import pdf_spec
 from tender.extract.pdf_spec import TableContext, table_positions
 from tender.llm.client import LLMUnavailable
 from tender.pdf.table import RawTable
 
 
 class FakeLLM:
-    """Клиент, отвечающий заготовленным JSON и пишущий число вызовов."""
+    """Клиент, отвечающий заготовленным JSON и считающий вызовы."""
 
     def __init__(
         self,
@@ -32,15 +34,14 @@ class FakeLLM:
         return model_cls.model_validate(self.answers.pop(0))
 
 
-def _table(rows: list[list[str]], header: list[str] | None = None) -> RawTable:
-    """Таблица без вертикальных линий: разбор правилами по ней не уверен."""
+def _unclean(rows: list[list[str]]) -> RawTable:
+    """Нечистая таблица: количество в строках не числовое, разбор правилами не уверен."""
     return RawTable(
         page=1,
-        header=header or ["№ п/п", "Наименование", "Количество", "Ед. изм."],
+        header=["Наименование", "Кол.", "Ед. изм.", "Примечание"],
         rows=rows,
-        roles={"name": 1, "qty": 2, "unit": 3},
-        ruled=False,
-        row_gaps=[12.0] * max(len(rows) - 1, 0),
+        roles={"name": 0, "qty": 1, "unit": 2, "note": 3},
+        ruled=True,
     )
 
 
@@ -64,12 +65,13 @@ def _answer(row_ids: list[str], name: str, **kwargs: Any) -> dict[str, Any]:
 
 def test_llm_position_accepted() -> None:
     """Позиция из ответа модели попадает в результат с уверенностью 0.7."""
-    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
-    llm = FakeLLM([{"rows": [_answer(["r1"], "Шкаф ЩРН-1", quantity=2.0, unit="шт")]}])
+    table = _unclean([["Шкаф ЩРН-1", "по месту, 2", "шт", ""]])
+    llm = FakeLLM([{"rows": [_answer(["r1"], "Шкаф ЩРН-1", quantity=2.0, unit="шт.")]}])
 
     result = table_positions(table, _ctx(), llm)
 
     assert llm.calls == 1
+    assert result.llm_calls == 1
     assert len(result.positions) == 1
     position = result.positions[0]
     assert position.name == "Шкаф ЩРН-1"
@@ -79,10 +81,22 @@ def test_llm_position_accepted() -> None:
     assert position.sources[0].row == 1
 
 
+def test_user_text_format() -> None:
+    """Пользовательский текст: строка «Столбцы: …» и строки «r<номер>: …»."""
+    table = _unclean([["Кабель КВВГ 4х1,5", "по месту", "м", ""]])
+    llm = FakeLLM([{"rows": []}])
+
+    table_positions(table, _ctx(), llm)
+
+    lines = llm.users[0].splitlines()
+    assert lines[0] == "Столбцы: Наименование | Кол. | Ед. изм. | Примечание"
+    assert lines[1].startswith("r1: Кабель КВВГ 4х1,5 | по месту | м")
+
+
 def test_invented_name_dropped() -> None:
     """Позиция с выдуманным наименованием отброшена и учтена в ``dropped``."""
-    table = _table([["Кабель ВВГнг(А)-3х4", "", "", ""]])
-    llm = FakeLLM([{"rows": [_answer(["r1"], "Насос центробежный Grundfos")]}])
+    table = _unclean([["Кабель ВВГнг(А)-3х4", "по месту", "", ""]])
+    llm = FakeLLM([{"rows": [_answer(["r1"], "Насос центробежный")]}])
 
     result = table_positions(table, _ctx(), llm)
 
@@ -92,8 +106,8 @@ def test_invented_name_dropped() -> None:
 
 
 def test_invented_quantity_cleared() -> None:
-    """Количество, которого нет в строках, обнулено, уверенность снижена."""
-    table = _table([["Кабель ВВГнг(А)-3х4", "120", "", ""]])
+    """Количество, которого нет в строках, обнулено, уверенность снижена на 0.2."""
+    table = _unclean([["Кабель ВВГнг(А)-3х4", "по месту, 120", "", ""]])
     llm = FakeLLM([{"rows": [_answer(["r1"], "Кабель ВВГнг(А)-3х4", quantity=99.0)]}])
 
     result = table_positions(table, _ctx(), llm)
@@ -105,7 +119,7 @@ def test_invented_quantity_cleared() -> None:
 
 def test_unknown_row_ids_dropped() -> None:
     """Позиция со строками вне пакета отброшена с предупреждением."""
-    table = _table([["Шкаф ЩРН-1", "", "", ""]])
+    table = _unclean([["Шкаф ЩРН-1", "по месту", "", ""]])
     llm = FakeLLM([{"rows": [_answer(["r7"], "Шкаф ЩРН-1")]}])
 
     result = table_positions(table, _ctx(), llm)
@@ -114,94 +128,69 @@ def test_unknown_row_ids_dropped() -> None:
     assert any("отсутствуют в таблице" in warning for warning in result.warnings)
 
 
-def test_long_table_batches_with_overlap() -> None:
-    """Длинная таблица разбита на пакеты: начало следующего повторяет две строки."""
-    # Строки разной длины: пакет закрывается на строке 100, перекрытие — строки 99 и 100.
-    rows = [
-        [
-            f"Кабель силовой ВВГнг(А)-3х16 номер {index} с запасом по длине строки",
-            "1",
-            "м",
-            "",
-        ]
-        if index % 2
-        else [f"Кабель ВВГнг {index}", "1", "м", ""]
-        for index in range(1, 201)
-    ]
-    table = _table(rows)
-    llm = FakeLLM(
-        [
-            {
-                "rows": [
-                    _answer(
-                        ["r1"],
-                        "Кабель силовой ВВГнг(А)-3х16 номер 1 с запасом по длине строки",
-                    )
-                ]
-            },
-            {"rows": [_answer(["r99"], "Кабель ВВГнг 99")]},
-            {
-                "rows": [
-                    _answer(
-                        ["r100"],
-                        "Кабель силовой ВВГнг(А)-3х16 номер 100 с запасом по длине строки",
-                    )
-                ]
-            },
-            {"rows": [_answer(["r199"], "Кабель ВВГнг 199")]},
-            {
-                "rows": [
-                    _answer(
-                        ["r200"],
-                        "Кабель силовой ВВГнг(А)-3х16 номер 200 с запасом по длине строки",
-                    )
-                ]
-            },
-        ]
-    )
+def test_long_table_batches_with_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Длинная таблица делится на пакеты с перекрытием в 2 строки, без дублей."""
+    monkeypatch.setattr(pdf_spec, "_MAX_CHARS", 250)
+    rows = [[f"Изделие монтажное номер {index}", "по месту", "шт", ""] for index in range(1, 13)]
+    table = _unclean(rows)
 
+    class EchoLLM(FakeLLM):
+        """Отвечает позицией на каждую строку пакета."""
+
+        def extract_json(self, system: str, user: str, schema: dict, model_cls: type) -> Any:
+            self.calls += 1
+            self.users.append(user)
+            answers = [
+                _answer([f"r{number}"], f"Изделие монтажное номер {number}")
+                for number in re.findall(r"^r(\d+): ", user, re.MULTILINE)
+            ]
+            return model_cls.model_validate({"rows": answers})
+
+    llm = EchoLLM()
     result = table_positions(table, _ctx(), llm)
 
-    assert llm.calls == 5
-    # Пакеты перекрываются: начало следующего повторяет две строки предыдущего.
-    assert "r99: " in llm.users[1]
-    assert "r100: " in llm.users[1]
-    assert "r199: " in llm.users[3]
-    assert "r200: " in llm.users[3]
+    batches = [re.findall(r"^r(\d+): ", user, re.MULTILINE) for user in llm.users]
+    assert len(batches) >= 3
+    for previous, current in zip(batches, batches[1:], strict=False):
+        assert current[:2] == previous[-2:]
     names = [position.name for position in result.positions]
+    assert len(names) == 12
     assert len(names) == len(set(names))
+    assert result.llm_calls == len(batches)
 
 
 def test_llm_unavailable_falls_back_to_rules() -> None:
     """Недоступная модель: таблица разобрана правилами с уверенностью 0.4."""
-    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
+    table = _unclean([["Шкаф ЩРН-1", "по месту", "шт", ""]])
     llm = FakeLLM(error=LLMUnavailable("нет ключа"))
 
     result = table_positions(table, _ctx(), llm)
 
     assert len(result.positions) == 1
     assert result.positions[0].confidence == pytest.approx(0.4)
+    assert result.positions[0].note == "по месту"
     assert any("LLM недоступен" in warning for warning in result.warnings)
+    assert result.llm_calls == 1
 
 
 def test_clean_table_makes_no_llm_calls() -> None:
     """Чистая таблица разбирается правилами, модель не вызывается."""
-    table = _table([["Шкаф ЩРН-1", "2", "", ""]])
+    table = _unclean([["Шкаф ЩРН-1", "2", "шт", ""], ["Шкаф ЩРН-2", "1", "шт", ""]])
     llm = FakeLLM([{"rows": []}])
 
     result = table_positions(table, _ctx(), llm)
 
     assert llm.calls == 0
-    assert len(result.positions) == 1
+    assert len(result.positions) == 2
     assert result.positions[0].confidence == pytest.approx(0.6)
 
 
 def test_unclean_table_without_llm() -> None:
-    """Неразобранная таблица без модели даёт позиции с уверенностью 0.4."""
-    table = _table([["Шкаф ЩРН-1", "2", "шт", ""]], header=["Наименование"])
-    table.roles = {}
+    """Нечистая таблица без модели даёт позиции правилами с уверенностью 0.4."""
+    table = _unclean([["Шкаф ЩРН-1", "по месту", "шт", ""]])
 
     result = table_positions(table, _ctx(), None)
 
     assert len(result.positions) == 1
     assert result.positions[0].confidence == pytest.approx(0.4)
+    assert result.positions[0].quantity is None

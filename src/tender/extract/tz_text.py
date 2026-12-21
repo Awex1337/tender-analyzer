@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from docx import Document
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
-from tender.extract.base import ExtractResult
+from tender.extract.base import ExtractResult, name_similarity
 from tender.ingest.inventory import DocumentRecord
-from tender.llm.client import LLMClient, LLMResponseError, LLMUnavailable, PromptTooLarge
+from tender.llm.client import (
+    LLMResponseError,
+    LLMUnavailable,
+    PromptTooLarge,
+)
 from tender.llm.prompts import load_prompt
 from tender.normalize import norm_text
 from tender.schema import Position, SourceRef
@@ -338,20 +343,26 @@ def _list_tail(paragraphs: list[Any], index: int) -> int:
 
 
 def _merge(
-    pieces: list[tuple[int, int, str | None]],
-) -> list[tuple[int, int, str | None]]:
+    pieces: list[tuple[int, int, str | None, int]],
+) -> list[tuple[int, int, str | None, int]]:
     """Склеить пересекающиеся и соседние куски одного раздела.
 
-    Куски разных разделов не склеиваются, даже если их границы соседние.
+    Куски разных разделов не склеиваются, даже если их границы соседние. Четвёртый
+    элемент — номер первого абзаца-кандидата куска (индекс с 0).
     """
-    merged: list[tuple[int, int, str | None]] = []
-    for start, end, section in sorted(pieces):
+    merged: list[tuple[int, int, str | None, int]] = []
+    for start, end, section, candidate in sorted(pieces):
         if merged:
-            prev_start, prev_end, prev_section = merged[-1]
+            prev_start, prev_end, prev_section, prev_candidate = merged[-1]
             if prev_section == section and start <= prev_end + 1:
-                merged[-1] = (prev_start, max(prev_end, end), prev_section)
+                merged[-1] = (
+                    prev_start,
+                    max(prev_end, end),
+                    prev_section,
+                    min(prev_candidate, candidate),
+                )
                 continue
-        merged.append((start, end, section))
+        merged.append((start, end, section, candidate))
     return merged
 
 
@@ -368,7 +379,7 @@ def build_chunks(paragraphs: list[Any]) -> list[Chunk]:
     Returns:
         Куски с идентификаторами ``c1``, ``c2`` и далее по порядку.
     """
-    pieces: list[tuple[int, int, str | None]] = []
+    pieces: list[tuple[int, int, str | None, int]] = []
     section: str | None = None
 
     for index, par in enumerate(paragraphs):
@@ -381,17 +392,17 @@ def build_chunks(paragraphs: list[Any]) -> list[Chunk]:
             continue
 
         start, end = bounds
-        end = _list_tail(paragraphs, index)
-        pieces.append((start, end, section))
+        end = max(end, _list_tail(paragraphs, index))
+        pieces.append((start, end, section, index))
 
     chunks: list[Chunk] = []
-    for number, (start, end, section) in enumerate(_merge(pieces), start=1):
+    for number, (start, end, section, candidate) in enumerate(_merge(pieces), start=1):
         chunks.append(
             Chunk(
                 id=f"c{number}",
                 section=section,
                 text=_join(paragraphs[start : end + 1], section),
-                first_par=start + 1,
+                first_par=candidate + 1,
                 par_range=(start + 1, end + 1),
             )
         )
@@ -501,7 +512,7 @@ def _apply_answer(
             )
             continue
 
-        if fuzz.token_set_ratio(norm_text(pos.name), norm_text(chunk.text)) < _MIN_SIMILARITY:
+        if name_similarity(pos.name, chunk.text) < _MIN_SIMILARITY:
             stats["dropped"] += 1
             warnings.append(
                 f"{doc.path}: кусок {answer.chunk_id}: позиция «{pos.name}» "

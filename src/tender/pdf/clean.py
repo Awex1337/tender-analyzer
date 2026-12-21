@@ -307,14 +307,17 @@ def split_stamp(words: list[Word]) -> StampInfo:
     ]
     content_words = [word for word in words if word not in stamp_words]
 
+    # Шифр и название ищутся и выше строки заголовков штампа: в форме штампа
+    # графа шифра стоит в его верхней части.
     area = [
         word
-        for word in stamp_words
+        for word in words
         if word.x0 >= left_border and word.top >= stamp_top - _CODE_TOP_TOL
     ]
-    area_lines = group_lines(area)
-
-    title = _sheet_title(area_lines)
+    inside = [word for word in stamp_words if word.x0 >= left_border]
+    # Название — сначала внутри штампа; выше строки штампа — только если внутри нет:
+    # над штампом часто стоит спецификация, её строки названием листа не считаются.
+    title = _sheet_title(group_lines(inside)) or _sheet_title(group_lines(area))
 
     return StampInfo(
         content_words=content_words,
@@ -569,9 +572,15 @@ def layout_from_pdf_page(
 
 
 def layout_from_words(
-    words: list[Word], number: int, width: float, height: float, ocr: bool = True
+    words: list[Word],
+    number: int,
+    width: float,
+    height: float,
+    ocr: bool = True,
+    h_rules: list[Rule] | None = None,
+    v_rules: list[Rule] | None = None,
 ) -> PageLayout:
-    """Разметка листа из слов распознавания: линий нет, штамп отсекается.
+    """Разметка листа из слов распознавания; штамп отсекается.
 
     Args:
         words: Слова листа в пунктах PDF.
@@ -579,9 +588,11 @@ def layout_from_words(
         width: Ширина листа в пунктах.
         height: Высота листа в пунктах.
         ocr: Признак распознавания; по умолчанию True.
+        h_rules: Горизонтальные линии, найденные на картинке страницы.
+        v_rules: Вертикальные линии, найденные на картинке страницы.
 
     Returns:
-        Разметка листа с пустыми списками правил.
+        Разметка листа.
     """
     info = split_stamp(words)
     return PageLayout(
@@ -589,8 +600,8 @@ def layout_from_words(
         width=width,
         height=height,
         words=info.content_words,
-        h_rules=[],
-        v_rules=[],
+        h_rules=merge_rules(list(h_rules or []), horizontal=True),
+        v_rules=merge_rules(list(v_rules or []), horizontal=False),
         stamp_words=info.stamp_words,
         stamp_top=info.stamp_top,
         sheet_code=info.sheet_code,

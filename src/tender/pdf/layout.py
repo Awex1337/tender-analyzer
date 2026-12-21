@@ -18,6 +18,7 @@ __all__ = [
     "Word",
     "fix_mojibake",
     "group_lines",
+    "group_rows",
     "layout_text",
 ]
 
@@ -205,6 +206,36 @@ def group_lines(words: list[Word], tol: float = 2.0) -> list[list[Word]]:
         else:
             lines.append([word])
             tops.append([word.top])
+    return [sorted(line, key=lambda item: item.x0) for line in lines]
+
+
+def group_rows(words: list[Word], overlap: float = 0.5) -> list[list[Word]]:
+    """Разбить слова на строки по перекрытию по высоте.
+
+    Слово идёт в строку, если оно перекрывается по вертикали с полосой строки не
+    меньше чем на ``overlap`` своей высоты (или высоты полосы). Так в одну строку
+    попадают слова разной высоты — цифры и строчные буквы после OCR.
+
+    Args:
+        words: Слова.
+        overlap: Доля высоты, которой слово должно перекрываться со строкой.
+
+    Returns:
+        Строки сверху вниз, слова внутри строки слева направо.
+    """
+    lines: list[list[Word]] = []
+    bands: list[list[float]] = []
+    for word in sorted(words, key=lambda item: ((item.top + item.bottom) / 2, item.x0)):
+        height = max(word.bottom - word.top, 0.1)
+        if lines:
+            top, bottom = bands[-1]
+            common = min(bottom, word.bottom) - max(top, word.top)
+            if common >= overlap * min(height, max(bottom - top, 0.1)):
+                lines[-1].append(word)
+                bands[-1] = [min(top, word.top), max(bottom, word.bottom)]
+                continue
+        lines.append([word])
+        bands.append([word.top, word.bottom])
     return [sorted(line, key=lambda item: item.x0) for line in lines]
 
 

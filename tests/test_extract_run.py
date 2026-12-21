@@ -163,6 +163,8 @@ def test_run_extract_saves_all_results(work: Path) -> None:
         str(work / "machines.json"),
         str(work / "positions.xlsx"),
         str(work / "unparsed.md"),
+        str(work / "dismantled.json"),
+        str(work / "extract_report.md"),
     ]
 
     positions = load_positions(work / "positions.json")
@@ -222,7 +224,7 @@ def test_machines_json_written_when_empty(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Без машин ``machines.json`` всё равно создаётся, но пустым."""
-    empty = lambda doc, path, llm=None: ExtractResult()  # noqa: E731
+    empty = lambda doc, path, llm=None: ExtractResult()
     monkeypatch.setattr("tender.extract.run.extract_vor", empty)
     monkeypatch.setattr("tender.extract.run.extract_docx", empty)
 

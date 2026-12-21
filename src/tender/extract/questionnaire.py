@@ -14,16 +14,19 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
-from rapidfuzz import fuzz
 
-from tender.llm.client import LLMClient, LLMResponseError, LLMUnavailable, PromptTooLarge
+from tender.llm.client import (
+    LLMClient,
+    LLMResponseError,
+    LLMUnavailable,
+    PromptTooLarge,
+)
 from tender.llm.prompts import load_prompt
-from tender.normalize import norm_text
 from tender.schema import Category, Position, SourceRef
 
-from .base import ExtractResult
-from .pdf_spec import TableContext, iter_pages, table_positions
-from .vor_formula import U, fix_unit, parse_formula
+from .base import ExtractResult, name_similarity
+from .pdf_spec import iter_pages, page_context, page_tables, page_text, table_positions
+from .vor_formula import U, fix_unit
 
 __all__ = ["QUESTIONNAIRE_SCHEMA", "QuestionAnswer", "extract", "parse_heading"]
 
@@ -34,6 +37,9 @@ _HEADING_RE = re.compile(r"(?i)(карт[аы]\s+заказа|опросн[а-я
 _PREFIX_RE = re.compile(
     r"(?i)^[\s:.,–—-]*(?:№\s*[\w.\-/]+\s*)?(?:(?:на|для|заказ[а-яё]*)\s+)*"
 )
+
+# Числа текста страницы для проверки ответа LLM.
+_NUM_RE = re.compile(r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?")
 
 # Количество основной позиции: слово «количество» и ближайшее число.
 _QTY_RE = re.compile(r"(?i)количеств\w*[^\d\n]{0,30}(\d+(?:[.,]\d+)?)")
@@ -105,6 +111,14 @@ def parse_heading(line: str) -> str | None:
     if len(object_) < _MIN_NAME_LEN or not any(char.isalpha() for char in object_):
         return None
     return object_[0].upper() + object_[1:]
+
+
+def _numbers(text: str) -> set[float]:
+    """Числа текста: разряды через пробел склеиваются, запятая — точка."""
+    return {
+        float(value.replace(" ", "").replace("\u00a0", "").replace(",", "."))
+        for value in _NUM_RE.findall(text)
+    }
 
 
 def _quantity_of(text: str) -> float | None:
@@ -186,14 +200,11 @@ def _main_position(
                 candidate = (answer.name or "").strip()
                 if not candidate:
                     return None
-                if (
-                    fuzz.token_set_ratio(norm_text(candidate), norm_text(text))
-                    < _MIN_NAME_SIMILARITY
-                ):
+                if name_similarity(candidate, text) < _MIN_NAME_SIMILARITY:
                     return None
                 name = candidate[0].upper() + candidate[1:]
             if quantity is None and answer.quantity is not None:
-                if f"{answer.quantity:g}" in text:
+                if answer.quantity in _numbers(text):
                     quantity = answer.quantity
 
     if name is None:
@@ -209,9 +220,9 @@ def _main_position(
             SourceRef(
                 file=str(doc.path),
                 page=page.number,
-                snippet=_snippet_of(heading_line, text, name),
-                sheet_code=page.sheet_code,
-                sheet_title=page.sheet_title,
+                snippet=_snippet_of(heading_line, text, name)[:300],
+                sheet_code=page.layout.sheet_code if page.layout is not None else None,
+                sheet_title=page.layout.sheet_title if page.layout is not None else None,
                 ocr=page.ocr,
             )
         ],
@@ -241,47 +252,42 @@ def extract(
     stats = result.stats
     main: Position | None = None
     table_no = 0
-    # Первая страница с текстом: на ней модель ищут наименование без заголовка.
-    fallback_page: Any = None
-    fallback_text = ""
+    pages: list[tuple[Any, str]] = []
 
-    for page, text in iter_pages(doc, path, ocr, result.warnings, stats):
-        for table in page.tables:
+    for page in iter_pages(doc, path, ocr, result.warnings, stats):
+        text = page_text(page)
+        pages.append((page, text))
+        for table in page_tables(page):
             table_no += 1
-            table_result = table_positions(table, TableContext(table_no=table_no), llm)
-            result.positions.extend(table_result.positions)
-            result.hard_cells.extend(table_result.hard_cells)
-            result.works.extend(table_result.works)
-            result.machines.extend(table_result.machines)
-            result.dismantled.extend(table_result.dismantled)
+            parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
+            result.positions.extend(parsed.positions)
+            result.dismantled.extend(parsed.dismantled)
+            result.warnings.extend(parsed.warnings)
+            stats["tables"] = stats.get("tables", 0) + 1
+            stats["dropped"] = stats.get("dropped", 0) + parsed.dropped
+            stats["llm_calls"] = stats.get("llm_calls", 0) + parsed.llm_calls
+        if page.ocr:
+            stats["ocr_pages"] = stats.get("ocr_pages", 0) + 1
 
-        if main is not None:
-            continue
-
-        # Строка-заголовок: сначала название листа, затем строки текста страницы.
-        heading_line = page.sheet_title if parse_heading(page.sheet_title or "") else None
+    # Заголовок: сначала название листа, потом строки содержимого сверху вниз.
+    for page, text in pages:
+        title = page.layout.sheet_title if page.layout is not None else None
+        heading_line = title if title and parse_heading(title) else None
         if heading_line is None:
             heading_line = next(
                 (line for line in text.splitlines() if parse_heading(line) is not None),
                 None,
             )
-
         if heading_line is not None:
-            main = _main_position(
-                doc, page, heading_line, text, llm, stats, result.warnings
-            )
+            main = _main_position(doc, page, heading_line, text, llm, stats, result.warnings)
             if main is not None:
-                continue
+                break
 
-        if fallback_page is None:
-            fallback_page = page
-            fallback_text = text
-
-    # Заголовка нет во всём документе: наименование ищет модель по первой странице.
-    if main is None and fallback_page is not None and llm is not None:
-        main = _main_position(
-            doc, fallback_page, None, fallback_text, llm, stats, result.warnings
-        )
+    # Заголовка нет во всём документе: наименование ищет модель по первой странице с текстом.
+    if main is None and llm is not None:
+        first = next(((page, text) for page, text in pages if text.strip()), None)
+        if first is not None:
+            main = _main_position(doc, first[0], None, first[1], llm, stats, result.warnings)
 
     if main is not None:
         result.positions.insert(0, main)

@@ -28,8 +28,9 @@ DEFAULT_LLM_MAX_CHARS = 40000
 DEFAULT_LLM_TIMEOUT = 300.0
 
 # Переменные окружения с настройками OCR и их значения по умолчанию.
-OCR_ENGINE_ENV_VAR = "TENDER_OCR_ENGINE"
+OCR_ENGINE_ENV_VAR = "TENDER_OCR"
 OCR_LANG_ENV_VAR = "TENDER_OCR_LANG"
+OCR_DPI_ENV_VAR = "TENDER_OCR_DPI"
 OCR_PSM_ENV_VAR = "TENDER_OCR_PSM"
 OCR_MIN_CONF_ENV_VAR = "TENDER_OCR_MIN_CONF"
 OCR_TIMEOUT_ENV_VAR = "TENDER_OCR_TIMEOUT"
@@ -37,14 +38,15 @@ OCR_MODEL_ENV_VAR = "TENDER_OCR_MODEL"
 OCR_BASE_ENV_VAR = "TENDER_OCR_BASE"
 OCR_MAX_PX_ENV_VAR = "TENDER_OCR_MAX_PX"
 
+OCR_ENGINES = ("tesseract", "vlm", "none")
 DEFAULT_OCR_ENGINE = "tesseract"
 DEFAULT_OCR_LANG = "rus+eng"
+DEFAULT_OCR_DPI = 300
 DEFAULT_OCR_PSM = 6
-DEFAULT_OCR_MIN_CONF = 40.0
-DEFAULT_OCR_TIMEOUT = 120.0
+DEFAULT_OCR_MIN_CONF = 20.0
+DEFAULT_OCR_TIMEOUT = 600.0
 DEFAULT_OCR_MODEL = ""
-DEFAULT_OCR_BASE = "http://localhost:1234/v1"
-DEFAULT_OCR_MAX_PX = 1600
+DEFAULT_OCR_MAX_PX = 2048
 
 
 def data_dir() -> Path:
@@ -171,49 +173,63 @@ def llm_settings() -> LLMSettings:
 
 @dataclass(frozen=True, slots=True)
 class OcrSettings:
-    """Неизменяемые настройки OCR-движков.
+    """Неизменяемые настройки OCR.
 
     Attributes:
-        engine: Имя движка: ``"tesseract"`` или ``"vlm"``.
+        engine: Движок: ``"tesseract"``, ``"vlm"`` или ``"none"`` (OCR отключён).
         lang: Языки Tesseract, например ``"rus+eng"``.
+        dpi: Разрешение рендера страницы, точек на дюйм.
         psm: Режим разметки страницы Tesseract.
-        min_conf: Минимальная достоверность слова (0..100).
-        timeout: Таймаут запроса в секундах.
-        model: Имя мультимодальной модели; пустое значение означает, что VLM-движок не настроен.
-        base: Базовый URL OpenAI-совместимого эндпоинта.
-        max_px: Максимальная длина большей стороны изображения для VLM.
+        min_conf: Минимальная достоверность слова Tesseract (0..100).
+        timeout: Таймаут распознавания одной страницы, секунды.
+        model: Имя модели с картинками для ``vlm``; пусто — не настроено.
+        base: Базовый URL OpenAI-совместимого сервера для ``vlm``.
+        max_px: Длинная сторона картинки для ``vlm``, пиксели.
     """
 
-    engine: str
-    lang: str
-    psm: int
-    min_conf: float
-    timeout: float
-    model: str = ""
-    base: str = DEFAULT_OCR_BASE
+    engine: str = DEFAULT_OCR_ENGINE
+    lang: str = DEFAULT_OCR_LANG
+    dpi: int = DEFAULT_OCR_DPI
+    psm: int = DEFAULT_OCR_PSM
+    min_conf: float = DEFAULT_OCR_MIN_CONF
+    timeout: float = DEFAULT_OCR_TIMEOUT
+    model: str = DEFAULT_OCR_MODEL
+    base: str = DEFAULT_LLM_BASE
     max_px: int = DEFAULT_OCR_MAX_PX
+
+
+def ocr_cache_dir() -> Path:
+    """Папка кэша OCR: ``<data_dir>/cache/ocr``."""
+    return data_dir() / "cache" / "ocr"
 
 
 def ocr_settings() -> OcrSettings:
     """Прочитать настройки OCR из окружения при каждом вызове.
 
-    Пустая или незаданная переменная означает значение по умолчанию; на этапе
-    импорта ничего не читается, поэтому тесты могут менять окружение между
-    вызовами.
+    Пустая или незаданная переменная означает значение по умолчанию.
+    ``TENDER_OCR_BASE`` по умолчанию берёт значение ``TENDER_LLM_BASE``.
 
     Returns:
-        Настройки OCR-движков.
+        Настройки OCR.
 
     Raises:
-        ValueError: Числовая переменная содержит нечисловое значение.
+        ValueError: Неизвестный движок в ``TENDER_OCR`` или нечисловое значение
+            числовой переменной.
     """
+    engine = _env_str(OCR_ENGINE_ENV_VAR, DEFAULT_OCR_ENGINE).lower()
+    if engine not in OCR_ENGINES:
+        raise ValueError(
+            f"{OCR_ENGINE_ENV_VAR}={engine!r}: допустимые значения — "
+            + ", ".join(OCR_ENGINES)
+        )
     return OcrSettings(
-        engine=_env_str(OCR_ENGINE_ENV_VAR, DEFAULT_OCR_ENGINE),
+        engine=engine,
         lang=_env_str(OCR_LANG_ENV_VAR, DEFAULT_OCR_LANG),
+        dpi=_env_int(OCR_DPI_ENV_VAR, DEFAULT_OCR_DPI),
         psm=_env_int(OCR_PSM_ENV_VAR, DEFAULT_OCR_PSM),
         min_conf=_env_float(OCR_MIN_CONF_ENV_VAR, DEFAULT_OCR_MIN_CONF),
         timeout=_env_float(OCR_TIMEOUT_ENV_VAR, DEFAULT_OCR_TIMEOUT),
         model=_env_str(OCR_MODEL_ENV_VAR, DEFAULT_OCR_MODEL),
-        base=_env_str(OCR_BASE_ENV_VAR, DEFAULT_OCR_BASE),
+        base=_env_str(OCR_BASE_ENV_VAR, _env_str(LLM_BASE_ENV_VAR, DEFAULT_LLM_BASE)),
         max_px=_env_int(OCR_MAX_PX_ENV_VAR, DEFAULT_OCR_MAX_PX),
     )

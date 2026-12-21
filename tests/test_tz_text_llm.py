@@ -10,7 +10,7 @@ from docx import Document
 
 from tender.extract.tz_text import drop_table_duplicates, extract
 from tender.ingest.inventory import DocumentRecord
-from tender.llm.client import LLMUnavailable, PromptTooLarge, LLMResponseError
+from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.schema import Position, SourceRef
 
 # Кусок с ЗИП: количество и единица измерения есть в тексте.
@@ -200,7 +200,7 @@ def test_quantity_absent_in_chunk_gives_none_and_penalty(tmp_path: Path) -> None
     result = extract(make_record(path), path, llm)
 
     assert result.positions[0].quantity is None
-    assert result.positions[0].confidence == 0.4
+    assert result.positions[0].confidence == pytest.approx(0.4)
 
 
 def test_work_name_is_dropped(tmp_path: Path) -> None:

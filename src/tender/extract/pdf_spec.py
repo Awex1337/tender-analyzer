@@ -10,25 +10,27 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
 import pdfplumber
 from pydantic import BaseModel, Field
-from rapidfuzz import fuzz
 
-from tender.extract.base import ExtractResult, snippet
+from tender.extract.base import ExtractResult, name_similarity, snippet
 from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.llm.prompts import load_prompt
-from tender.normalize import norm_text
-from tender.pdf.clean import layout_from_pdf_page, layout_from_words, stamp_keyword_count
+from tender.pdf.clean import (
+    layout_from_pdf_page,
+    layout_from_words,
+    stamp_keyword_count,
+)
+from tender.pdf.layout import layout_text
 from tender.pdf.table import (
     RawTable,
     compact,
-    detect_frames,
     find_tables,
     markdown_tables,
 )
@@ -43,6 +45,9 @@ __all__ = [
     "TableResult",
     "extract",
     "iter_pages",
+    "page_context",
+    "page_tables",
+    "page_text",
     "table_positions",
 ]
 
@@ -64,7 +69,7 @@ _OCR_FACTOR = 0.8
 #: Доля строк с числовым количеством, после которых таблица считается чистой.
 #: Достаточно одной строки с числом: у остальных таблиц количество стоит только
 #: в ячейке с единицей измерения или вынесено в подпись.
-_CLEAN_QTY_SHARE = 0.2
+_CLEAN_QTY_SHARE = 0.8
 
 #: Минимальное число ячеек-номеров в строке, которая считается нумерацией колонок.
 _MIN_NUMBER_CELLS = 3
@@ -75,11 +80,7 @@ _MIN_STAMP_HITS = 2
 #: Минимальное число совпадений с заголовком, чтобы строка считалась повтором.
 _MIN_HEADER_HITS = 2
 
-#: Запас по x от слов заголовка до подписи таблицы, в пунктах.
-_CAPTION_X_PAD = 20.0
 
-#: Высота полосы подписи над заголовком таблицы, в пунктах.
-_CAPTION_BAND = 60.0
 
 #: Разрыв до предыдущей строки, после которого строка без количества не
 #: считается продолжением предыдущей позиции (в медианах разрывов таблицы).
@@ -379,6 +380,23 @@ def _quantity_of(text: str) -> tuple[float | None, str]:
     return float(number), match.group(2).strip()
 
 
+#: Латинские буквы, которые OCR путает с кириллицей («M» → «М», «TY» → «ТУ»).
+_LATIN_TO_CYR = str.maketrans("ABCEHKMOPTXYaceopxyr", "АВСЕНКМОРТХУасеорхуг")
+
+
+def _cyr_word(text: str) -> str:
+    """Короткое слово без цифр из латинских двойников — кириллицей; иначе как есть."""
+    stripped = text.strip()
+    if 0 < len(stripped) <= 6 and not any(ch.isdigit() for ch in stripped):
+        return stripped.translate(_LATIN_TO_CYR)
+    return stripped
+
+
+def _unit_text(text: str) -> str:
+    """Написание единицы для сравнения: латинские двойники кириллицей, нижний регистр."""
+    return _cyr_word(text).lower()
+
+
 def _unit_from_tail(tail: str) -> str | None:
     """Единица измерения из хвоста ячейки количества или ``None``.
 
@@ -386,7 +404,10 @@ def _unit_from_tail(tail: str) -> str | None:
     применяются частные замены («мп» -> «м», «м³» -> «м3») и результат
     прогоняется через :func:`tender.extract.vor_formula.fix_unit`.
     """
-    key = re.sub(r"[.\s]", "", tail.lower())
+    tail = _unit_text(tail)
+    if not _UNIT_ONLY_RE.match(tail):
+        return None
+    key = re.sub(r"[.\s]", "", tail)
     if not key:
         return None
     return fix_unit(_UNIT_KEYS.get(key, key))
@@ -394,6 +415,7 @@ def _unit_from_tail(tail: str) -> str | None:
 
 def _unit_from_note(text: str) -> str | None:
     """Единица измерения из ячейки, целиком состоящей из единицы, иначе ``None``."""
+    text = _unit_text(text)
     if not _UNIT_ONLY_RE.match(text):
         return None
     return fix_unit(text)
@@ -414,6 +436,10 @@ def _mark_and_gost(text: str) -> tuple[str | None, str | None]:
     value = text.strip(_MARK_EDGES)
     if not value:
         return None, None
+    first, _, rest = value.partition(" ")
+    standard = _cyr_word(first).upper()
+    if standard in {"ГОСТ", "ОСТ", "ТУ", "СТО"} and standard != first:
+        value = f"{standard} {rest}".strip()  # «TY 3449-001» после OCR → «ТУ 3449-001»
     if _GOST_WORD_RE.match(value):
         return None, value.strip(_GOST_EDGES) or None
     return value, None
@@ -458,30 +484,6 @@ def _source_ref(
 def _confidence(ocr: bool, base: float = _CONFIDENCE_CLEAN) -> float:
     """Уверенность позиции: распознанные страницы дают её на :data:`_OCR_FACTOR` меньше."""
     return base * _OCR_FACTOR if ocr else base
-
-
-def _is_clean(table: RawTable, data_rows: list[list[str]]) -> bool:
-    """True, когда таблица разобрана уверенно: есть роли name и qty и числа в строках.
-
-    Чистота считается по всем непустым строкам таблицы, а не только по строкам,
-    дошедшим до разбора позиций: строка-группа или строка-продолжение не делает
-    таблицу неразобранной.
-
-    Args:
-        table: Разобранная таблица.
-        data_rows: Строки таблицы без строк-групп; используются, когда они есть.
-
-    Returns:
-        True для чистой таблицы.
-    """
-    if "name" not in table.roles or "qty" not in table.roles:
-        return False
-    rows = data_rows or [row for row in table.rows if not _is_empty_row(row)]
-    if not rows:
-        return False
-    qty = table.roles["qty"]
-    numeric = sum(1 for row in rows if _quantity_of(_cell(row, qty))[0] is not None)
-    return numeric / len(rows) >= _CLEAN_QTY_SHARE
 
 
 def _median_gap(table: RawTable) -> float:
@@ -599,7 +601,7 @@ def _format_rows(header: list[str], rows: list[tuple[int, list[str]]]) -> str:
 
 
 def _make_batches(
-    header: list[str], rows: list[tuple[int, list[str]]], max_chars: int = _MAX_CHARS
+    header: list[str], rows: list[tuple[int, list[str]]], max_chars: int | None = None
 ) -> list[list[tuple[int, list[str]]]]:
     """Разбить строки таблицы на пакеты по длине пользовательского текста.
 
@@ -616,6 +618,8 @@ def _make_batches(
     Returns:
         Список пакетов строк; пустой список строк даёт пустой список пакетов.
     """
+    if max_chars is None:
+        max_chars = _MAX_CHARS
     batches: list[list[tuple[int, list[str]]]] = []
     batch: list[tuple[int, list[str]]] = []
     size = len(_HEADER_LABEL) + len(_CELL_SEP.join(cell.strip() for cell in header)) + 1
@@ -640,71 +644,6 @@ def _make_batches(
     if batch:
         batches.append(batch)
     return batches
-
-
-def _fallback_positions(table: RawTable, ctx: TableContext) -> TableResult:
-    """Разобрать таблицу правилами, когда модель не ответила.
-
-    Колонки берутся по ролям, а если ролей нет — по непустым ячейкам строки:
-    первая становится наименованием, вторая — количеством, третья — единицей
-    измерения. Так позиции не теряются, когда заголовки таблицы не распознаны.
-    """
-    result = TableResult()
-    name_index = table.roles.get("name")
-    qty_index = table.roles.get("qty")
-    unit_index = table.roles.get("unit")
-    mark_index = table.roles.get("mark")
-    note_index = table.roles.get("note")
-
-    for offset, row in enumerate(table.rows):
-        if _is_empty_row(row) or _is_number_row(row) or _is_header_row(row, table.header):
-            result.dropped += 1
-            continue
-        if _is_stamp_row(row):
-            result.dropped += 1
-            continue
-
-        if name_index is None:
-            filled = [index for index, cell in enumerate(row) if cell.strip()]
-            name_index, qty_index, unit_index = filled[:3]
-            mark_index = note_index = None
-
-        name = _clean_name(_cell(row, name_index))
-        if not name:
-            result.dropped += 1
-            result.warnings.append(
-                _NO_NAME_WARNING.format(
-                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, row=offset + 1
-                )
-            )
-            continue
-
-        quantity, tail = _quantity_of(_cell(row, qty_index))
-        if quantity is None:
-            result.dropped += 1
-            continue
-
-        unit = _unit_from_note(_cell(row, unit_index)) or _unit_from_tail(tail)
-        mark, gost = _mark_and_gost(_cell(row, mark_index))
-        note = _cell(row, note_index).strip(_NOTE_EDGES) or None
-
-        result.positions.append(
-            _position(
-                name=name,
-                quantity=quantity,
-                unit=unit,
-                mark=mark,
-                gost=gost,
-                note=note,
-                characteristics=None,
-                group=None,
-                section=None,
-                category=None,
-                source=_source_ref(table, ctx, offset + 1, row, ctx.ocr),
-                confidence=_confidence(ctx.ocr, _CONFIDENCE_UNCLEAN),
-            )
-        )
-    return result
 
 
 def _row_numbers(text: str) -> set[float]:
@@ -763,7 +702,7 @@ def _apply_answer(
             continue
 
         text = _CELL_SEP.join(_cells_of(by_number, picked))
-        if fuzz.token_set_ratio(norm_text(row.name), norm_text(text)) < _MIN_SIMILARITY:
+        if name_similarity(row.name, text) < _MIN_SIMILARITY:
             result.dropped += 1
             result.warnings.append(
                 _LLM_NAME_WARNING.format(
@@ -850,43 +789,39 @@ def _llm_positions(
     return True
 
 
-def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> TableResult:
-    """Разобрать строки таблицы в позиции поставки и демонтажа.
+def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[TableResult, bool]:
+    """Разобрать строки таблицы правилами.
 
     Строки отбрасываются, если они пустые, являются нумерацией колонок, повторяют
-    заголовок или содержат не меньше двух категорий заголовка штампа. Строка, в
-    которой заполнено только наименование, задаёт группу и раздел последующих
-    позиций, а в таблице без линий продолжает наименование предыдущей позиции.
-
-    Таблица, разбор которой уверен (:func:`_is_clean`), обрабатывается только
-    правилами. Неразобранная таблица при заданном ``llm`` отдаётся модели: строки
-    подаются пакетами, ответ проверяется по строкам таблицы, а при ошибке модели
-    таблица разбирается правилами.
+    заголовок или содержат не меньше двух категорий заголовка штампа. Строка, где
+    заполнено только наименование (остальные ячейки пусты), — строка-группа; в
+    таблице без линий она продолжает наименование предыдущей позиции, если разрыв
+    до неё не больше полутора медиан разрывов. Непустая, но нечисловая ячейка
+    количества даёт позицию без количества, а её текст уходит в примечание.
 
     Args:
         table: Сырая таблица листа.
         ctx: Контекст таблицы.
-        llm: Клиент LLM; используется только для неразобранных таблиц.
+        base: Уверенность позиций без учёта OCR.
 
     Returns:
-        :class:`TableResult` с позициями, демонтажем, предупреждениями и счётчиками.
+        Пара ``(результат, чистая ли таблица)``.
     """
     result = TableResult()
     header = list(table.header)
-    name_index = table.roles.get("name")
-    qty_index = table.roles.get("qty")
-    unit_index = table.roles.get("unit")
-    mark_index = table.roles.get("mark")
-    note_index = table.roles.get("note")
+    roles = table.roles
+    name_index = roles.get("name")
+    qty_index = roles.get("qty")
+    unit_index = roles.get("unit")
+    mark_index = roles.get("mark")
+    note_index = roles.get("note")
 
     group: str | None = None
-    section: str | None = None
-    category: str | None = None
+    group_category: str | None = None
     last: Any = None
-    data_rows: list[list[str]] = []
+    data_rows = 0
+    numeric = 0
     gaps = list(table.row_gaps)
-    # Колонки, взятые по непустым ячейкам строки, когда роли не распознаны.
-    guessed = False
 
     for offset, row in enumerate(table.rows):
         row_no = offset + 1
@@ -899,57 +834,54 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
             result.dropped += 1
             continue
 
-        if name_index is None and not guessed:
-            # Роли не распознаны: колонки берутся по непустым ячейкам первой
-            # строки — наименование, количество и единица измерения.
-            filled = [index for index, cell in enumerate(row) if cell.strip()]
-            name_index, qty_index, unit_index = filled[:3]
-            mark_index = note_index = None
-            guessed = True
-
         name = _clean_name(_cell(row, name_index))
         qty_text = _cell(row, qty_index)
-        quantity, tail = _quantity_of(qty_text)
-        # Признак количества — само число: «0» это количество, а пустая ячейка нет.
-        has_qty = quantity is not None
-
-        if not name and not has_qty:
-            result.dropped += 1
-            continue
         if not name:
-            result.dropped += 1
-            result.warnings.append(
-                _NO_NAME_WARNING.format(
-                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, row=row_no
+            if any(cell.strip() for cell in row):
+                result.dropped += 1
+                result.warnings.append(
+                    _NO_NAME_WARNING.format(
+                        path=ctx.doc_path, page=ctx.page, table=ctx.table_no, row=row_no
+                    )
                 )
-            )
             continue
 
-        if not has_qty:
-            if _is_continuation(table, gap) and last is not None:
+        others = [cell for index, cell in enumerate(row) if index != name_index and cell.strip()]
+        if qty_index is not None and not others:
+            # Только наименование: продолжение предыдущей позиции или строка-группа.
+            if last is not None and _is_continuation(table, gap):
                 last.name = f"{last.name}{_NAME_SEP}{name}"
                 continue
-            group = name
-            section = name
-            category = _group_category(name)
-            result.dropped += 1
+            group = name.strip(_GROUP_EDGES) or None
+            group_category = _group_category(name)
             continue
 
-        data_rows.append(row)
+        data_rows += 1
+        quantity, tail = _quantity_of(qty_text)
+        notes: list[str] = []
+        unit: str | None = None
+        if quantity is None:
+            if qty_text:
+                notes.append(qty_text)
+        else:
+            numeric += 1
+            unit = _unit_from_tail(tail) if tail else None
+            if tail and unit is None:
+                notes.append(tail.strip(_TAIL_EDGES))
 
-        note = _cell(row, note_index).strip(_NOTE_EDGES) or None
-        if note is None and tail:
-            note = tail.strip(_TAIL_EDGES) or None
+        unit_cell = _cell(row, unit_index)
+        if unit_cell:
+            unit = fix_unit(_unit_text(unit_cell))
+        note_cell = _cell(row, note_index).strip(_NOTE_EDGES)
+        if unit is None and note_cell and _unit_from_note(note_cell):
+            unit = _unit_from_note(note_cell)
+        elif note_cell:
+            notes.append(note_cell)
 
-        unit = _unit_from_note(_cell(row, unit_index))
-        if unit is None:
-            unit = _unit_from_tail(tail)
-        if unit is None:
-            unit = _unit_from_note(_cell(row, note_index))
-
+        category = group_category
         mark, gost = _mark_and_gost(_cell(row, mark_index))
         if mark is not None and _is_sheet_reference(mark):
-            note = _ASSEMBLY_NOTE
+            notes.insert(0, _ASSEMBLY_NOTE)
             category = "material"
             mark = None
 
@@ -959,43 +891,56 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
             unit=unit,
             mark=mark,
             gost=gost,
-            note=note,
+            note=_CHAR_SEP.join(part for part in notes if part) or None,
             characteristics=_characteristics(table, row),
             group=group,
-            section=section,
+            section=group,
             category=category,
             source=_source_ref(table, ctx, row_no, row, ctx.ocr),
-            confidence=_confidence(ctx.ocr),
+            confidence=_confidence(ctx.ocr, base),
         )
         result.positions.append(position)
         last = position
 
-    if not _is_clean(table, data_rows) and llm is None:
-        # Модель не задана: таблица разбирается правилами по непустым ячейкам.
-        fallback = _fallback_positions(table, ctx)
-        result.positions = fallback.positions
-        result.warnings.extend(fallback.warnings)
-        result.dropped += fallback.dropped
+    clean = (
+        "name" in roles
+        and "qty" in roles
+        and data_rows > 0
+        and numeric / data_rows >= _CLEAN_QTY_SHARE
+    )
+    return result, clean
 
-    if not _is_clean(table, data_rows) and llm is not None:
+
+def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> TableResult:
+    """Разобрать строки таблицы в позиции поставки и демонтажа.
+
+    Чистая таблица (есть роли name и qty, у не меньше чем 80% строк данных числовое
+    количество) разбирается только правилами, уверенность 0.6. Нечистая при
+    заданном ``llm`` отдаётся модели (0.7); без модели или при её ошибке —
+    правила с уверенностью 0.4. На страницах OCR уверенность умножается на 0.8.
+    Таблица с подписью или названием листа про демонтаж уходит в ``dismantled``.
+
+    Args:
+        table: Сырая таблица листа.
+        ctx: Контекст таблицы.
+        llm: Клиент LLM; используется только для нечистых таблиц.
+
+    Returns:
+        :class:`TableResult` с позициями, демонтажем, предупреждениями и счётчиками.
+    """
+    result, clean = _rule_positions(table, ctx, _CONFIDENCE_CLEAN)
+
+    if not clean:
         parsed = TableResult()
-        if _llm_positions(table, ctx, llm, parsed):
-            # Позиции и отброшенные строки целиком принадлежат разбору модели:
-            # счётчик правил здесь не суммируется, иначе строка считается дважды.
-            result.positions = parsed.positions
-            result.warnings.extend(parsed.warnings)
-            result.dropped = parsed.dropped
-            result.llm_calls += parsed.llm_calls
+        if llm is not None and _llm_positions(table, ctx, llm, parsed):
+            result = parsed
         else:
-            # Модель не ответила: позиции собираются по последним строкам таблицы,
-            # а предупреждение о недоступности дополняет их.
-            fallback = _fallback_positions(table, ctx)
-            result.positions = fallback.positions
-            result.warnings = [*result.warnings, *parsed.warnings, *fallback.warnings]
-            result.dropped += fallback.dropped
-            result.llm_calls += parsed.llm_calls
+            fallback, _ = _rule_positions(table, ctx, _CONFIDENCE_UNCLEAN)
+            fallback.warnings = [*parsed.warnings, *fallback.warnings]
+            fallback.llm_calls = parsed.llm_calls
+            result = fallback
 
-    if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title):
+    if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title or ""):
         result.dismantled, result.positions = result.positions, []
 
     return result
@@ -1035,30 +980,40 @@ def _position(
     )
 
 
-def _caption_of(page: Any, frame: Any) -> str:
-    """Подпись таблицы: слова в полосе над заголовком в пределах x таблицы."""
-    from tender.pdf.layout import group_lines
+def page_tables(page: PageData) -> list[RawTable]:
+    """Таблицы страницы: по разметке (текстовый слой или слова OCR) или из Markdown.
 
-    x0, x1, header_top, _ = frame.area
-    top = header_top - _CAPTION_BAND
-    words = [
-        word
-        for word in page.words
-        if word.top >= top and word.bottom <= header_top
-        and word.x1 > x0 - _CAPTION_X_PAD
-        and word.x0 < x1 + _CAPTION_X_PAD
-    ]
-    lines = [
-        " ".join(word.text for word in sorted(line, key=lambda item: item.x0))
-        for line in group_lines(words)
-    ]
-    return " ".join(piece for piece in lines if piece)
+    Args:
+        page: Страница из :func:`iter_pages`.
+
+    Returns:
+        Таблицы страницы сверху вниз; номер листа проставлен.
+    """
+    if page.layout is not None:
+        return find_tables(page.layout)
+    if page.markdown:
+        return _markdown_tables(page.markdown, page.number)
+    return []
 
 
-def _tables_of(page: Any) -> list[tuple[Any, str]]:
-    """Таблицы листа вместе с их подписями, найденными по рамкам заголовков."""
-    frames = detect_frames(page)
-    return [(table, _caption_of(page, frame)) for table, frame in zip(find_tables(page), frames, strict=False)]
+def page_text(page: PageData) -> str:
+    """Текст содержимого страницы без штампа: строки через перевод строки."""
+    if page.layout is not None:
+        return layout_text(page.layout.words)
+    return page.markdown or ""
+
+
+def page_context(doc_path: str, page: PageData, table_no: int) -> TableContext:
+    """Контекст таблицы страницы: документ, лист, номер таблицы, шифр и OCR."""
+    layout = page.layout
+    return TableContext(
+        doc_path=doc_path,
+        page=page.number,
+        table_no=table_no,
+        sheet_code=layout.sheet_code if layout is not None else None,
+        sheet_title=layout.sheet_title if layout is not None else None,
+        ocr=page.ocr,
+    )
 
 
 def _page_size(path: Path, number: int) -> tuple[float, float]:
@@ -1148,7 +1103,15 @@ def iter_pages(
                 width, height = _page_size(path, number)
                 yield PageData(
                     number=number,
-                    layout=layout_from_words(page.words, number, width, height, ocr=True),
+                    layout=layout_from_words(
+                        page.words,
+                        number,
+                        width,
+                        height,
+                        ocr=True,
+                        h_rules=page.h_rules,
+                        v_rules=page.v_rules,
+                    ),
                     ocr=True,
                 )
             elif page.text.strip():
@@ -1203,44 +1166,9 @@ def extract(
     table_no = 0
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
-        if page.layout is not None:
-            found = _tables_of(page.layout)
-            sheet_code = page.layout.sheet_code or ""
-            sheet_title = page.layout.sheet_title or ""
-        elif page.markdown:
-            found = [
-                (table, table.caption)
-                for table in _markdown_tables(page.markdown, page.number)
-            ]
-            sheet_code = ""
-            sheet_title = ""
-        else:
-            found = []
-            sheet_code = ""
-            sheet_title = ""
-
-        ctx_base = TableContext(
-            doc_path=doc.path,
-            page=page.number,
-            table_no=0,
-            sheet_code=sheet_code,
-            sheet_title=sheet_title,
-            ocr=page.ocr,
-        )
-
-        for table, caption in found:
+        for table in page_tables(page):
             table_no += 1
-            ctx = TableContext(
-                doc_path=doc.path,
-                page=page.number,
-                table_no=table_no,
-                sheet_code=ctx_base.sheet_code,
-                sheet_title=ctx_base.sheet_title,
-                ocr=ctx_base.ocr,
-            )
-            table.caption = caption or table.caption
-
-            parsed = table_positions(table, ctx, llm)
+            parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
             result.positions.extend(parsed.positions)
             result.dismantled.extend(parsed.dismantled)
             result.warnings.extend(parsed.warnings)

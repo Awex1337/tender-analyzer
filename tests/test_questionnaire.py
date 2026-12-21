@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
 from PIL import Image
 from reportlab.pdfgen import canvas
 
@@ -13,8 +15,21 @@ from tender.ingest.inventory import DocumentRecord
 from tender.llm.client import LLMUnavailable
 from tender.schema import Category
 
-from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
-from test_llm_cells import FakeLLM
+
+class FakeLLM:
+    """Клиент LLM: отвечает одним заготовленным объектом или ошибкой."""
+
+    def __init__(self, items: list[dict[str, Any]] | None = None, error: Exception | None = None) -> None:
+        self.items = list(items or [])
+        self.error = error
+        self.calls = 0
+
+    def extract_json(self, system: str, user: str, schema: dict, model_cls: type) -> Any:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return model_cls.model_validate(self.items[0] if self.items else {})
+
 
 # Заголовок и количество для страницы с основной позицией.
 _HEADING = "Карта заказа шкафа ШЗ 1234 001"
@@ -24,9 +39,20 @@ _QTY_LINE = "Количество: 2 шт"
 _COLUMNS = [120.0, 60.0, 60.0]
 
 
-def _doc(path: Path) -> DocumentRecord:
-    """Запись документа в описи с путём ``path``."""
-    return DocumentRecord(path=str(path), sheet_title="Опросный лист")
+def _doc(path: Path, scan_pages: list[int] | None = None) -> DocumentRecord:
+    """Запись описи для PDF ``path``: число страниц берётся из файла."""
+    import pdfplumber
+
+    with pdfplumber.open(path) as pdf:
+        pages = len(pdf.pages)
+    return DocumentRecord(
+        path=str(path),
+        ext=".pdf",
+        size=path.stat().st_size,
+        sha256="0" * 64,
+        pages=pages,
+        scan_pages=list(scan_pages or []),
+    )
 
 
 def _page(line: str, qty_line: str | None = _QTY_LINE):
@@ -235,27 +261,38 @@ def test_nothing_found_gives_warning(tmp_path: Path) -> None:
 
 
 def test_scan_page_uses_ocr_and_lowers_confidence(tmp_path: Path) -> None:
-    """Скан без текстового слоя читается через OCR, доверие понижается."""
+    """Скан без текстового слоя читается через OCR, уверенность × 0.8."""
+    from tender.pdf.layout import Word
+    from tender.pdf.ocr import OcrPage
+
+    def line(text: str, top: float) -> list[Word]:
+        words, x = [], 50.0
+        for part in text.split():
+            words.append(Word(text=part, x0=x, x1=x + 6.0 * len(part), top=top, bottom=top + 10.0))
+            x += 6.0 * len(part) + 5.0
+        return words
 
     class FakeOcr:
-        """OCR-заглушка: возвращает текст, нарисованный на странице."""
+        """OCR-заглушка: слова заголовка и строки количества."""
 
         def __init__(self) -> None:
             self.calls = 0
 
-        def recognize(self, image: Image.Image) -> str:
+        def page(self, path: Path, sha256: str, number: int) -> OcrPage:
             self.calls += 1
-            return f"{_HEADING}\n{_QTY_LINE}"
+            words = line(_HEADING, 60.0) + line(_QTY_LINE, 80.0)
+            return OcrPage(words=words, text="", engine="tesseract")
 
     image = Image.new("RGB", (595, 842), "white")
     path = make_scan_pdf(tmp_path / "scan.pdf", image)
     ocr = FakeOcr()
 
-    result = extract(_doc(path), path, ocr=ocr)
+    result = extract(_doc(path, scan_pages=[1]), path, ocr=ocr)
 
     assert ocr.calls == 1
     assert len(result.positions) == 1
     assert result.positions[0].name == "Шкафа ШЗ 1234 001"
     assert result.positions[0].quantity == 2.0
-    assert result.positions[0].confidence == 0.7 * 0.8
+    assert result.positions[0].unit == "шт"
+    assert result.positions[0].confidence == pytest.approx(0.7 * 0.8)
     assert result.positions[0].sources[0].ocr is True

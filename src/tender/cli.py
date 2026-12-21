@@ -8,11 +8,20 @@ printed in Russian, the code itself stays English-only.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from collections import Counter
 from pathlib import Path
 
-from tender.config import data_dir, gold_dir, llm_cache_dir, llm_settings, work_dir
+from tender.config import (
+    OCR_ENGINES,
+    data_dir,
+    gold_dir,
+    llm_cache_dir,
+    llm_settings,
+    ocr_settings,
+    work_dir,
+)
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
@@ -20,6 +29,7 @@ from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
 from tender.llm.client import LLMClient, LLMError
+from tender.pdf.ocr import OcrUnavailable, make_ocr
 from tender.schema import PositionList, load_positions, save_positions
 
 __all__ = ["main"]
@@ -106,8 +116,21 @@ def _run_extract(args: argparse.Namespace) -> int:
             print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
             llm = None
 
+    settings = ocr_settings()
+    engine = "none" if args.no_ocr else (args.ocr or settings.engine)
+    ocr = None
+    if engine == "none":
+        print("OCR отключён")
+    else:
+        try:
+            ocr = make_ocr(dataclasses.replace(settings, engine=engine))
+            print(f"OCR: {engine}")
+        except OcrUnavailable as e:
+            print(f"OCR недоступен ({e}), сканы будут пропущены")
+            ocr = None
+
     try:
-        summary = run_extract(slug, llm, only=args.only)
+        summary = run_extract(slug, llm, only=args.only, ocr=ocr)
     except NoInventoryError:
         raise ValueError(_NO_INVENTORY.format(slug=slug))
 
@@ -117,11 +140,15 @@ def _run_extract(args: argparse.Namespace) -> int:
     print(f"Машин: {summary.machines}")
     print(f"Трудных ячеек: {summary.hard_cells}, не разобрано: {summary.unparsed}")
     print(f"Вызовов LLM: {summary.llm_calls}")
+    print(f"OCR-страниц: {summary.ocr_pages}")
+    print(f"Демонтаж: {summary.dismantled}")
+    print(f"Отброшено проверкой: {summary.dropped}")
     print(f"Время: {summary.duration_s:.1f} с")
     print("Сохранено:")
     for path in summary.saved:
         print(path)
     print(f"machines.json: {work_dir(slug) / 'machines.json'}")
+    print(f"Отчёт: {work_dir(slug) / 'extract_report.md'}")
     for warning in summary.warnings:
         print(f"Предупреждение: {warning}")
     return _EXIT_OK
@@ -216,6 +243,13 @@ def _build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
     extract.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
     extract.add_argument("--only", default=None, help="Разобрать только указанный документ.")
+    extract.add_argument(
+        "--ocr",
+        choices=OCR_ENGINES,
+        default=None,
+        help="Движок OCR для сканов (по умолчанию из TENDER_OCR, иначе tesseract).",
+    )
+    extract.add_argument("--no-ocr", action="store_true", help="Отключить OCR (= --ocr none).")
     extract.set_defaults(handler=_run_extract)
 
     return parser

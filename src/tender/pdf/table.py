@@ -7,12 +7,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
 from tender.pdf.clean import compact
-from tender.pdf.layout import PageLayout, Rule, Word, group_lines
+from tender.pdf.layout import PageLayout, Rule, Word, group_lines, group_rows
 
 __all__ = [
     "RawTable",
@@ -36,8 +37,6 @@ _QTY_PREFIX = "кол"
 #: Запас полосы заголовка по вертикали, когда линий сверху и снизу нет, в пунктах.
 _BAND_PAD = 12.0
 
-#: Максимальный разрыв между словами по x внутри одной строки заголовка, в пунктах.
-_WORD_GAP = 40.0
 
 #: Максимальный зазор между словами одной ячейки, в пунктах.
 _CELL_GAP = 8.0
@@ -389,9 +388,10 @@ def _band_words(
 ) -> list[Word]:
     """Слова полосы заголовка, относящиеся к таблице этого якоря.
 
-    Слово попадает в заголовок, если оно лежит в полосе заголовка, связано с якорем
-    разрывом по x не больше :data:`_WORD_GAP` и, когда есть вертикальные линии,
-    находится между крайними линиями таблицы.
+    Слово попадает в заголовок, если оно лежит в полосе заголовка и, когда есть
+    вертикальные линии, находится между крайними линиями таблицы; без линий — если
+    ближайший к нему слева якорь «наименование» — этот (слова левее первого якоря
+    относятся к первому).
 
     Args:
         layout: Разметка листа.
@@ -413,13 +413,21 @@ def _band_words(
         ]
         return sorted(words, key=lambda item: (item.top, item.x0))
 
-    # Слова связываются с якорем цепочкой по x: разрыв больше _WORD_GAP обрывает связь.
-    picked = [anchor]
-    for word in words:
-        if word is anchor:
-            continue
-        if any(_gap(seen, word) <= _WORD_GAP for seen in picked):
-            picked.append(word)
+    # Без линий слово шапки относится к ближайшему слева якорю «наименование»
+    # той же полосы; слова левее первого якоря («Поз.», «Обозначение») — к первому.
+    # Расстояние до якоря не ограничено: столбец наименования бывает очень широким.
+    anchors = sorted(
+        (word for word in words if compact(word.text).startswith(_NAME_PREFIX)),
+        key=lambda item: item.x0,
+    )
+    if not any(item is anchor for item in anchors):
+        anchors = sorted([*anchors, anchor], key=lambda item: item.x0)
+    index = next(i for i, item in enumerate(anchors) if item is anchor)
+    left = anchor.x0 if index > 0 else float("-inf")
+    right = anchors[index + 1].x0 if index + 1 < len(anchors) else float("inf")
+    picked = [word for word in words if left - _RULE_EPS <= word.x0 < right - _RULE_EPS]
+    if not any(item is anchor for item in picked):
+        picked.append(anchor)
     return sorted(picked, key=lambda item: (item.top, item.x0))
 
 
@@ -533,10 +541,10 @@ def _neighbour_x(
 ) -> tuple[float, float]:
     """Границы соседних заголовков той же высоты по x.
 
-    Соседями считаются слова-якоря «наименование» и слова заголовка «кол» других
-    таблиц, лежащие в той же полосе заголовка. Они нужны уже на разборе первой
-    рамки, когда список готовых рамок ещё пуст: без них запас
-    :data:`_AREA_RIGHT_PAD` захватил бы слова соседней таблицы в строки этой.
+    Соседом считается только другая таблица: её якорь «наименование» в той же
+    полосе заголовка и слова, связанные с этим якорем (как в :func:`_band_words`).
+    Слова заголовка самой таблицы (в том числе её «Кол.») соседями не считаются,
+    иначе правая граница обрезалась бы по собственной колонке количества.
 
     Args:
         layout: Разметка листа.
@@ -547,22 +555,27 @@ def _neighbour_x(
         Пара ``(left, right)``: левее и правее этой таблицы соседние заголовки;
         ``(0.0, 0.0)`` когда соседей нет.
     """
+    own = {id(word) for word in _band_words(layout, anchor, _band_of(layout, anchor), [])}
     left = 0.0
     right = 0.0
-    for word in layout.words:
-        if abs(word.bottom - header_bottom) > _BAND_PAD:
+    for other in layout.words:
+        if other is anchor or not compact(other.text).startswith(_NAME_PREFIX):
             continue
-        if abs(word.top - anchor.top) > _BAND_PAD:
+        if abs(other.top - anchor.top) > _BAND_PAD:
             continue
-        if word is anchor:
+        if abs(other.bottom - header_bottom) > _BAND_PAD:
             continue
-        value = compact(word.text)
-        if not value.startswith(_NAME_PREFIX) and not value.startswith(_QTY_ANCHOR):
-            continue
-        if word.x0 >= anchor.x1:
-            right = word.x0 if right == 0.0 else min(right, word.x0)
-        elif word.x1 <= anchor.x0:
-            left = word.x1 if left == 0.0 else max(left, word.x1)
+        chain = [
+            word
+            for word in _band_words(layout, other, _band_of(layout, other), [])
+            if id(word) not in own
+        ] or [other]
+        if other.x0 >= anchor.x1:
+            edge = min(word.x0 for word in chain)
+            right = edge if right == 0.0 else min(right, edge)
+        elif other.x1 <= anchor.x0:
+            edge = max(word.x1 for word in chain)
+            left = edge if left == 0.0 else max(left, edge)
     return left, right
 
 
@@ -819,6 +832,10 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
     return headers
 
 
+#: Пробел между цифрой и дробной частью («4х1 ,5»).
+_SPLIT_DECIMAL_RE = re.compile(r"(\d) ([.,]\d)")
+
+
 def _is_lower(char: str) -> bool:
     """True, когда символ строчный: перенос склеивается только со строчной буквой."""
     return char.islower()
@@ -847,11 +864,12 @@ def _join_lines(lines: list[str]) -> str:
 
 
 def _cell_text_of(words: list[Word]) -> str:
-    """Текст ячейки: слова колонки по порядку ``top``, затем ``x0``, через пробел."""
+    """Текст ячейки: строки по перекрытию по высоте, в строке слова по ``x0``."""
     lines: list[str] = []
-    for line in group_lines(words, tol=_ROW_LINE_TOL):
-        lines.append(" ".join(word.text for word in sorted(line, key=lambda item: item.x0)))
-    return _join_lines(lines)
+    for line in group_rows(words):
+        lines.append(" ".join(word.text for word in line))
+    # OCR режет «4х1,5» на «4х1» и «,5»: дробная часть приклеивается к числу.
+    return _SPLIT_DECIMAL_RE.sub(r"\1\2", _join_lines(lines))
 
 
 def _column_words(words: list[Word], bounds: list[tuple[float, float]]) -> list[list[Word]]:
@@ -954,7 +972,7 @@ def _ruled_rows(
 def _line_rows(
     layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
 ) -> tuple[list[list[str]], list[float]]:
-    """Строки таблицы без линий: строка — группа слов с близкими ``top``.
+    """Строки таблицы без линий: строка — слова, перекрывающиеся по высоте.
 
     В строку берутся слова, центр которых лежит внутри области таблицы, поэтому
     слова соседней таблицы рядом не попадают в строки этой. Строка-продолжение
@@ -983,7 +1001,7 @@ def _line_rows(
     rows: list[list[str]] = []
     gaps: list[float] = []
     previous = frame.header_bottom
-    for line in group_lines(words, tol=_ROW_LINE_TOL):
+    for line in group_rows(words):
         # Разрыв больше _ROW_GAP означает конец таблицы: строки ниже — уже другой текст.
         if rows and min(word.top for word in line) - previous > _ROW_GAP:
             break
@@ -1059,11 +1077,21 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         Текст подписи в порядке чтения или ``''``.
     """
     x0, x1, header_top, _ = frame.area
-    top = header_top - _CAPTION_BAND
+    # Отсчёт от верхней линии шапки, если она есть прямо над словами шапки:
+    # подпись стоит над рамкой таблицы, а не над текстом внутри ячейки.
+    above = [
+        rule.top
+        for rule in layout.h_rules
+        if header_top - _BAND_PAD <= rule.top <= header_top + _RULE_EPS
+        and rule.x0 < x1
+        and rule.x1 > x0
+    ]
+    reference = min(above) if above else header_top
+    top = reference - _CAPTION_BAND
     words = [
         word
         for word in layout.words
-        if word.top >= top - _RULE_EPS
+        if word.bottom >= top - _RULE_EPS
         and word.bottom <= header_top + _RULE_EPS
         and word.x1 > x0 - _CAPTION_X_PAD
         and word.x0 < x1 + _CAPTION_X_PAD

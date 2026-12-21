@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
+from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
 from PIL import Image
+from reportlab.pdfgen import canvas
 
-from pdf_helpers import make_scan_pdf
 from tender.extract.pdf_spec import extract, iter_pages
 from tender.ingest.inventory import DocumentRecord
 from tender.pdf.layout import Word
@@ -20,45 +20,21 @@ _HEADER = ["Наименование", "Кол.", "Ед. изм."]
 #: Строки той же таблицы.
 _ROWS = [["Шкаф ЩРН-1", "2", "шт"], ["Кабель ВВГнг(А)-3х4", "120", "м"]]
 
-#: Левая граница первой колонки таблицы, в пунктах.
-_X0 = 40.0
-
-#: Шаг по x между колонками таблицы, в пунктах: слова колонок должны слипаться
-#: в одно слово строки разметки, поэтому шаг не больше ширины самой короткой ячейки.
-_COL_STEP = 18.0
-
-#: Отступ первой строки сверху, в пунктах.
-_TOP = 100.0
-
-#: Межстрочный шаг, в пунктах.
-_LINE_STEP = 20.0
-
-#: Высота строки таблицы, в пунктах.
-_ROW_HEIGHT = 12.0
-
-#: Ширина листа скана, в пунктах.
-_WIDTH = 595.0
-
-#: Высота листа скана, в пунктах.
-_HEIGHT = 842.0
+#: Левые края столбцов, в пунктах: столбцы разнесены, слова не налезают.
+_COLUMNS = [40.0, 240.0, 300.0]
 
 
 class FakeOcr:
-    """Клиент распознавания с заготовленными ответами по номерам страниц."""
+    """Распознавание с заготовленными ответами по номерам страниц."""
 
-    def __init__(
-        self,
-        pages: dict[int, OcrPage | Exception] | None = None,
-        default: OcrPage | Exception | None = None,
-    ) -> None:
-        self.pages = dict(pages or {})
-        self.default = default
+    def __init__(self, pages: dict[int, OcrPage | Exception]) -> None:
+        self.pages = pages
         self.calls: list[tuple[str, str, int]] = []
 
     def page(self, path: Path, sha256: str, number: int) -> OcrPage:
-        """Вернуть заготовленный ответ страницы или raised заготовленное исключение."""
+        """Вернуть ответ страницы или поднять заготовленное исключение."""
         self.calls.append((str(path), sha256, number))
-        answer = self.pages.get(number, self.default)
+        answer = self.pages.get(number)
         if isinstance(answer, Exception):
             raise answer
         if answer is None:
@@ -66,34 +42,21 @@ class FakeOcr:
         return answer
 
 
-def _words(text: str, x0: float, top: float, size: float = 10.0) -> Word:
-    """Слово таблицы с шириной по числу символов."""
-    return Word(
-        text=text,
-        x0=x0,
-        x1=x0 + 6.0 * len(text),
-        top=top,
-        bottom=top + size,
-        size=size,
-    )
+def _word(text: str, x0: float, top: float, size: float = 10.0) -> Word:
+    """Слово шириной по числу символов (около 5 пунктов на символ)."""
+    return Word(text=text, x0=x0, x1=x0 + 5.0 * len(text), top=top, bottom=top + size, size=size)
 
 
-def _table_words() -> list[Word]:
-    """Слова заголовка и строк таблицы: три колонки и три строки.
-
-    Колонки разнесены по x так, чтобы строки не склеивались в одно слово, а
-    строки — по y с шагом больше высоты слова, чтобы их не объединяла строка.
-    """
-    words = [
-        _words(cell, _X0 + column * _COL_STEP, _TOP)
-        for column, cell in enumerate(_HEADER)
-    ]
-    for row, values in enumerate(_ROWS):
-        top = _TOP + (row + 1) * _LINE_STEP
-        words.extend(
-            _words(cell, _X0 + column * _COL_STEP, top)
-            for column, cell in enumerate(values)
-        )
+def _table_words(top: float = 100.0, step: float = 16.0) -> list[Word]:
+    """Слова шапки и строк таблицы; слова одной ячейки разбиты по пробелам."""
+    words: list[Word] = []
+    for row_index, cells in enumerate([_HEADER, *_ROWS]):
+        row_top = top + row_index * step
+        for column, cell in enumerate(cells):
+            x = _COLUMNS[column]
+            for part in cell.split():
+                words.append(_word(part, x, row_top))
+                x += 5.0 * len(part) + 4.0
     return words
 
 
@@ -104,53 +67,53 @@ def _markdown() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _doc(scan_pages: list[int] | None = None, pages: int = 1) -> DocumentRecord:
-    """Запись описи документа с указанными сканированными страницами."""
+def _doc(scan_pages: list[int], pages: int = 1) -> DocumentRecord:
+    """Запись описи документа с указанными страницами-сканами."""
     return DocumentRecord(
         path="raw/spec.pdf",
         ext=".pdf",
         size=1024,
         sha256="0" * 64,
         pages=pages,
-        has_text_layer=not scan_pages,
-        scan_pages=list(scan_pages or []),
+        has_text_layer=False,
+        scan_pages=scan_pages,
     )
 
 
 def _scan(tmp_path: Path) -> Path:
     """Одностраничный PDF-скан: картинка без текстового слоя."""
-    image = Image.new("RGB", (595, 842), "white")
-    return make_scan_pdf(tmp_path / "scan.pdf", image)
+    return make_scan_pdf(tmp_path / "scan.pdf", Image.new("RGB", (595, 842), "white"))
 
 
 def test_scan_page_ocr_words_give_positions(tmp_path: Path) -> None:
-    """Слова, распознанные на скане, дают позиции с ``ocr`` и уверенностью 0.48."""
+    """Слова со скана дают позиции с ``ocr=True`` и уверенностью 0.6 × 0.8."""
     path = _scan(tmp_path)
     ocr = FakeOcr({1: OcrPage(words=_table_words(), text="", engine="tesseract")})
 
-    result = extract(_doc(scan_pages=[1]), path, ocr=ocr)
+    result = extract(_doc([1]), path, ocr=ocr)
 
     assert ocr.calls == [(str(path), "0" * 64, 1)]
-    assert len(result.positions) == 2
-    assert result.positions[0].name == "Шкаф ЩРН-1"
-    assert result.positions[0].quantity == 2.0
-    assert result.positions[0].unit == "шт"
-    assert result.positions[0].sources[0].ocr is True
-    assert result.positions[0].confidence == pytest.approx(0.48)
+    assert [position.name for position in result.positions] == ["Шкаф ЩРН-1", "Кабель ВВГнг(А)-3х4"]
+    first = result.positions[0]
+    assert first.quantity == 2.0
+    assert first.unit == "шт"
+    assert first.sources[0].ocr is True
+    assert first.sources[0].page == 1
+    assert first.confidence == pytest.approx(0.48)
     assert result.stats["ocr_pages"] == 1
     assert result.warnings == []
 
 
 def test_scan_page_ocr_markdown_gives_positions(tmp_path: Path) -> None:
-    """Голый текст распознавания с таблицей Markdown тоже даёт позиции."""
+    """Текст распознавания с таблицей Markdown (движок vlm) тоже даёт позиции."""
     path = _scan(tmp_path)
     ocr = FakeOcr({1: OcrPage(words=[], text=_markdown(), engine="vlm")})
 
-    result = extract(_doc(scan_pages=[1]), path, ocr=ocr)
+    result = extract(_doc([1]), path, ocr=ocr)
 
-    assert len(result.positions) == 2
-    assert result.positions[0].name == "Шкаф ЩРН-1"
+    assert [position.name for position in result.positions] == ["Шкаф ЩРН-1", "Кабель ВВГнг(А)-3х4"]
     assert result.positions[0].sources[0].ocr is True
+    assert result.positions[0].sources[0].page == 1
     assert result.positions[0].confidence == pytest.approx(0.48)
     assert result.stats["ocr_pages"] == 1
 
@@ -160,76 +123,60 @@ def test_scan_page_ocr_error_warns_and_skips(tmp_path: Path) -> None:
     path = _scan(tmp_path)
     ocr = FakeOcr({1: OcrUnavailable("tesseract упал")})
 
-    result = extract(_doc(scan_pages=[1]), path, ocr=ocr)
+    result = extract(_doc([1]), path, ocr=ocr)
 
     assert result.positions == []
     assert result.stats.get("ocr_pages", 0) == 0
-    assert result.warnings == [
-        "raw/spec.pdf: стр. 1 — ошибка OCR (tesseract упал), страница пропущена"
-    ]
+    assert result.warnings == ["raw/spec.pdf: стр. 1 — ошибка OCR (tesseract упал), страница пропущена"]
 
 
 def test_scan_page_without_ocr_warns(tmp_path: Path) -> None:
     """Скан без распознавания пропускается с предупреждением о скане."""
     path = _scan(tmp_path)
 
-    result = extract(_doc(scan_pages=[1]), path)
+    result = extract(_doc([1]), path)
 
     assert result.positions == []
-    assert result.warnings == [
-        "raw/spec.pdf: стр. 1 — скан, OCR отключён, страница пропущена"
-    ]
+    assert result.warnings == ["raw/spec.pdf: стр. 1 — скан, OCR отключён, страница пропущена"]
 
 
-def test_iter_pages_counts_ocr_pages(tmp_path: Path) -> None:
-    """Каждая распознанная страница помечена флагом ``ocr`` и учтена в статистике."""
+def test_iter_pages_marks_ocr_pages(tmp_path: Path) -> None:
+    """Страница со скана отдаётся с флагом ``ocr`` и разметкой из слов."""
     path = _scan(tmp_path)
     ocr = FakeOcr({1: OcrPage(words=_table_words(), text="", engine="tesseract")})
     stats: dict[str, int] = {}
     warnings: list[str] = []
 
-    pages = list(iter_pages(_doc(scan_pages=[1]), path, ocr, warnings, stats))
+    pages = list(iter_pages(_doc([1]), path, ocr, warnings, stats))
 
     assert [page.number for page in pages] == [1]
     assert pages[0].ocr is True
     assert pages[0].layout is not None
-    assert stats["pages"] == 1
+    assert pages[0].layout.ocr is True
     assert warnings == []
 
 
-def test_mixed_document_text_and_scan_pages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Текстовая страница и скан разбираются вместе: позиции с обеих страниц."""
-    from tender.extract import pdf_spec
-    from tender.pdf.layout import PageLayout
+def test_mixed_document_text_and_scan_pages(tmp_path: Path) -> None:
+    """Страница с текстом и страница-скан разбираются вместе."""
 
-    path = _scan(tmp_path)
+    def text_page(c: canvas.Canvas, font: str) -> None:
+        draw_table(c, font, 50, 760, [200.0, 60.0, 60.0], [_HEADER, ["Шкаф ЩРН-2", "1", "шт"]])
+
+    def scan_page(c: canvas.Canvas, font: str) -> None:
+        c.rect(100, 100, 50, 50, fill=1)
+
+    path = make_pdf_cyr(tmp_path / "mixed.pdf", [text_page, scan_page])
     ocr = FakeOcr({2: OcrPage(words=_table_words(), text="", engine="tesseract")})
-    layout = PageLayout(
-        number=1,
-        words=_table_words(),
-        rules=[],
-        width=_WIDTH,
-        height=_HEIGHT,
-        needs_encoding_fix=False,
-    )
 
-    def fake_iter_pages(doc: DocumentRecord, file: Path, client: Any = None) -> Any:
-        """Первая страница отдаётся текстовой разметкой, остальные — по-настоящему."""
-        for page in pdf_spec.iter_pages(doc, file, client):
-            if page.number == 1:
-                yield pdf_spec.PageData(number=1, layout=layout, ocr=False)
-            else:
-                yield page
+    result = extract(_doc([2], pages=2), path, ocr=ocr)
 
-    monkeypatch.setattr(pdf_spec, "iter_pages", fake_iter_pages)
-
-    doc = _doc(scan_pages=[2], pages=2)
-    result = extract(doc, path, ocr=ocr)
-
+    assert [call[2] for call in ocr.calls] == [2]
     assert result.stats["ocr_pages"] == 1
-    assert any(position.sources[0].ocr for position in result.positions)
-    assert any(not position.sources[0].ocr for position in result.positions)
-    assert result.positions[0].confidence == pytest.approx(0.6)
-    assert result.positions[-1].confidence == pytest.approx(0.48)
+    assert result.stats["pages"] == 2
+    text = [p for p in result.positions if not p.sources[0].ocr]
+    scanned = [p for p in result.positions if p.sources[0].ocr]
+    assert [p.name for p in text] == ["Шкаф ЩРН-2"]
+    assert text[0].confidence == pytest.approx(0.6)
+    assert len(scanned) == 2
+    assert scanned[0].confidence == pytest.approx(0.48)
+    assert [p.sources[0].table for p in result.positions] == [1, 2, 2]

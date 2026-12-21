@@ -22,11 +22,12 @@ def h_rule(top: float, x0: float = 40.0, x1: float = 560.0) -> Rule:
     return Rule(x0=x0, x1=x1, top=top, bottom=top)
 
 
-def v_rule(x: float, top: float = 30.0, bottom: float = 650.0) -> Rule:
+def v_rule(x: float, top: float = _TOP, bottom: float = 650.0) -> Rule:
     """Вертикальная линия на ``x`` от ``top`` до ``bottom``.
 
-    ``top`` по умолчанию равен верху полосы заголовка: линия обязана пересекать
-    полосу заголовка, иначе колонками она не считается.
+    ``top`` по умолчанию равен верху слов заголовка: линия обязана пересекать
+    полосу заголовка и начинаться не выше слов, иначе линия заголовка не
+    находится и колонки таблицы не определяются.
     """
     return Rule(x0=x, x1=x, top=top, bottom=bottom)
 
@@ -72,11 +73,11 @@ def test_short_rule_in_neighbour_column_does_not_cut_header() -> None:
             h_rule(52.0, x0=460.0, x1=550.0),
         ],
         v_rules=[
-            v_rule(40.0, top=30.0),
-            v_rule(260.0, top=30.0),
-            v_rule(330.0, top=30.0),
-            v_rule(460.0, top=30.0),
-            v_rule(560.0, top=30.0),
+            v_rule(40.0),
+            v_rule(260.0),
+            v_rule(330.0),
+            v_rule(460.0),
+            v_rule(560.0),
         ],
     )
 
@@ -106,12 +107,12 @@ def test_label_left_of_table_is_not_in_header() -> None:
         h_rules=[h_rule(40.0), h_rule(70.0), h_rule(130.0)],
         # Линия слева от таблицы: по ширине заголовка она в таблицу не берётся.
         v_rules=[
-            v_rule(5.0, top=40.0),
-            v_rule(40.0, top=40.0),
-            v_rule(260.0, top=40.0),
-            v_rule(330.0, top=40.0),
-            v_rule(460.0, top=40.0),
-            v_rule(560.0, top=40.0),
+            v_rule(5.0),
+            v_rule(40.0),
+            v_rule(260.0),
+            v_rule(330.0),
+            v_rule(460.0),
+            v_rule(560.0),
         ],
     )
 
@@ -141,15 +142,15 @@ def test_double_vertical_lines_give_one_column_per_header_cell() -> None:
         words,
         h_rules=[h_rule(40.0), h_rule(70.0), h_rule(130.0)],
         v_rules=[
-            v_rule(40.0, top=40.0),
-            v_rule(45.0, top=40.0),
-            v_rule(260.0, top=40.0),
-            v_rule(265.0, top=40.0),
-            v_rule(330.0, top=40.0),
-            v_rule(335.0, top=40.0),
-            v_rule(460.0, top=40.0),
-            v_rule(465.0, top=40.0),
-            v_rule(560.0, top=40.0),
+            v_rule(40.0),
+            v_rule(45.0),
+            v_rule(260.0),
+            v_rule(265.0),
+            v_rule(330.0),
+            v_rule(335.0),
+            v_rule(460.0),
+            v_rule(465.0),
+            v_rule(560.0),
         ],
     )
 
@@ -180,12 +181,12 @@ def test_empty_header_column_does_not_shift_roles() -> None:
         h_rules=[h_rule(40.0), h_rule(70.0), h_rule(130.0)],
         # Линия на 300 даёт колонку без слов заголовка: она пустая и выбрасывается.
         v_rules=[
-            v_rule(40.0, top=40.0),
-            v_rule(260.0, top=40.0),
-            v_rule(300.0, top=40.0),
-            v_rule(330.0, top=40.0),
-            v_rule(460.0, top=40.0),
-            v_rule(560.0, top=40.0),
+            v_rule(40.0),
+            v_rule(260.0),
+            v_rule(300.0),
+            v_rule(330.0),
+            v_rule(460.0),
+            v_rule(560.0),
         ],
     )
 
@@ -218,11 +219,11 @@ def test_fully_ruled_table_is_marked_ruled() -> None:
         words,
         h_rules=[h_rule(40.0), h_rule(70.0), h_rule(130.0), h_rule(170.0)],
         v_rules=[
-            v_rule(40.0, top=40.0),
-            v_rule(260.0, top=40.0),
-            v_rule(330.0, top=40.0),
-            v_rule(460.0, top=40.0),
-            v_rule(560.0, top=40.0),
+            v_rule(40.0),
+            v_rule(260.0),
+            v_rule(330.0),
+            v_rule(460.0),
+            v_rule(560.0),
         ],
     )
 

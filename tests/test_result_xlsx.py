@@ -90,7 +90,7 @@ def test_mat_sheet_layout(tmp_path: Path) -> None:
     """Строки заголовков групп, итоги, пустая единица и пометка Заказчика."""
     positions = [
         make_position("Щит", category=Category.EQUIPMENT, customer_supplied=True),
-        make_position("Кабель", unit=None),
+        make_position("Кабель", unit=None, quantity=None),
     ]
     path = export_result_xlsx(
         positions=positions,
@@ -194,6 +194,7 @@ def test_gold_skips_quantity_header_row(tmp_path: Path) -> None:
 @pytest.mark.parametrize("mark", [None, "3х2,5"])
 def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> None:
     """Марка не повторяется, если она уже есть в наименовании."""
+    expected = "Кабель 3х2,5" if mark else "Кабель"
     positions = [make_position("Кабель 3х2,5", mark="3х2,5")] if mark else [make_position("Кабель")]
     path = export_result_xlsx(
         positions=positions,
@@ -213,4 +214,4 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
 
     # Колонка A пуста, наименование — колонка C; заголовки групп и итоги пропускаем.
     names = [row[2] for row in rows if row[2] not in ("ОБОРУДОВАНИЕ 1", "МАТЕРИАЛ", "ИТОГО")]
-    assert names == ["Кабель 3х2,5"]
+    assert names == [expected]

@@ -78,7 +78,8 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
             text = name_cell.strip() if isinstance(name_cell, str) else ""
 
             # (1) Group header: switch the group and drop the current section.
-            if _GROUP_RE.match(text):
+            # Заголовок группы пишется в колонку C и не имеет номера в колонке B.
+            if _GROUP_RE.match(text) and _is_empty(_cell(row, 0)):
                 group = text
                 section = None
                 continue

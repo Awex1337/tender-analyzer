@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
 from tender.normalize import norm_text, norm_unit, numeric_tokens
+from tender.pdf.layout import fix_mojibake
 from tender.schema import Position, PositionList
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
@@ -78,7 +79,8 @@ def _match_text(position: Position) -> str:
     токенов с цифрами заменяют букву «о» на ноль («о-1» == «0-1»). Запятые в числах не
     трогаются, поэтому «4х2,5» и «4х25» остаются разными.
     """
-    text = norm_text(f"{position.name} {position.mark or ''}")
+    # Кракозябры чинятся на обеих сторонах сопоставления: «длиíой» -> «длиной».
+    text = fix_mojibake(norm_text(f"{position.name} {position.mark or ''}"))
     text = _EXECUTION_CLASS_RE.sub("", text)
     return " ".join(
         _LETTER_O_RE.sub("0", token) if any(char.isdigit() for char in token) else token

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tender.evaluate import evaluate, report_markdown
+from tender.evaluate import _admissible, _match_text, evaluate, report_markdown
 from tender.schema import Category, Position, PositionList
 
 TENDER = "Тендер № 42"
@@ -218,6 +218,33 @@ def test_cable_size_with_a_comma_is_not_a_size_without_it() -> None:
 
     assert report.matched == 0
     assert [position.name for position in report.extras] == ["Кабель"]
+
+
+def test_mojibake_in_reference_and_result_is_matched() -> None:
+    """Кракозябры («длиíой») не мешают сопоставлению эталона и результата."""
+    gold = _position(
+        "Узел 2 Л . Прямой участок длиíой 2,0 м шириíой 0,5 м",
+        mark="4.407-268.2, в. 2",
+        quantity=1,
+        unit="м",
+    )
+    pred = _position(
+        "Узел 2Л. Прямой участок длиной 2,0 м шириной 0,5 м",
+        mark="4.407-268.2, в. 2",
+        quantity=1,
+        unit="м",
+    )
+
+    gold_text = _match_text(gold)
+    pred_text = _match_text(pred)
+
+    # Починка кракозябры применяется к обеим сторонам сопоставления.
+    assert "длиной" in gold_text
+    assert "шириной" in gold_text
+    assert gold_text == pred_text
+
+    # Существующая точка входа для проверки допустимости пары тоже её принимает.
+    assert _admissible(100.0, 80.0, gold_text, pred_text)
 
 
 def test_report_markdown_folds_long_sections() -> None:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -147,7 +148,11 @@ def make_scan_pdf(path: Path, image: Image.Image) -> Path:
 
     width, height = image.size
     pdf = canvas.Canvas(str(target), pagesize=(width, height))
-    pdf.drawImage(image, 0, 0, width=width, height=height)
+    # ``drawImage`` принимает только путь к файлу, поэтому картинка сохраняется во временный файл.
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "scan.png"
+        image.save(source)
+        pdf.drawImage(str(source), 0, 0, width=width, height=height)
     pdf.showPage()
     pdf.save()
     return target

@@ -62,6 +62,9 @@ _STAMP_LEFT_TOL = 5.0
 #: Допуск по вертикали при поиске шифра листа.
 _CODE_TOP_TOL = 100.0
 
+#: Тип объекта pdfplumber, к которому относится символ.
+_CHAR_TYPE = "char"
+
 
 class StampInfo(BaseModel):
     """Результат отсечения штампа от содержимого листа.
@@ -197,6 +200,50 @@ def _cyrillic_count(text: str) -> int:
     return sum(1 for char in text if "а" <= char.lower() <= "я" or char.lower() == "ё")
 
 
+def _title_candidate(line: list[Word]) -> tuple[float, int, str] | None:
+    """Кандидат на название листа из одной строки слов или ``None``.
+
+    Строка подходит, если в ней нет категорий заголовка штампа и шифра листа, а
+    число кириллических букв не меньше :data:`_MIN_TITLE_LETTERS`.
+
+    Args:
+        line: Слова строки слева направо.
+
+    Returns:
+        Тройка ``(средний размер шрифта, длина текста, текст)``.
+    """
+    if not line or _keyword_hits(line):
+        return None
+    text = " ".join(word.text for word in line)
+    if _cyrillic_count(text) < _MIN_TITLE_LETTERS:
+        return None
+    if any(_SHEET_CODE_RE.match(_token(word)) for word in line):
+        return None
+    sizes = [word.size or 0.0 for word in line]
+    return (sum(sizes) / len(sizes), len(text), text)
+
+
+def _best_title(lines: list[list[Word]]) -> str | None:
+    """Название листа: строка с наибольшим средним размером шрифта.
+
+    При равном среднем размере выбирается более длинная строка.
+
+    Args:
+        lines: Строки сверху вниз.
+
+    Returns:
+        Название листа или ``None``.
+    """
+    best: tuple[float, int, str] | None = None
+    for line in lines:
+        candidate = _title_candidate(line)
+        if candidate is None:
+            continue
+        if best is None or candidate[:2] > best[:2]:
+            best = candidate
+    return best[2] if best else None
+
+
 def _sheet_title(lines: list[list[Word]]) -> str | None:
     """Название листа: строка с наибольшим средним размером шрифта.
 
@@ -210,21 +257,7 @@ def _sheet_title(lines: list[list[Word]]) -> str | None:
     Returns:
         Название листа или ``None``.
     """
-    best: tuple[float, int, str] | None = None
-    for line in lines:
-        if not line or _keyword_hits(line):
-            continue
-        text = " ".join(word.text for word in line)
-        if _cyrillic_count(text) < _MIN_TITLE_LETTERS:
-            continue
-        if any(_SHEET_CODE_RE.match(_token(word)) for word in line):
-            continue
-        sizes = [word.size or 0.0 for word in line]
-        average = sum(sizes) / len(sizes)
-        candidate = (average, len(text), text)
-        if best is None or candidate[:2] > best[:2]:
-            best = candidate
-    return best[2] if best else None
+    return _best_title(lines)
 
 
 def split_stamp(words: list[Word]) -> StampInfo:
@@ -262,12 +295,16 @@ def split_stamp(words: list[Word]) -> StampInfo:
     ]
     area_lines = group_lines(area)
 
+    # Название листа обычно стоит над штампом, в содержимом; в области штампа его
+    # ищут только как запасной вариант.
+    title = _best_title(group_lines(content_words)) or _sheet_title(area_lines)
+
     return StampInfo(
         content_words=content_words,
         stamp_words=stamp_words,
         stamp_top=stamp_top,
         sheet_code=_sheet_code(area),
-        sheet_title=_sheet_title(area_lines),
+        sheet_title=title,
     )
 
 
@@ -409,7 +446,11 @@ def layout_from_pdf_page(
     Returns:
         Разметка листа без слов штампа.
     """
-    cleaned = page.filter(lambda char: char["upright"]).dedupe_chars(tolerance=1)
+    # Фильтр применяется ко всем объектам страницы, поэтому тип проверяется явно.
+    cleaned = (
+        page.filter(lambda obj: obj["object_type"] != _CHAR_TYPE or obj["upright"])
+        .dedupe_chars(tolerance=1)
+    )
 
     words = _words_of(cleaned)
     if needs_encoding_fix:

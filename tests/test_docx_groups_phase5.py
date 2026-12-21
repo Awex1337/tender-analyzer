@@ -23,7 +23,7 @@ def _make_table_docx(path: Path) -> None:
         ["№", "Наименование", "Ед. изм.", "Кол-во"],
         ["1", "Оборудование", "Оборудование", "Оборудование"],
         ["2.", "Материалы", "", ""],
-        ["2.2", "Лента", "м", "120"],
+        ["2.2", "Лента", "", ""],
     ]
     for row, values in zip(table.rows, rows):
         for cell, value in zip(row.cells, values):
@@ -55,5 +55,5 @@ def test_numbered_group_keeps_group(result: Any) -> None:
 
 def test_position_without_quantity_is_kept(result: Any) -> None:
     assert result.positions[0].name == "Лента"
-    assert result.positions[0].quantity == 120.0
-    assert result.positions[0].unit == "м"
+    assert result.positions[0].quantity is None
+    assert result.positions[0].unit is None

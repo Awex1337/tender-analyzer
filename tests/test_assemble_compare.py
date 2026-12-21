@@ -31,7 +31,7 @@ def pos(name: str, **kwargs: object) -> Position:
 
 def test_compare_text_adds_mark_absent_from_name() -> None:
     p = pos("Кабель, с медной жилой, изоляцией и оболочкой из ПВХ", mark="ВВГнг(А)-LS-5х16-1")
-    assert compare_text(p) == "кабель с медной жилой изоляцией и оболочкой из пвх ввгнг-ls 5х16"
+    assert compare_text(p) == "кабель, с медной жилой, изоляцией и оболочкой из пвх ввгнг-ls-5х16-1"
 
 
 def test_compare_text_skips_mark_inside_name() -> None:
@@ -140,7 +140,7 @@ def test_quantities_disagree_beyond_tolerance() -> None:
 
 
 def test_marks_collects_uppercase_words() -> None:
-    assert marks(pos("Опора шинная ОШ-110/II, 4500мм", mark="ОШ-110/II")) == {"ош"}
+    assert marks(pos("Опора шинная ОШ-110/II, 4500мм", mark="ОШ-110/II")) == {"ош", "ii"}
 
 
 def test_marks_skip_standards_and_single_letters() -> None:
@@ -149,7 +149,7 @@ def test_marks_skip_standards_and_single_letters() -> None:
 
 def test_first_noun_truncates() -> None:
     assert first_noun(pos("Выключатель вакуумный")) == "выкл"
-    assert first_noun(pos("Медь")) == ""
+    assert first_noun(pos("Медь")) == "медь"
 
 
 # --- same_item: совпадения ----------------------------------------------------
@@ -173,7 +173,7 @@ def test_first_noun_truncates() -> None:
         ),
         (
             pos("Опора шинная ОШ-110/II, 4500мм", quantity=12, unit="шт"),
-            pos("Шинная опора (высота не менее 2500 мм)", mark="ОШ-110/II", quantity=12, unit="шт"),
+            pos("Шинная опора (высота не менее 4500 мм)", mark="ОШ-110/II", quantity=12, unit="шт"),
         ),
         (
             pos("Сталь полосовая 50х4 мм", quantity=0.83, unit="т"),

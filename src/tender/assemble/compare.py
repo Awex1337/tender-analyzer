@@ -44,8 +44,11 @@ _SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:х\d+(?:[.,]\d+)?)+")
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 # Разделители заменяются пробелом, если между цифрами их нет.
-_PUNCT_RE = re.compile(r"(?<!\d)[.,;:](?!\d)")
+_PUNCT_RE = re.compile(r"(?<!\d)[.,;:]|[.,;:](?!\d)")
 _SPACES_RE = re.compile(r"\s+")
+
+# Граница между цифрами и буквами: «4500мм» -> «4500 мм».
+_DIGIT_LETTER_BOUNDARY_RE = re.compile(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)")
 
 
 # Перечисления стандартов и марок, которые не помогают отличить позицию.
@@ -136,9 +139,9 @@ def compare_text(p: Position, params: bool = True) -> str:
             parts.append(mark)
     text = " ".join(parts)
 
-    if params and not _NUMBER_RE.search(text) and p.characteristics:
+    if params and p.characteristics:
         chars = _clean(p.characteristics)
-        if len(chars) <= _MAX_PARAMS_LEN and "масс" not in chars:
+        if len(chars) <= _MAX_PARAMS_LEN and "масс" not in p.characteristics.lower():
             parts.append(chars)
             text = " ".join(parts)
     return text
@@ -175,9 +178,11 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
     text = _VOLTAGE_RE.sub(r"\1 ", text)
     text = _UNIT_DIGIT_RE.sub(" ", text)
 
-    sizes = {match.group() for match in _SIZE_RE.finditer(text)}
+    sizes = {match.group().replace(".", ",") for match in _SIZE_RE.finditer(text)}
     rest = _SIZE_RE.sub(" ", text)
-    counts = Counter(match.group() for match in _NUMBER_RE.finditer(rest))
+    counts = Counter(
+        match.group().replace(".", ",") for match in _NUMBER_RE.finditer(rest)
+    )
     return sizes, counts
 
 
@@ -202,9 +207,12 @@ def similarity(a: str, b: str) -> tuple[float, float]:
             # Усекаем буквенную часть слова, не задевая цифры внутри токена.
             return word[: len(word) - len(letters) + min(len(letters), 4)]
 
+        # Стык цифры и буквы разбивается пробелом, чтобы «4500мм» и «4500 мм»
+        # давали одинаковые токены.
+        text = _DIGIT_LETTER_BOUNDARY_RE.sub(" ", text)
         return _WORD_LETTERS_RE.sub(repl, text)
 
-    left, right = shorten(a), shorten(b)
+    left, right = shorten(a.lower()), shorten(b.lower())
     return (
         float(fuzz.token_set_ratio(left, right)),
         float(fuzz.token_sort_ratio(left, right)),
@@ -278,8 +286,6 @@ def quantities_agree(a: Position, b: Position) -> bool:
         for qty_b, unit_b in quantity_variants(b):
             if unit_a != unit_b and unit_a is not None and unit_b is not None:
                 continue
-            if max(qty_a, qty_b) <= 0:
-                continue
             if abs(qty_a - qty_b) <= _QTY_TOLERANCE * max(qty_a, qty_b):
                 return True
     return False
@@ -306,11 +312,9 @@ def marks(p: Position) -> set[str]:
         for word in _WORD_LETTERS_RE.findall(text):
             if len(_UPPER_RE.findall(word)) < 2:
                 continue
-            lowered = word.lower()
-            if _CYRILIC_LETTER_RE.search(lowered):
-                lowered = _LATIN_LETTER_RE.sub(
-                    lambda match: _HOMOGLYPHS[match.group()], lowered
-                )
+            lowered = _LATIN_LETTER_RE.sub(
+                lambda match: _HOMOGLYPHS[match.group()], word.lower()
+            )
             if lowered in _STOP_MARKS:
                 continue
             result.add(lowered)
@@ -328,7 +332,7 @@ def first_noun(p: Position) -> str:
     """
     for word in _WORD_LETTERS_RE.findall(p.name):
         if len(_CYRILIC_LETTER_RE.findall(word)) >= 4:
-            return word[:4]
+            return word[:4].lower()
     return ""
 
 
@@ -354,7 +358,11 @@ def same_item(a: Position, b: Position) -> str | None:
     if bool(sizes_a) != bool(sizes_b) and not quantities_agree(a, b):
         return None
 
-    equal = counts_a == counts_b and (bool(counts_a) or bool(counts_b))
+    equal = (
+        sizes_a == sizes_b
+        and counts_a == counts_b
+        and (bool(sizes_a) or bool(sizes_b) or bool(counts_a) or bool(counts_b))
+    )
     nested = counts_a <= counts_b or counts_b <= counts_a
 
     if equal:

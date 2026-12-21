@@ -24,14 +24,14 @@ __all__ = [
 # Символы U+00C0..U+00FF: латиница с диакритикой, в которой обычно и прячется кракозябра.
 _SUSPICIOUS_RANGE = range(0x00C0, 0x0100)
 
-# Буквенные последовательности (без цифр и пробелов) — именно их чинят целиком.
-_LETTER_RUN_RE = re.compile(r"[^\W\d_]+")
-
 # Символы, которые в cp1251 читаются как «Ч», «ч», «Ё», «ё», но в Latin-1 выглядят иначе.
 _SYMBOLS = {"\u00d7": "\u0427", "\u00f7": "\u0447", "\u00a8": "\u0401", "\u00b8": "\u0451"}
 
 # Символы, которые не чинятся по таблице, но могут стоять рядом с исправленным словом.
 _SYMBOL_CHARS = frozenset(_SYMBOLS)
+
+# Буквенные последовательности (без цифр, пробелов и символов таблицы) — их чинят целиком.
+_LETTER_RUN_RE = re.compile(rf"[^\W\d_{re.escape(''.join(_SYMBOL_CHARS))}]+")
 
 
 
@@ -129,11 +129,12 @@ def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
             if char not in _SYMBOL_CHARS:
                 continue
             # Соседняя цифра означает, что символ — часть числа, а не буквенный префикс:
-            # смотрим на символ с дальней стороны от отрезка.
-            neighbour_index = index - 1 if index == start - 1 else index + 1
-            if not 0 <= neighbour_index < len(chars):
-                continue
-            if chars[neighbour_index].isdigit():
+            # проверяем обе стороны, потому что цифра может стоять и слева, и справа.
+            neighbours = (index - 1, index + 1)
+            if any(
+                0 <= neighbour < len(chars) and chars[neighbour].isdigit()
+                for neighbour in neighbours
+            ):
                 continue
             chars[index] = _SYMBOLS[char]
     return "".join(chars)

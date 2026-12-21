@@ -49,7 +49,8 @@ def test_fix_mojibake_repairs_single_letters_anywhere_in_line() -> None:
 
 def test_fix_mojibake_keeps_symbol_next_to_digit() -> None:
     """«×» после последовательности и перед цифрой — часть числа, а не «Ч»."""
-    assert fix_mojibake("ÅÐÒ×5") == "ДЕРЕЖ×5"
+    assert fix_mojibake("ÅÐÒ×5") == "ЕРТ×5"
+    assert fix_mojibake("5×ÅÐÒ") == "5×ЕРТ"
 
 
 def test_fix_mojibake_keeps_length() -> None:

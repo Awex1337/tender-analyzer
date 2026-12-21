@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pdfplumber
 from PIL import Image
+from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
 
 from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf, register_cyr_font
@@ -85,16 +87,70 @@ def test_rotated_text_is_absent(tmp_path: Path) -> None:
     assert layout.words == []
 
 
-def test_mojibake_fixed_only_on_request(tmp_path: Path) -> None:
-    """Кракозябра чинится только при ``needs_encoding_fix=True``."""
+def test_mojibake_fixed_always(tmp_path: Path) -> None:
+    """Кракозябра чинится независимо от ``needs_encoding_fix``."""
     path = make_pdf_cyr(tmp_path / "mojibake.pdf", [_draw_mojibake])
 
     with pdfplumber.open(path) as pdf:
-        broken = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
-        fixed = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=True)
+        page = pdf.pages[0]
+        assert [word.text for word in layout_from_pdf_page(page, 1, False).words] == [
+            _MOJIBAKE_FIXED
+        ]
+        assert [word.text for word in layout_from_pdf_page(page, 1, True).words] == [
+            _MOJIBAKE_FIXED
+        ]
 
-    assert [word.text for word in broken.words] == [_MOJIBAKE]
-    assert [word.text for word in fixed.words] == [_MOJIBAKE_FIXED]
+
+def test_normal_text_unchanged(tmp_path: Path) -> None:
+    """Обычный кириллический и английский текст починкой не меняется."""
+    cyrillic = ["Кабель", "силовой", "ВВГнг"]
+    english = ["Cable", "power", "supply"]
+
+    def draw(words: list[str]) -> Callable[[canvas.Canvas, str], None]:
+        def page(c: canvas.Canvas, font: str) -> None:
+            c.setFont(font, 12)
+            c.drawString(50, 700, " ".join(words))
+
+        return page
+
+    cases = (
+        (tmp_path / "cyr.pdf", cyrillic),
+        (tmp_path / "eng.pdf", english),
+    )
+    for path, expected in cases:
+        make_pdf_cyr(path, [draw(expected)])
+        with pdfplumber.open(path) as pdf:
+            page = pdf.pages[0]
+            for flag in (False, True):
+                layout = layout_from_pdf_page(page, 1, flag)
+                assert [word.text for word in layout.words] == expected
+
+
+def test_overlapping_glyphs_split_into_words(tmp_path: Path) -> None:
+    """Слова, нарисованные посимвольно со сдвигом, не склеиваются в одно."""
+    font = register_cyr_font()
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        x = 50.0
+        for char in "Шкаф":
+            c.drawString(x, 700, char)
+            x += pdfmetrics.stringWidth(char, font, 12)
+        # Пробел рисуется как отдельный символ в конце первого слова.
+        c.drawString(x, 700, " ")
+        # Второе слово начинается на пункт левее начала пробела: глифы наезжают друг
+        # на друга, и без ``use_text_flow`` pdfplumber склеил бы слова в одно.
+        x -= 1.0
+        for char in "зажимов":
+            c.drawString(x, 700, char)
+            x += pdfmetrics.stringWidth(char, font, 12)
+
+    path = make_pdf_cyr(tmp_path / "overlap.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    assert [word.text for word in layout.words] == ["Шкаф", "зажимов"]
 
 
 def test_stamp_cut_off_and_sheet_fields(tmp_path: Path) -> None:

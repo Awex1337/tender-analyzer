@@ -491,7 +491,12 @@ def _fix_line_words(line: list[Word]) -> list[Word]:
 
 
 def _words_of(page: pdfplumber.page.Page) -> list[Word]:
-    """Слова страницы с размером шрифта."""
+    """Слова страницы с размером шрифта.
+
+    ``use_text_flow=True`` заставляет pdfplumber идти по потоку текста, а не
+    группировать символы только по близости координат: строки, нарисованные
+    посимвольно со сдвигом, не склеиваются в одно слово.
+    """
     return [
         Word(
             text=item["text"],
@@ -501,7 +506,7 @@ def _words_of(page: pdfplumber.page.Page) -> list[Word]:
             bottom=item["bottom"],
             size=item.get("size"),
         )
-        for item in page.extract_words(extra_attrs=["size"])
+        for item in page.extract_words(extra_attrs=["size"], use_text_flow=True)
     ]
 
 
@@ -525,19 +530,20 @@ def _rules_of(page: pdfplumber.page.Page) -> tuple[list[Rule], list[Rule]]:
 
 
 def layout_from_pdf_page(
-    page: pdfplumber.page.Page, number: int, needs_encoding_fix: bool
+    page: pdfplumber.page.Page, number: int, needs_encoding_fix: bool = True
 ) -> PageLayout:
     """Разметка страницы pdfplumber: слова, линии, штамп и шифр листа.
 
     Повёрнутые символы отбрасываются (боковые поля штампа читаются задом наперёд),
-    дублирующиеся символы объединяются, при ``needs_encoding_fix`` текст чинится
-    строками целиком.
+    дублирующиеся символы объединяются, а текст всегда чинится строками целиком:
+    :func:`~tender.pdf.layout.fix_mojibake` не меняет обычный кириллический и
+    английский текст, поэтому починка безопасна для любой страницы.
 
     Args:
         page: Страница pdfplumber.
         number: Номер листа.
-        needs_encoding_fix: Чинить ли текст, прочитанный как cp1251, но
-            интерпретированный как Latin-1.
+        needs_encoding_fix: Оставлен для совместимости вызовов; на поведение не
+            влияет, текст чинится всегда.
 
     Returns:
         Разметка листа без слов штампа.
@@ -549,10 +555,7 @@ def layout_from_pdf_page(
     )
 
     words = _words_of(cleaned)
-    if needs_encoding_fix:
-        words = [
-            word for line in group_lines(words) for word in _fix_line_words(line)
-        ]
+    words = [word for line in group_lines(words) for word in _fix_line_words(line)]
 
     h_rules, v_rules = _rules_of(page)
     info = split_stamp(words)

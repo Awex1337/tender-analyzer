@@ -38,7 +38,8 @@ def _stamp_words(headers: list[str], top: float = 500.0) -> list[Word]:
 def test_compact_keeps_letters_and_digits() -> None:
     """Компактная форма оставляет только буквы и цифры в нижнем регистре."""
     assert compact("Кол. уч") == "колуч"
-    assert compact("№ док.") == "ндок"
+    # «№» — не буква, поэтому compact() его отбрасывает: остаётся «док».
+    assert compact("№ док.") == "док"
     assert compact("N докум.") == "nдокум"
     assert compact("АБ-12") == "аб12"
 

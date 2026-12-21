@@ -417,6 +417,47 @@ def _group_rules(
     return group
 
 
+def _merge_cluster(cluster: list[Rule]) -> Rule:
+    """Одна линия вместо кластера близких линий: среднее x и общая полоса по y."""
+    return Rule(
+        x0=sum(rule.x0 for rule in cluster) / len(cluster),
+        x1=sum(rule.x1 for rule in cluster) / len(cluster),
+        top=min(rule.top for rule in cluster),
+        bottom=max(rule.bottom for rule in cluster),
+    )
+
+
+def _merge_rules(v_rules: list[Rule]) -> list[Rule]:
+    """Слияние близких вертикальных линий: двойные рамки дают одну линию.
+
+    Линии, x которых отличаются меньше чем на :data:`_MERGE_RULE_GAP`, считаются
+    одной рамкой: берётся среднее x, верх — самый верхний, низ — самый нижний.
+    Кластеры сливаются транзитивно, поэтому тройная рамка тоже даёт одну линию.
+    Горизонтальные линии не сливаются.
+
+    Args:
+        v_rules: Вертикальные линии таблицы.
+
+    Returns:
+        Линии слева направо без близких дублей.
+    """
+    if len(v_rules) < 2:
+        return list(v_rules)
+    ordered = sorted(v_rules, key=lambda rule: rule.x0)
+    merged: list[Rule] = []
+    cluster: list[Rule] = []
+    for rule in ordered:
+        if cluster and rule.x0 - cluster[-1].x0 < _MERGE_RULE_GAP:
+            cluster.append(rule)
+            continue
+        if cluster:
+            merged.append(_merge_cluster(cluster))
+        cluster = [rule]
+    if cluster:
+        merged.append(_merge_cluster(cluster))
+    return merged
+
+
 def _rule_bounds(v_rules: list[Rule]) -> list[tuple[float, float]]:
     """Границы колонок по вертикальным линиям: промежутки между соседними линиями.
 

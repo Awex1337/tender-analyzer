@@ -54,6 +54,6 @@ def test_numbered_group_keeps_group(result: Any) -> None:
 
 
 def test_position_without_quantity_is_kept(result: Any) -> None:
-    assert result.positions[0].name == "Лента"
+    assert [position.name for position in result.positions] == ["Лента"]
     assert result.positions[0].quantity is None
     assert result.positions[0].unit is None

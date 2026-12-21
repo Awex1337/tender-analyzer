@@ -831,9 +831,12 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
             continue
 
         name = _clean_name(_cell(row, name_index))
-        quantity, tail = _quantity_of(_cell(row, qty_index))
+        qty_text = _cell(row, qty_index)
+        quantity, tail = _quantity_of(qty_text)
+        # Признак количества берётся по тексту ячейки: ноль — тоже количество.
+        has_qty = bool(qty_text.strip())
 
-        if not name and quantity is None:
+        if not name and not has_qty:
             result.dropped += 1
             continue
         if not name:
@@ -845,7 +848,7 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
             )
             continue
 
-        if quantity is None:
+        if not has_qty:
             if _is_continuation(table, gap) and last is not None:
                 last.name = f"{last.name}{_NAME_SEP}{name}"
                 continue
@@ -1113,24 +1116,30 @@ def extract(
     table_no = 0
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
-        if page.layout is None:
-            continue
+        if page.layout is not None:
+            found = _tables_of(page.layout)
+            sheet_code = page.layout.sheet_code or ""
+            sheet_title = page.layout.sheet_title or ""
+        elif page.markdown:
+            found = [
+                (table, table.caption)
+                for table in _markdown_tables(page.markdown, page.number)
+            ]
+            sheet_code = ""
+            sheet_title = ""
+        else:
+            found = []
+            sheet_code = ""
+            sheet_title = ""
 
         ctx_base = TableContext(
             doc_path=doc.path,
             page=page.number,
             table_no=0,
-            sheet_code=page.layout.sheet_code or "",
-            sheet_title=page.layout.sheet_title or "",
+            sheet_code=sheet_code,
+            sheet_title=sheet_title,
             ocr=page.ocr,
         )
-
-        if page.layout is not None:
-            found = _tables_of(page.layout)
-        elif page.markdown:
-            found = [(table, table.caption) for table in _markdown_tables(page.markdown, page.number)]
-        else:
-            found = []
 
         for table, caption in found:
             table_no += 1

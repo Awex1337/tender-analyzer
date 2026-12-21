@@ -20,6 +20,7 @@ __all__ = [
     "StampInfo",
     "compact",
     "layout_from_pdf_page",
+    "page_needs_ocr",
     "layout_from_words",
     "merge_rules",
     "split_stamp",
@@ -65,6 +66,15 @@ _CODE_TOP_TOL = 100.0
 
 #: Тип объекта pdfplumber, к которому относится символ.
 _CHAR_TYPE = "char"
+
+#: Меньше этого числа слов содержимого — текстового слоя, похоже, нет.
+_MIN_CONTENT_WORDS = 40
+
+#: Доля площади страницы, которую должны покрывать картинки.
+_IMAGE_AREA_SHARE = 0.25
+
+#: Столько векторных объектов (кривых, линий, прямоугольников) считается рисунком.
+_MIN_VECTOR_OBJECTS = 300
 
 
 class StampInfo(BaseModel):
@@ -572,6 +582,47 @@ def layout_from_pdf_page(
         sheet_code=info.sheet_code,
         sheet_title=info.sheet_title,
     )
+
+
+def _image_area(page: pdfplumber.page.Page) -> float:
+    """Суммарная площадь картинок страницы в пунктах, с обрезкой по краям листа.
+
+    Args:
+        page: Страница pdfplumber.
+
+    Returns:
+        Сумма площадей картинок; пересечения картинок не вычитаются.
+    """
+    area = 0.0
+    for image in page.images:
+        width = min(image["x1"], page.width) - max(image["x0"], 0.0)
+        height = min(image["bottom"], page.height) - max(image["top"], 0.0)
+        area += max(0.0, width) * max(0.0, height)
+    return area
+
+
+def page_needs_ocr(page: pdfplumber.page.Page, layout: PageLayout) -> bool:
+    """Страница, где содержимое — картинка или текст, нарисованный линиями, а текстовый слой есть только в штампе.
+
+    Args:
+        page: Страница pdfplumber.
+        layout: Разметка страницы; учитываются только слова содержимого
+            (:attr:`~tender.pdf.layout.PageLayout.words`), слова штампа не считаются.
+
+    Returns:
+        True, если слов содержимого меньше :data:`_MIN_CONTENT_WORDS` и при этом
+        картинки покрывают не меньше :data:`_IMAGE_AREA_SHARE` площади страницы
+        либо векторных объектов не меньше :data:`_MIN_VECTOR_OBJECTS`.
+    """
+    page_area = page.width * page.height
+    if page_area <= 0.0:
+        return False
+    if len([word for word in layout.words if word.text.strip()]) >= _MIN_CONTENT_WORDS:
+        return False
+    if _image_area(page) >= _IMAGE_AREA_SHARE * page_area:
+        return True
+    vectors = len(page.curves) + len(page.lines) + len(page.rects)
+    return vectors >= _MIN_VECTOR_OBJECTS
 
 
 def layout_from_words(

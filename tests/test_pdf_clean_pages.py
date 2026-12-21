@@ -14,7 +14,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
 
 from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf, register_cyr_font
-from tender.pdf.clean import layout_from_pdf_page, layout_from_words, merge_rules
+from tender.pdf.clean import layout_from_pdf_page, layout_from_words, merge_rules, page_needs_ocr
 from tender.pdf.layout import Rule, Word
 
 # Кракозябра: байты cp1251 слова «Лоток», прочитанные как latin-1.
@@ -261,6 +261,100 @@ def test_layout_from_words_sets_ocr(tmp_path: Path) -> None:
     assert layout.h_rules == []
     assert layout.v_rules == []
     assert layout.words == words
+
+
+def test_raster_image_page_needs_ocr(tmp_path: Path) -> None:
+    """Картинка на 60 % листа и три слова в углу: содержимого в текстовом слое нет."""
+    register_cyr_font()
+    image_path = tmp_path / "pic.png"
+    Image.new("RGB", (60, 40), "gray").save(image_path)
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        # A4: 595 × 842 pt; картинка занимает 300 × 500 pt ≈ 30 % площади.
+        c.drawImage(str(image_path), 100, 200, width=300, height=500)
+        c.setFont(font, 12)
+        c.drawString(50, 780, "Лист")
+        c.drawString(50, 760, "1")
+        c.drawString(50, 740, "из 1")
+
+    path = make_pdf_cyr(tmp_path / "pic.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        layout = layout_from_pdf_page(page, 1, needs_encoding_fix=False)
+
+    assert page_needs_ocr(page, layout) is True
+
+
+def test_vector_drawing_page_needs_ocr(tmp_path: Path) -> None:
+    """Страница из сотен коротких отрезков с десятью словами читается через OCR."""
+    register_cyr_font()
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        # 400 отрезков сетки: векторных объектов больше порога.
+        c.setLineWidth(0.3)
+        for index in range(400):
+            x = 50 + (index % 20) * 25
+            y = 100 + (index // 20) * 30
+            c.line(x, y, x + 20, y)
+        c.setFont(font, 12)
+        for index in range(10):
+            c.drawString(50, 700 + index * 12, f"Слово {index}")
+
+    path = make_pdf_cyr(tmp_path / "vectors.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        layout = layout_from_pdf_page(page, 1, needs_encoding_fix=False)
+
+    assert page_needs_ocr(page, layout) is True
+
+
+def test_text_page_does_not_need_ocr(tmp_path: Path) -> None:
+    """Шестьдесят слов обычного текста без картинок и линий OCR не требуют."""
+    register_cyr_font()
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        for index in range(60):
+            c.drawString(50, 800 - index * 12, f"Позиция номер {index}")
+
+    path = make_pdf_cyr(tmp_path / "text.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        layout = layout_from_pdf_page(page, 1, needs_encoding_fix=False)
+
+    assert page_needs_ocr(page, layout) is False
+
+
+def test_few_words_without_drawings_does_not_need_ocr(tmp_path: Path) -> None:
+    """Тридцать слов и ничего больше: порог картинок и линий не достигнут."""
+    register_cyr_font()
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        for index in range(30):
+            c.drawString(50, 800 - index * 20, f"Слово {index}")
+
+    path = make_pdf_cyr(tmp_path / "few.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        layout = layout_from_pdf_page(page, 1, needs_encoding_fix=False)
+
+    assert page_needs_ocr(page, layout) is False
+
+
+def test_empty_page_does_not_need_ocr(tmp_path: Path) -> None:
+    """Пустая страница без слов, картинок и линий OCR не требует."""
+    path = make_pdf_cyr(tmp_path / "empty.pdf", [])
+
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        layout = layout_from_pdf_page(page, 1, needs_encoding_fix=False)
+
+    assert page_needs_ocr(page, layout) is False
 
 
 def test_scan_pdf_has_no_text(tmp_path: Path) -> None:

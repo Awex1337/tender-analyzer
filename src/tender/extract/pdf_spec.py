@@ -25,6 +25,7 @@ from tender.llm.prompts import load_prompt
 from tender.pdf.clean import (
     layout_from_pdf_page,
     layout_from_words,
+    page_needs_ocr,
     stamp_keyword_count,
 )
 from tender.pdf.layout import layout_text
@@ -1044,6 +1045,51 @@ def _page_size(path: Path, number: int) -> tuple[float, float]:
         return 0.0, 0.0
 
 
+def _ocr_page_data(
+    path: Path,
+    number: int,
+    page: Any,
+    layout: PageLayout | None = None,
+) -> PageData | None:
+    """Разметка страницы из ответа распознавания или ``None``, если распознавать нечего.
+
+    По словам ответа строится разметка листа; по голому тексту отдаётся ``markdown``
+    для разбора таблиц Markdown.
+
+    Args:
+        path: Путь к файлу документа.
+        number: Номер страницы, начиная с 1.
+        page: Ответ распознавания страницы.
+        layout: Разметка текстового слоя страницы; её размер страниц берётся для
+            слов распознавания.
+
+    Returns:
+        :class:`PageData` с флагом ``ocr`` или ``None``, когда в ответе нет ни слов,
+        ни текста.
+    """
+    if page.words:
+        if layout is not None:
+            width, height = layout.width, layout.height
+        else:
+            width, height = _page_size(path, number)
+        return PageData(
+            number=number,
+            layout=layout_from_words(
+                page.words,
+                number,
+                width,
+                height,
+                ocr=True,
+                h_rules=page.h_rules,
+                v_rules=page.v_rules,
+            ),
+            ocr=True,
+        )
+    if page.text.strip():
+        return PageData(number=number, markdown=page.text, ocr=True)
+    return None
+
+
 def _markdown_tables(text: str, number: int) -> list[RawTable]:
     """Таблицы из текста распознавания с проставленным номером листа."""
     tables = markdown_tables(text)
@@ -1062,11 +1108,12 @@ def iter_pages(
     """Перебрать страницы документа и отдать их данные.
 
     Страницы из :attr:`DocumentRecord.scan_pages` распознаются, когда задан
-    ``ocr``: по словам строится разметка листа, по голому тексту отдаётся
-    ``markdown`` для разбора таблиц. Без ``ocr`` такие страницы пропускаются с
-    предупреждением. Ошибка распознавания тоже превращается в предупреждение, и
-    перебор страниц продолжается. Остальные страницы открываются pdfplumber и
-    разбираются в разметку листа.
+    ``ocr``. Без ``ocr`` такие страницы пропускаются с предупреждением. Остальные
+    страницы открываются pdfplumber и разбираются в разметку листа; если содержимое
+    такой страницы — картинка или чертёж (:func:`~tender.pdf.clean.page_needs_ocr`),
+    она распознаётся тем же ``ocr``, а при его ошибке отдаётся разметка текстового
+    слоя. Ошибка распознавания превращается в предупреждение, и перебор страниц
+    продолжается.
 
     Args:
         doc: Запись описи документа.
@@ -1098,39 +1145,41 @@ def iter_pages(
                 )
                 continue
 
-            counters["pages"] = counters.get("pages", 0) + 1
-            if page.words:
-                width, height = _page_size(path, number)
-                yield PageData(
-                    number=number,
-                    layout=layout_from_words(
-                        page.words,
-                        number,
-                        width,
-                        height,
-                        ocr=True,
-                        h_rules=page.h_rules,
-                        v_rules=page.v_rules,
-                    ),
-                    ocr=True,
-                )
-            elif page.text.strip():
-                yield PageData(number=number, markdown=page.text, ocr=True)
-            else:
+            data = _ocr_page_data(path, number, page)
+            if data is None:
                 notes.append(
                     _OCR_WARNING.format(path=doc.path, page=number)
                 )
+                continue
+            counters["pages"] = counters.get("pages", 0) + 1
+            yield data
             continue
 
         try:
             with pdfplumber.open(str(path)) as pdf:
                 page = pdf.pages[number - 1]
                 layout = layout_from_pdf_page(page, number, doc.needs_encoding_fix)
+                # Картинка или чертёж на листе: содержимое распознаётся поверх текстового слоя.
+                need = ocr is not None and page_needs_ocr(page, layout)
         except OSError:
             notes.append(
                 _NO_LAYOUT_WARNING.format(path=doc.path, page=number)
             )
             continue
+
+        if need:
+            try:
+                answer = ocr.page(path, doc.sha256, number)
+            except Exception as error:  # noqa: BLE001 - распознавание не должно ронять разбор
+                notes.append(
+                    _OCR_ERROR_WARNING.format(path=doc.path, page=number, error=error)
+                )
+            else:
+                data = _ocr_page_data(path, number, answer, layout)
+                if data is not None:
+                    counters["pages"] = counters.get("pages", 0) + 1
+                    yield data
+                    continue
 
         counters["pages"] = counters.get("pages", 0) + 1
         yield PageData(number=number, layout=layout, ocr=False)

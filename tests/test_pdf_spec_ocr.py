@@ -9,7 +9,7 @@ from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
 from PIL import Image
 from reportlab.pdfgen import canvas
 
-from tender.extract.pdf_spec import extract, iter_pages
+from tender.extract.pdf_spec import extract, iter_pages, page_tables
 from tender.ingest.inventory import DocumentRecord
 from tender.pdf.layout import Word
 from tender.pdf.ocr import OcrPage, OcrUnavailable
@@ -77,6 +77,19 @@ def _doc(scan_pages: list[int], pages: int = 1) -> DocumentRecord:
         pages=pages,
         has_text_layer=False,
         scan_pages=scan_pages,
+    )
+
+
+def _text_doc(path: Path, pages: int = 1) -> DocumentRecord:
+    """Запись описи документа с текстовым слоем и без страниц-сканов."""
+    return DocumentRecord(
+        path=str(path),
+        ext=".pdf",
+        size=path.stat().st_size,
+        sha256="0" * 64,
+        pages=pages,
+        has_text_layer=True,
+        scan_pages=[],
     )
 
 
@@ -180,3 +193,100 @@ def test_mixed_document_text_and_scan_pages(tmp_path: Path) -> None:
     assert len(scanned) == 2
     assert scanned[0].confidence == pytest.approx(0.48)
     assert [p.sources[0].table for p in result.positions] == [1, 2, 2]
+
+
+def test_image_page_goes_to_ocr(tmp_path: Path) -> None:
+    """Картинка на 60 % листа и три слова: страница отдаётся с флагом ``ocr``."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        # Залитый прямоугольник: pdfplumber видит его и как картинку, и как векторный объект.
+        c.rect(0, 0, 357, 505, fill=1)
+        c.setFont(font, 10)
+        c.drawString(50, 780, "Шкаф ЩРН-1")
+        c.drawString(50, 760, "Количество: 2 шт")
+
+    path = make_pdf_cyr(tmp_path / "drawing.pdf", [draw])
+    ocr = FakeOcr({1: OcrPage(words=_table_words(), text="", engine="tesseract")})
+
+    pages = list(iter_pages(_text_doc(path), path, ocr))
+
+    assert [call[2] for call in ocr.calls] == [1]
+    assert [page.number for page in pages] == [1]
+    assert pages[0].ocr is True
+    assert pages[0].layout is not None
+    assert pages[0].layout.ocr is True
+
+
+def test_vector_drawing_page_goes_to_ocr(tmp_path: Path) -> None:
+    """Страница из сотен коротких отрезков с десятью словами распознаётся."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        # Чертёж из коротких отрезков: текстовый слой есть, но содержимое — линии.
+        for index in range(400):
+            c.line(50.0 + index % 20 * 20.0, 100.0 + index // 20 * 20.0,
+                   60.0 + index % 20 * 20.0, 110.0 + index // 20 * 20.0)
+        c.setFont(font, 10)
+        for index in range(10):
+            c.drawString(50.0, 700.0 - index * 12.0, f"Строка {index + 1}")
+
+    path = make_pdf_cyr(tmp_path / "vector.pdf", [draw])
+    ocr = FakeOcr({1: OcrPage(words=_table_words(), text="", engine="tesseract")})
+
+    pages = list(iter_pages(_text_doc(path), path, ocr))
+
+    assert [call[2] for call in ocr.calls] == [1]
+    assert pages[0].ocr is True
+
+
+def test_table_page_does_not_go_to_ocr(tmp_path: Path) -> None:
+    """Обычная таблица с текстовым слоем распознаванию не отдаётся."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        draw_table(c, font, 50, 760, [200.0, 60.0, 60.0], [_HEADER, *_ROWS])
+
+    path = make_pdf_cyr(tmp_path / "spec.pdf", [draw])
+    ocr = FakeOcr({1: OcrPage(words=_table_words(), text="", engine="tesseract")})
+
+    pages = list(iter_pages(_text_doc(path), path, ocr))
+
+    assert ocr.calls == []
+    assert pages[0].ocr is False
+    assert len(page_tables(pages[0])) == 1
+
+
+def test_image_page_without_ocr_keeps_text_layer(tmp_path: Path) -> None:
+    """Картинка на листе без распознавания: страница остаётся с разметкой текстового слоя."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.rect(0, 0, 357, 505, fill=1)
+        c.setFont(font, 10)
+        c.drawString(50, 780, "Шкаф ЩРН-1")
+
+    path = make_pdf_cyr(tmp_path / "drawing.pdf", [draw])
+
+    pages = list(iter_pages(_text_doc(path), path))
+
+    assert pages[0].ocr is False
+    assert pages[0].layout is not None
+
+
+def test_image_page_ocr_error_keeps_text_layer(tmp_path: Path) -> None:
+    """Ошибка распознавания картинки: предупреждение, страница отдаётся из текстового слоя."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.rect(0, 0, 357, 505, fill=1)
+        c.setFont(font, 10)
+        c.drawString(50, 780, "Шкаф ЩРН-1")
+
+    path = make_pdf_cyr(tmp_path / "drawing.pdf", [draw])
+    ocr = FakeOcr({1: OcrUnavailable("tesseract упал")})
+    warnings: list[str] = []
+    stats: dict[str, int] = {}
+
+    pages = list(iter_pages(_text_doc(path), path, ocr, warnings, stats))
+
+    assert warnings == [f"{path}: стр. 1 — ошибка OCR (tesseract упал), страница пропущена"]
+    assert [page.number for page in pages] == [1]
+    assert pages[0].ocr is False
+    assert pages[0].layout is not None
+    assert stats["pages"] == 1

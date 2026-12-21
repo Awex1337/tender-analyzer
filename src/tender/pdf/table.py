@@ -14,7 +14,15 @@ from pydantic import BaseModel, Field
 from tender.pdf.clean import compact
 from tender.pdf.layout import PageLayout, Rule, Word, group_lines
 
-__all__ = ["RawTable", "TableFrame", "compact", "detect_frames", "find_tables"]
+__all__ = [
+    "RawTable",
+    "TableFrame",
+    "compact",
+    "detect_frames",
+    "detect_roles",
+    "find_tables",
+    "markdown_tables",
+]
 
 #: Допуск совпадения границ вертикальной линии с полосой заголовка, в пунктах.
 _RULE_EPS = 1.0
@@ -126,6 +134,12 @@ _CAPTION_X_PAD = 20.0
 #: Компактная форма слова «количество» в заголовке соседней таблицы.
 _QTY_ANCHOR = "кол"
 
+#: Символы, из которых состоит разделительная строка Markdown-таблицы.
+_MD_SEPARATOR_CHARS = frozenset("-: ")
+
+#: Номер листа для таблиц, разобранных из Markdown: у них нет разметки страницы.
+_MD_PAGE = 0
+
 
 @dataclass(slots=True)
 class TableFrame:
@@ -196,23 +210,31 @@ def _role_of(value: str) -> str | None:
     return None
 
 
-def _roles_of(cells: list[str]) -> dict[str, int]:
-    """Роли колонок: роль занимает левую из свободных колонок.
+def detect_roles(header_cells: list[str]) -> dict[str, int]:
+    """Роли колонок по ячейкам заголовка: роль занимает левую из свободных колонок.
+
+    Функция не читает файлы и не знает про разметку страницы, поэтому её можно
+    применять и к заголовкам таблиц, разобранным из Markdown.
 
     Args:
-        cells: Тексты ячеек заголовка слева направо.
+        header_cells: Тексты ячеек заголовка слева направо.
 
     Returns:
         Словарь ``роль -> индекс колонки``; повтор роли не перезаписывает первую
         колонку.
     """
     roles: dict[str, int] = {}
-    for index, cell in enumerate(cells):
+    for index, cell in enumerate(header_cells):
         role = _role_of(compact(cell))
         if role is None or role in roles:
             continue
         roles[role] = index
     return roles
+
+
+def _roles_of(cells: list[str]) -> dict[str, int]:
+    """Роли колонок заголовка таблицы листа: см. :func:`detect_roles`."""
+    return detect_roles(cells)
 
 
 def _h_rules_around(layout: PageLayout, anchor: Word) -> tuple[float, float] | None:
@@ -1137,3 +1159,111 @@ def find_tables(layout: PageLayout) -> list[RawTable]:
     # Порядок рамок уже задан :func:`detect_frames`: сверху вниз, при равной
     # высоте — слева направо.
     return [_table_of(layout, frame, headers) for frame in headers]
+
+
+def _is_table_line(line: str) -> bool:
+    """True, когда строка Markdown — строка таблицы: после отступов идёт ``|``."""
+    return line.strip().startswith("|")
+
+
+def _is_separator_line(line: str) -> bool:
+    """True, когда строка — разделитель ``|---|:--:|``: ячейки из ``-``, ``:`` и пробелов."""
+    body = line.strip().strip("|")
+    if not body:
+        return False
+    return all(
+        set(cell) <= _MD_SEPARATOR_CHARS and cell.strip()
+        for cell in body.split("|")
+    )
+
+
+def _cells_of_line(line: str) -> list[str]:
+    """Ячейки строки Markdown: строка без крайних ``|``, разбивка по ``|``, пробелы сняты."""
+    body = line.strip().strip("|")
+    return [cell.strip() for cell in body.split("|")]
+
+
+def _fit_row(cells: list[str], width: int) -> list[str]:
+    """Привести строку к числу колонок заголовка: нехватка补齐 пробелами, лишнее отброшено."""
+    if len(cells) < width:
+        return cells + [""] * (width - len(cells))
+    return cells[:width]
+
+
+def _is_markdown_table(header: list[str]) -> bool:
+    """True, когда в заголовке есть и ячейка на «наимен», и ячейка на «кол»."""
+    values = [compact(cell) for cell in header]
+    return any(value.startswith(_NAME_PREFIX) for value in values) and any(
+        value.startswith(_QTY_PREFIX) for value in values
+    )
+
+
+def _caption_above(lines: list[str], start: int) -> str:
+    """Ближайшая непустая строка не-таблицы выше строки ``start`` или ``''``."""
+    for index in range(start - 1, -1, -1):
+        line = lines[index].strip()
+        if line and not _is_table_line(line):
+            return line
+    return ""
+
+
+def _table_of_block(lines: list[str], start: int, end: int) -> RawTable | None:
+    """Сырая таблица из блока строк ``lines[start:end]`` или ``None``, если это не таблица.
+
+    Args:
+        lines: Все строки текста.
+        start: Номер первой строки блока (строка заголовка).
+        end: Номер строки сразу после блока.
+
+    Returns:
+        Таблица с ``page=0``, ``ruled=True`` и подписью из строки над блоком.
+    """
+    header = _cells_of_line(lines[start])
+    if len(header) < _MIN_CELLS or not _is_markdown_table(header):
+        return None
+
+    rows = [
+        _fit_row(_cells_of_line(line), len(header))
+        for line in lines[start + 1 : end]
+        if not _is_separator_line(line)
+    ]
+    return RawTable(
+        page=_MD_PAGE,
+        header=header,
+        roles=detect_roles(header),
+        caption=_caption_above(lines, start),
+        rows=rows,
+        row_gaps=[],
+        ruled=True,
+    )
+
+
+def markdown_tables(text: str) -> list[RawTable]:
+    """Разобрать таблицы из текста Markdown, который возвращает OCR-движок.
+
+    Таблица — блок подряд идущих строк, начинающихся (после отступов) с ``|``:
+    первая строка блока — заголовок, остальные — данные. Строка-разделитель вида
+    ``|---|:--:|`` пропускается. Блок без ячеек заголовка на «наимен» и на «кол»
+    таблицей не считается и отбрасывается вместе со своими строками.
+
+    Args:
+        text: Текст с таблицами в разметке Markdown.
+
+    Returns:
+        Таблицы сверху вниз; текст между таблицами разрывает блок на две таблицы.
+    """
+    lines = text.splitlines()
+    tables: list[RawTable] = []
+    index = 0
+    while index < len(lines):
+        if not _is_table_line(lines[index]):
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and _is_table_line(lines[end]):
+            end += 1
+        table = _table_of_block(lines, index, end)
+        if table is not None:
+            tables.append(table)
+        index = end
+    return tables

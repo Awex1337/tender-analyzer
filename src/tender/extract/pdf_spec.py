@@ -81,8 +81,6 @@ _MIN_STAMP_HITS = 2
 #: Минимальное число совпадений с заголовком, чтобы строка считалась повтором.
 _MIN_HEADER_HITS = 2
 
-
-
 #: Разрыв до предыдущей строки, после которого строка без количества не
 #: считается продолжением предыдущей позиции (в медианах разрывов таблицы).
 _CONTINUATION_GAP_FACTOR = 1.5
@@ -1092,19 +1090,25 @@ def _ocr_page_data(
             width, height = layout.width, layout.height
         else:
             width, height = _page_size(path, number)
-        return PageData(
-            number=number,
-            layout=layout_from_words(
-                page.words,
-                number,
-                width,
-                height,
-                ocr=True,
-                h_rules=page.h_rules,
-                v_rules=page.v_rules,
-            ),
+        recognized = layout_from_words(
+            page.words,
+            number,
+            width,
+            height,
             ocr=True,
+            h_rules=page.h_rules,
+            v_rules=page.v_rules,
         )
+        if layout is not None:
+            # Пустые поля распознавания заполняются разметкой текстового слоя:
+            # шифр, название листа и слова штампа с него не теряются.
+            if not recognized.sheet_code:
+                recognized.sheet_code = layout.sheet_code
+            if not recognized.sheet_title:
+                recognized.sheet_title = layout.sheet_title
+            if not recognized.stamp_words:
+                recognized.stamp_words = list(layout.stamp_words)
+        return PageData(number=number, layout=recognized, ocr=True)
     if page.text.strip():
         return PageData(number=number, markdown=page.text, ocr=True)
     return None

@@ -205,7 +205,7 @@ def _sheet_title(lines: list[list[Word]]) -> str | None:
     """
     best: tuple[float, int, str] | None = None
     for line in lines:
-        if not line or _categories(line):
+        if not line or _keyword_hits(line):
             continue
         text = " ".join(word.text for word in line)
         if _cyrillic_count(text) < _MIN_TITLE_LETTERS:

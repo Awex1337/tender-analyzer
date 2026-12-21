@@ -122,7 +122,7 @@ def is_candidate(text: str) -> bool:
     """Похож ли текст абзаца на упоминание поставки оборудования или материалов.
 
     Отрицательные формулировки («не требуется», «не предусматривается») отсеиваются,
-    даже если contain признаки поставки.
+    даже если содержат признаки поставки.
     """
     stripped = (text or "").strip()
     if not stripped:
@@ -137,20 +137,29 @@ def _is_empty(par: Any) -> bool:
     return not (par.text or "").strip()
 
 
-def _join(paragraphs: Iterable[Any]) -> str:
-    """Склеить непустые абзацы через перевод строки и обрезать до ``_MAX_TEXT``."""
+def _join(paragraphs: Iterable[Any], section: str | None = None) -> str:
+    """Склеить заголовок раздела и непустые абзацы через перевод строки.
+
+    Заголовок не дублируется, если он уже является первым абзацем куска. Итоговый
+    текст обрезается до ``_MAX_TEXT`` символов.
+    """
     lines = [(par.text or "").strip() for par in paragraphs]
-    text = "\n".join(line for line in lines if line)
+    lines = [line for line in lines if line]
+    if section and (not lines or lines[0] != section):
+        lines.insert(0, section)
+    text = "\n".join(lines)
     return text[:_MAX_TEXT]
 
 
 def _window(
-    paragraphs: list[Any], index: int, section: str | None
+    paragraphs: list[Any], index: int
 ) -> tuple[int, int] | None:
     """Границы окна вокруг кандидата ``index``: один абзац до и после.
 
-    Пустые абзацы при подсчёте соседей пропускаются. Возвращается пара
-    ``(первый, последний)`` включительно или ``None``, если кандидат не найден.
+    Пустые абзацы при поиске соседей пропускаются, а заголовок раздела в окно
+    не включается: он попадает в текст куска отдельно как ``section``.
+    Возвращается пара ``(первый, последний)`` включительно или ``None``, если
+    кандидат не найден.
     """
     if index >= len(paragraphs) or not is_candidate(paragraphs[index].text or ""):
         return None
@@ -159,6 +168,8 @@ def _window(
     for step in range(index - 1, -1, -1):
         if _is_empty(paragraphs[step]):
             continue
+        if is_heading(paragraphs[step]):
+            break
         start = step
         break
 
@@ -166,6 +177,8 @@ def _window(
     for step in range(index + 1, len(paragraphs)):
         if _is_empty(paragraphs[step]):
             continue
+        if is_heading(paragraphs[step]):
+            break
         end = step
         break
 
@@ -235,7 +248,7 @@ def build_chunks(paragraphs: list[Any]) -> list[Chunk]:
             section = (par.text or "").strip()
             continue
 
-        bounds = _window(paragraphs, index, section)
+        bounds = _window(paragraphs, index)
         if bounds is None:
             continue
 
@@ -249,7 +262,7 @@ def build_chunks(paragraphs: list[Any]) -> list[Chunk]:
             Chunk(
                 id=f"c{number}",
                 section=section,
-                text=_join(paragraphs[start : end + 1]),
+                text=_join(paragraphs[start : end + 1], section),
                 first_par=start + 1,
                 par_range=(start + 1, end + 1),
             )

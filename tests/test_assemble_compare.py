@@ -152,6 +152,14 @@ def test_first_noun_truncates() -> None:
     assert first_noun(pos("Медь")) == "медь"
 
 
+def test_first_noun_skips_short_words() -> None:
+    # «50х4» и «полосовая» не подходят: «х» короче четырёх букв, а «полосовая»
+    # идёт после «сталь».
+    assert first_noun(pos("50х4 Сталь полосовая")) == "стал"
+    assert first_noun(pos("Опора шинная ОШ-110/II, 4500мм")) == "опор"
+    assert first_noun(pos("Кабель из ПВХ")) == "кабе"
+
+
 # --- same_item: совпадения ----------------------------------------------------
 
 
@@ -226,6 +234,7 @@ def test_same_item_matches(a: Position, b: Position) -> None:
             pos("Реле указательное РУ-1", quantity=10, unit="шт"),
         ),
         (pos("Болт М12х60", quantity=100, unit="шт"), pos("Болт М16х60", quantity=100, unit="шт")),
+        (pos("Болт М12х60", quantity=100, unit="шт"), pos("Шайба М12х60", quantity=100, unit="шт")),
     ],
 )
 def test_same_item_rejects(a: Position, b: Position) -> None:

@@ -141,7 +141,7 @@ def compare_text(p: Position, params: bool = True) -> str:
 
     if params and p.characteristics and not _NUMBER_RE.search(text):
         chars = _clean(p.characteristics)
-        if len(chars) <= _MAX_PARAMS_LEN and "масс" not in p.characteristics.lower():
+        if len(p.characteristics) <= _MAX_PARAMS_LEN and "масс" not in p.characteristics.lower():
             parts.append(chars)
             text = " ".join(parts)
     return text
@@ -322,16 +322,18 @@ def marks(p: Position) -> set[str]:
 
 
 def first_noun(p: Position) -> str:
-    """Первое существительное наименования, укороченное до четырёх букв.
+    """Первое слово наименования с четырьмя и более кириллическими буквами.
+
+    Слова короче четырёх букв («х» в «50х4», предлоги «из», «для») пропускаются.
 
     Args:
         p: Позиция перечня.
 
     Returns:
-        Укороченное слово или пустая строка.
+        Слово, укороченное до четырёх букв, или пустая строка.
     """
     for word in _WORD_LETTERS_RE.findall(p.name):
-        if _CYRILIC_LETTER_RE.search(word):
+        if len(_CYRILIC_LETTER_RE.findall(word)) >= 4:
             return word[:4].lower()
     return ""
 
@@ -368,23 +370,10 @@ def same_item(a: Position, b: Position) -> str | None:
     if equal:
         # Наименование без марки: марка добавляется только когда её нет внутри
         # наименования, поэтому в сравнении первых слов она лишняя.
-        head_a, head_b = compare_text(a, params=False), compare_text(b, params=False)
         if first_noun(a) and first_noun(a) == first_noun(b) and marks(a) & marks(b):
             return "марка"
-        set_ratio, sort_ratio = similarity(head_a, head_b)
+        set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))
         if set_ratio >= _SAME_ITEM_THRESHOLDS[0] and sort_ratio >= _SAME_ITEM_THRESHOLDS[1]:
-            return "числа"
-        # Общая марка при отсутствии конфликтующих размеров опознаёт предмет.
-        if marks(a) & marks(b) and not (sizes_a and sizes_b):
-            return "марка"
-        # Марок нет ни у одной позиции: равные числа и согласованное количество
-        # означают тот же предмет, даже если одно наименование длиннее другого.
-        if (
-            not marks(a)
-            and not marks(b)
-            and counts_a == counts_b
-            and quantities_agree(a, b)
-        ):
             return "числа"
 
     if nested and quantities_agree(a, b):

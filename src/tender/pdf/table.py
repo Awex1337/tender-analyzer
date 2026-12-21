@@ -79,6 +79,9 @@ _CODE_PREFIX = "код"
 #: Компактная форма заголовка единицы: «ед», «ед. изм.», «единица измерения».
 _UNIT_PREFIX = "ед"
 
+#: Максимальная длина компактной формы, которая считается ролью «unit» по префиксу «ед».
+_UNIT_PREFIX_MAX_LEN = 8
+
 #: Компактная форма заголовка единицы измерения: «единица измерения».
 _UNIT_WORD = "единиц"
 
@@ -93,7 +96,7 @@ _ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("name", (_NAME_PREFIX,), ()),
     ("qty", (_QTY_PREFIX,), ()),
     ("unit", (_UNIT_PREFIX,), (_UNIT_WORD,)),
-    ("mark", (), (_MARK_WORDS[0], _MARK_WORDS[1], _TYPE_WORD)),
+    ("mark", (), (_MARK_WORDS[0], _MARK_WORDS[1])),
     ("pos", (_POS_PREFIX,), ()),
     ("mass", (_MASS_PREFIX,), ()),
     ("note", (_NOTE_PREFIX,), ()),
@@ -159,6 +162,13 @@ def _role_of(value: str) -> str | None:
     """
     if not value:
         return None
+    # Роль «unit» по префиксу «ед» только у коротких форм: «Ед. изм.», но не
+    # «Единственный параметр изделия».
+    if value.startswith(_UNIT_PREFIX) and len(value) <= _UNIT_PREFIX_MAX_LEN:
+        return "unit"
+    # Роль «mark» по слову «тип» только когда ячейка состоит из одного слова.
+    if value == _TYPE_WORD:
+        return "mark"
     for role, prefixes, words in _ROLE_ORDER:
         if any(value.startswith(prefix) for prefix in prefixes):
             return role

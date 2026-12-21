@@ -133,6 +133,7 @@ def test_hyphen_split_header() -> None:
         ("Ед. изм.", "unit"),
         ("Ед.изм", "unit"),
         ("Единица измерения", "unit"),
+        ("Ед. изм.", "unit"),
         ("Обозначение", "mark"),
         ("Марка", "mark"),
         ("Тип", "mark"),
@@ -153,6 +154,30 @@ def test_role_spellings(cell: str, role: str) -> None:
 
     assert len(frames) == 1
     assert frames[0].roles.get(role) is not None
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        "Единственный параметр изделия",
+        "Единственная позиция перечня",
+        "Типоразмер",
+        "Типоразмер арматуры",
+    ],
+)
+def test_long_headers_are_not_roles(cell: str) -> None:
+    """Длинные заголовки с префиксом «ед» и «Типоразмер» ролей не получают."""
+    words = [
+        word("Наименование", 50.0, 250.0),
+        word(cell, 270.0, 470.0),
+        word("Кол-во", 490.0, 540.0),
+    ]
+
+    frames = detect_frames(layout(words))
+
+    assert len(frames) == 1
+    assert "unit" not in frames[0].roles
+    assert "mark" not in frames[0].roles
 
 
 def test_two_tables_side_by_side() -> None:

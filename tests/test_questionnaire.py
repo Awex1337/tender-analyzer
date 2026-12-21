@@ -10,6 +10,7 @@ from reportlab.pdfgen import canvas
 
 from tender.extract.questionnaire import extract, parse_heading
 from tender.ingest.inventory import DocumentRecord
+from tender.llm.client import LLMUnavailable
 from tender.schema import Category
 
 from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
@@ -145,6 +146,7 @@ def test_llm_name_absent_from_text_dropped(tmp_path: Path) -> None:
 
     result = extract(_doc(path), path, llm=llm)
 
+    assert llm.calls == 1
     assert result.positions == []
     assert result.warnings == [f"{path}: опросный лист — не найдено ни наименование, ни таблица"]
 
@@ -158,6 +160,66 @@ def test_llm_quantity_not_in_text_rejected(tmp_path: Path) -> None:
 
     assert len(result.positions) == 1
     assert result.positions[0].quantity == 2.0
+
+
+def test_heading_without_quantity_and_without_llm_keeps_position(tmp_path: Path) -> None:
+    """Заголовок есть, строки «Количество» нет и LLM не задан: позиция с quantity=None."""
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page(_HEADING, None)])
+
+    result = extract(_doc(path), path)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].name == "Шкафа ШЗ 1234 001"
+    assert result.positions[0].quantity is None
+    assert result.positions[0].unit is None
+
+
+def test_llm_quantity_absent_from_text_cleared(tmp_path: Path) -> None:
+    """Количество 7.0 из ответа LLM, которого нет в тексте, обнуляется."""
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page(_HEADING, None)])
+    llm = FakeLLM(items=[{"name": None, "quantity": 7.0}])
+
+    result = extract(_doc(path), path, llm=llm)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].quantity is None
+    assert result.positions[0].unit is None
+
+
+def test_llm_quantity_present_in_text_accepted(tmp_path: Path) -> None:
+    """Количество из ответа LLM принимается, когда число встречается в тексте."""
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page(_HEADING, "Объём: 5 шт")])
+    llm = FakeLLM(items=[{"name": None, "quantity": 5.0}])
+
+    result = extract(_doc(path), path, llm=llm)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].quantity == 5.0
+
+
+def test_llm_error_warns_and_keeps_heading_position(tmp_path: Path) -> None:
+    """Ошибка LLM даёт предупреждение, но позиция из заголовка сохраняется."""
+
+    class ErrorLLM:
+        """Клиент, который всегда сообщает о недоступности модели."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract_json(self, system: str, user: str, schema: dict, model_cls: type) -> Any:
+            self.calls += 1
+            raise LLMUnavailable("нет ключа")
+
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page(_HEADING, None)])
+    llm = ErrorLLM()
+
+    result = extract(_doc(path), path, llm=llm)
+
+    assert llm.calls == 1
+    assert len(result.positions) == 1
+    assert result.positions[0].name == "Шкафа ШЗ 1234 001"
+    assert result.positions[0].quantity is None
+    assert result.warnings == [f"{path}: опросный лист — LLM: нет ключа"]
 
 
 def test_nothing_found_gives_warning(tmp_path: Path) -> None:

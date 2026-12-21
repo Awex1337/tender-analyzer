@@ -127,55 +127,74 @@ def _unit_after(text: str, quantity: float) -> str | None:
     return None
 
 
-def _ask_llm(text: str, llm: LLMClient, stats: dict[str, int]) -> QuestionAnswer | None:
-    """Спросить LLM про наименование и количество; ошибка даёт предупреждение в ``stats``."""
+def _ask_llm(
+    text: str,
+    llm: LLMClient,
+    stats: dict[str, int],
+    warnings: list[str],
+    doc_path: Any,
+) -> QuestionAnswer | None:
+    """Спросить LLM про наименование и количество; ошибка даёт предупреждение разбора."""
     system = load_prompt("common") + "\n\n" + load_prompt("questionnaire")
     stats["llm_calls"] = stats.get("llm_calls", 0) + 1
     try:
         return llm.extract_json(
             system, text[:_MAX_LLM_CHARS], QUESTIONNAIRE_SCHEMA, QuestionAnswer
         )
-    except (LLMUnavailable, PromptTooLarge, LLMResponseError) as error:
+    except (LLMUnavailable, PromptTooLarge, LLMResponseError) as exc:
         stats["llm_errors"] = stats.get("llm_errors", 0) + 1
+        warnings.append(f"{doc_path}: опросный лист — LLM: {exc}")
         return None
+
+
+def _snippet_of(heading_line: str | None, text: str, name: str) -> str:
+    """Сниппет основной позиции: строка-заголовок, иначе первая строка текста, иначе имя."""
+    if heading_line:
+        return heading_line
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first or name
 
 
 def _main_position(
     doc: Any,
     page: Any,
-    heading: str,
+    heading_line: str | None,
     text: str,
     llm: LLMClient | None,
     stats: dict[str, int],
+    warnings: list[str],
 ) -> Position | None:
     """Собрать основную позицию опросного листа со страницы ``page``.
 
-    Наименование берётся из заголовка; если заголовка нет, оно принимается из
-    ответа LLM только при достаточном сходстве с текстом страницы. Количество
+    Наименование берётся из строки-заголовка; если заголовка нет, оно принимается
+    из ответа LLM только при достаточном сходстве с текстом страницы. Количество
     проверяется по тексту страницы, единица измерения берётся только из текста.
+    Позиция теряется только когда нет наименования: найденное наименование без
+    количества остаётся в результате с ``quantity=None``.
+
+    Args:
+        heading_line: Исходная строка-заголовок (сниппет) или ``None``.
+        warnings: Список предупреждений разбора, куда попадает ошибка LLM.
     """
-    name = parse_heading(heading)
+    name = parse_heading(heading_line) if heading_line else None
     quantity = _quantity_of(text)
-    answer: QuestionAnswer | None = None
 
     if name is None or quantity is None:
-        if llm is None:
-            return None
-        answer = _ask_llm(text, llm, stats)
-        if answer is None:
-            return None
-        if name is None:
-            candidate = (answer.name or "").strip()
-            if not candidate:
-                return None
-            if fuzz.token_set_ratio(norm_text(candidate), norm_text(text)) < _MIN_NAME_SIMILARITY:
-                return None
-            name = candidate[0].upper() + candidate[1:]
-        if quantity is None and answer.quantity is not None:
-            if f"{answer.quantity:g}" not in text:
-                answer = None
-            else:
-                quantity = answer.quantity
+        answer = _ask_llm(text, llm, stats, warnings, doc.path) if llm is not None else None
+        if answer is not None:
+            if name is None:
+                candidate = (answer.name or "").strip()
+                if not candidate:
+                    return None
+                if (
+                    fuzz.token_set_ratio(norm_text(candidate), norm_text(text))
+                    < _MIN_NAME_SIMILARITY
+                ):
+                    return None
+                name = candidate[0].upper() + candidate[1:]
+            if quantity is None and answer.quantity is not None:
+                if f"{answer.quantity:g}" in text:
+                    quantity = answer.quantity
 
     if name is None:
         return None
@@ -190,7 +209,7 @@ def _main_position(
             SourceRef(
                 file=str(doc.path),
                 page=page.number,
-                snippet=heading,
+                snippet=_snippet_of(heading_line, text, name),
                 sheet_code=page.sheet_code,
                 sheet_title=page.sheet_title,
                 ocr=page.ocr,
@@ -222,6 +241,9 @@ def extract(
     stats = result.stats
     main: Position | None = None
     table_no = 0
+    # Первая страница с текстом: на ней модель ищут наименование без заголовка.
+    fallback_page: Any = None
+    fallback_text = ""
 
     for page, text in iter_pages(doc, path, ocr, result.warnings, stats):
         for table in page.tables:
@@ -236,20 +258,30 @@ def extract(
         if main is not None:
             continue
 
-        heading = parse_heading(page.sheet_title or "")
-        if heading is None:
-            heading = next(
-                (
-                    parsed
-                    for line in text.splitlines()
-                    if (parsed := parse_heading(line)) is not None
-                ),
-                "",
+        # Строка-заголовок: сначала название листа, затем строки текста страницы.
+        heading_line = page.sheet_title if parse_heading(page.sheet_title or "") else None
+        if heading_line is None:
+            heading_line = next(
+                (line for line in text.splitlines() if parse_heading(line) is not None),
+                None,
             )
-        if not heading:
-            continue
 
-        main = _main_position(doc, page, heading, text, llm, stats)
+        if heading_line is not None:
+            main = _main_position(
+                doc, page, heading_line, text, llm, stats, result.warnings
+            )
+            if main is not None:
+                continue
+
+        if fallback_page is None:
+            fallback_page = page
+            fallback_text = text
+
+    # Заголовка нет во всём документе: наименование ищет модель по первой странице.
+    if main is None and fallback_page is not None and llm is not None:
+        main = _main_position(
+            doc, fallback_page, None, fallback_text, llm, stats, result.warnings
+        )
 
     if main is not None:
         result.positions.insert(0, main)

@@ -7,10 +7,23 @@ from enum import Enum
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Allowed values for ``PositionList.origin``.
 Origin: TypeAlias = Literal["gold", "legacy", "pipeline"]
+
+# Allowed values for entries of ``Position.flags``.
+Flag: TypeAlias = Literal[
+    "summed",
+    "node_multiplied",
+    "node_metal",
+    "unit_default",
+    "category_llm",
+    "units_differ",
+    "ocr",
+    "not_in_supply",
+    "other_sheets",
+]
 
 
 class Category(str, Enum):
@@ -51,6 +64,19 @@ class Position(BaseModel):
     note: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
+    qty_conflict: bool = False
+    quantity_by_source: dict[str, str] = Field(default_factory=dict)
+    flags: list[Flag] = Field(default_factory=list)
+
+    @field_validator("flags")
+    @classmethod
+    def _known_flags(cls, value: list[str]) -> list[str]:
+        """Отклонить флаги, отсутствующие в списке разрешённых."""
+        allowed = set(getattr(Flag, "__args__", ()))
+        unknown = [item for item in value if item not in allowed]
+        if unknown:
+            raise ValueError(f"unknown flags: {', '.join(unknown)}")
+        return value
 
 
 class PositionList(BaseModel):
@@ -59,6 +85,21 @@ class PositionList(BaseModel):
     tender: str
     origin: Origin
     positions: list[Position] = Field(default_factory=list)
+
+
+class RejectedPosition(BaseModel):
+    """A position dropped during matching, with the reason for rejection."""
+
+    position: Position
+    reason: str
+
+
+class NodeDetail(BaseModel):
+    """A node of a metal structure and the position it produced."""
+
+    node: str
+    count: float
+    position: Position
 
 
 def save_positions(path: str | Path, positions: PositionList) -> None:

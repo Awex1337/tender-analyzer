@@ -851,12 +851,15 @@ def _frame_of(
         header = [_cell_text(cell) for cell in cells]
 
     # Пустые ячейки заголовка выбрасываются вместе со своими границами: иначе
-    # роли колонок съезжают относительно физических колонок таблицы.
+    # роли колонок съезжают относительно физических колонок таблицы. Фильтр
+    # применяется ко всем параллельным спискам колонок сразу, поэтому строки и
+    # роли считаются по отфильтрованному списку колонок.
     kept = [index for index, text in enumerate(header) if text]
     if len(kept) < _MIN_CELLS:
         return None
     header = [header[index] for index in kept]
     bounds = [bounds[index] for index in kept]
+    columns = [columns[index] for index in kept]
 
     roles = _roles_of(header)
     if len(roles) < _MIN_ROLES:

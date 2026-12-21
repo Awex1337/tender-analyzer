@@ -350,8 +350,9 @@ def test_empty_page_does_not_need_ocr(tmp_path: Path) -> None:
     """Пустая страница без слов, картинок и линий OCR не требует."""
     # Лист рисуется напрямую: ``make_pdf_cyr`` без отрисовщиков страниц не создаёт.
     path = tmp_path / "empty.pdf"
-    with canvas.Canvas(str(path)) as c:
-        c.showPage()
+    c = canvas.Canvas(str(path))
+    c.showPage()
+    c.save()
 
     with pdfplumber.open(path) as pdf:
         page = pdf.pages[0]

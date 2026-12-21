@@ -491,6 +491,8 @@ def _cell_bounds(cells: list[list[Word]], left: float, right: float) -> list[tup
     bounds: list[tuple[float, float]] = []
     for index, (start_word, end_word) in enumerate(spans):
         start = left if index == 0 else (spans[index - 1][1] + start_word) / 2
+        # Последняя колонка открыта до правого края области: строки правее последнего
+        # слова заголовка всё равно относятся к этой колонке.
         end = right if index == len(spans) - 1 else (end_word + spans[index + 1][0]) / 2
         bounds.append((start, end))
     return bounds

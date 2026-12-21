@@ -35,8 +35,8 @@ _EXECUTION_CLASS_RE = re.compile(r"\((?:а|a)\)", re.IGNORECASE)
 # Буква «о» (кириллическая \u043e или латинская o) рядом с цифрой или с «-цифрой» внутри токена с цифрами.
 _LETTER_O_RE = re.compile(r"(?<=[0-9])[оo]|[оo](?=-?[0-9])", re.IGNORECASE)
 
-# Марка: слово из букв, в котором две и более заглавных буквы.
-_MARK_WORD_RE = re.compile(r"^(?=.*[А-ЯA-Z]{2})[^\W\d_]+$")
+# Буквенная последовательность: из неё выбираются марки.
+_LETTER_RUN_RE = re.compile(r"[^\W\d_]+")
 
 # Цифра, приклеенная к букве: «7б» распадается на «7» и «б».
 _GLUED_DIGIT_RE = re.compile(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)")
@@ -127,20 +127,20 @@ def _match_text(position: Position) -> str:
 def _mark_words(position: Position) -> set[str]:
     """Значимые слова марки позиции: приведённые к нижнему регистру и кириллице.
 
-    Берутся только слова из букв с двумя и более заглавными буквами; служебные
-    слова («(а)», «гост», «ту» и тали) отбрасываются.
+    Берутся только буквенные последовательности с двумя и более заглавными буквами
+    («БР-44» даёт «бр»); служебные слова («(а)», «гост», «ту» и тали) отбрасываются.
     """
     words: set[str] = set()
-    for raw in f"{position.name} {position.mark or ''}".split():
-        # Марка — это буквы: токены с цифрами («20-40», «1.234-5») маркой не считаются.
-        # Приклеенная цифра распадается, чтобы «7б» и «7 б» дали один и тот же токен.
-        for token in _GLUED_DIGIT_RE.sub(" ", raw).split():
-            if not _MARK_WORD_RE.match(token):
-                continue
-            word = token.lower().translate(_HOMOGLYPH_TABLE)
-            if word in _MARK_STOPWORDS:
-                continue
-            words.add(word)
+    # Марка — это буквы: цифры («20-40», «1.234-5») в ней не участвуют, поэтому
+    # буквенные последовательности ищутся регулярным выражением по всему тексту.
+    for token in _LETTER_RUN_RE.findall(f"{position.name} {position.mark or ''}"):
+        # Маркой считается последовательность с двумя и более заглавными буквами.
+        if sum(char.isupper() for char in token) < 2:
+            continue
+        word = token.lower().translate(_HOMOGLYPH_TABLE)
+        if word in _MARK_STOPWORDS:
+            continue
+        words.add(word)
     return words
 
 

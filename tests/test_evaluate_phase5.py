@@ -98,6 +98,18 @@ def test_different_marks_are_not_matched() -> None:
     assert [position.name for position in report.extras] == ["Клемма проходная ВДУ 2,5"]
 
 
+def test_different_mark_letters_are_not_matched() -> None:
+    """«БР-44» и «КД-44» — разные марки, хотя цифры и количество совпадают."""
+    gold = _gold(_position("Брус БР-44", quantity=8, unit="м3"))
+    pred = _pred(_position("Брус КД-44", quantity=8, unit="м3"))
+
+    report = evaluate(gold, pred)
+
+    assert report.matched == 0
+    assert [position.name for position in report.missed] == ["Брус БР-44"]
+    assert [position.name for position in report.extras] == ["Брус КД-44"]
+
+
 def test_cable_size_with_a_comma_is_not_a_size_without_it() -> None:
     gold = _gold(_position("Кабель 4х2,5", quantity=120, unit="м"))
     pred = _pred(_position("Кабель 4х25", quantity=120, unit="м"))

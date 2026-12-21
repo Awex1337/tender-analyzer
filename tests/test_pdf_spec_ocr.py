@@ -195,12 +195,23 @@ def test_mixed_document_text_and_scan_pages(tmp_path: Path) -> None:
     assert [p.sources[0].table for p in result.positions] == [1, 2, 2]
 
 
+def _shaded_area(c: canvas.Canvas) -> None:
+    """Закрашенная область ~60 % листа: сетка коротких отрезков.
+
+    pdfplumber не считает закрашенный ``rect`` картинкой, а порог
+    :data:`~tender.pdf.clean._MIN_VECTOR_OBJECTS` требует сотен векторных объектов,
+    поэтому заливка рисуется сеткой отрезков.
+    """
+    for row in range(20):
+        for column in range(20):
+            c.rect(20.0 + column * 17.0, 150.0 + row * 25.0, 17.0, 25.0, fill=1)
+
+
 def test_image_page_goes_to_ocr(tmp_path: Path) -> None:
     """Картинка на 60 % листа и три слова: страница отдаётся с флагом ``ocr``."""
 
     def draw(c: canvas.Canvas, font: str) -> None:
-        # Залитый прямоугольник: pdfplumber видит его и как картинку, и как векторный объект.
-        c.rect(0, 0, 357, 505, fill=1)
+        _shaded_area(c)
         c.setFont(font, 10)
         c.drawString(50, 780, "Шкаф ЩРН-1")
         c.drawString(50, 760, "Количество: 2 шт")
@@ -258,7 +269,7 @@ def test_image_page_without_ocr_keeps_text_layer(tmp_path: Path) -> None:
     """Картинка на листе без распознавания: страница остаётся с разметкой текстового слоя."""
 
     def draw(c: canvas.Canvas, font: str) -> None:
-        c.rect(0, 0, 357, 505, fill=1)
+        _shaded_area(c)
         c.setFont(font, 10)
         c.drawString(50, 780, "Шкаф ЩРН-1")
 
@@ -274,7 +285,7 @@ def test_image_page_ocr_error_keeps_text_layer(tmp_path: Path) -> None:
     """Ошибка распознавания картинки: предупреждение, страница отдаётся из текстового слоя."""
 
     def draw(c: canvas.Canvas, font: str) -> None:
-        c.rect(0, 0, 357, 505, fill=1)
+        _shaded_area(c)
         c.setFont(font, 10)
         c.drawString(50, 780, "Шкаф ЩРН-1")
 

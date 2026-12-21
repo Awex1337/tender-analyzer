@@ -101,8 +101,8 @@ def test_work_price_unit() -> None:
 def test_machines_two_spellings() -> None:
     kept, rejected = clean_positions(
         make_list(
-            make_position("Бетономешалка", section="Машины и механизмы"),
-            make_position("Кран башенный", section="Ведомость потребности в механизмах"),
+            make_position("Бетономешалка", section="Ведомость потребности в машинах"),
+            make_position("Кран башенный", section="Перечень механизмов"),
         )
     )
     assert reasons_of(rejected) == ["машины и механизмы", "машины и механизмы"]

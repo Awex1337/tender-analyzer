@@ -1,0 +1,154 @@
+"""Отсев строк, которые не являются позициями оборудования или материалов."""
+
+from __future__ import annotations
+
+import re
+
+from tender.normalize import norm_text
+from tender.schema import Position, PositionList, RejectedPosition, SourceRef
+
+__all__ = ["clean_positions"]
+
+# Точные формулировки причин отклонения.
+_REASON_LEGEND = "легенда чертежа"
+_REASON_GROUP = "строка-группа"
+_REASON_WORK = "работа"
+_REASON_MACHINES = "машины и механизмы"
+_REASON_WASTE = "отходы"
+_REASON_EXISTING = "существующее оборудование"
+_REASON_STUCK = "слипшиеся строки таблицы"
+_REASON_NORM = "норматив или документ"
+_REASON_NO_QTY = "в тексте без количества"
+
+# Строка-группа: только название раздела поставки, без чего-либо ещё.
+_GROUP_RE = re.compile(
+    r"(?:оборудование|материалы?|изделия)(?: и (?:оборудование|материалы|изделия))?"
+)
+
+# Работы и услуги: глагольное отглагольное название в именительном падеже.
+_WORK_RE = re.compile(
+    r"^(?:монтаж|демонтаж|наладка|пусконаладка|пусконаладочные работы|укладка|засыпка"
+    r"|разработка|заделка|присоединение|испытани[ея]|проверка|измерени[ея]|выполнение"
+    r"|доставка|прокладка\s+(?:\S+\s+)?(?:кабел|провод|труб|лини|сет|трасс)\S*)"
+    r"(?=\s|$)"
+)
+
+# Единица измерения вида "1000 шт.-часов": цена, а не计量ная единица.
+_PRICE_UNIT_RE = re.compile(r"^\d+\s*[а-яё]")
+
+# Разделы вида "Машины и механизмы", "Ведомость потребностей в машинах".
+_MACHINES_SECTION_RE = re.compile(r"машин|механизм|транспортн")
+_MACHINES_HEAD_RE = re.compile(r"потребност|ведомост|перечен")
+
+# Отходы: "отход" как отдельное слово, мусор, позиции утративших ценность.
+_WASTE_RE = re.compile(r"(?<![а-я])отход")
+_WASTE_NAME_START_RE = re.compile(r"^мусор")
+_WASTE_LOST_RE = re.compile(r"утративш")
+
+# Слипшиеся строки таблицы: три и более числа подряд в примечании.
+_STUCK_NOTE_RE = re.compile(r"^\d+(?:[.,]\d+)?(?:\s+\d+(?:[.,]\d+)?){2,}(?=\s*(?:;|$))")
+
+# Норматив или документ: ГОСТ/СП/СНиП/ТУ/СТО целиком с номером.
+_NORM_RE = re.compile(
+    r"^(?:гост|сп|снип|ту|сто)(?:\s*р)?\s*[\d.]+(?:\s*-\s*\d+(?:-\d+)?)?(?:\s*[\d.]+)?$"
+)
+
+# Позиция, не входящая в поставку: помечается флагом, но сохраняется.
+_NOT_IN_SUPPLY_RE = re.compile(r"не входит")
+_SUPPLY_RE = re.compile(r"поставк")
+
+# Максимальная длина названия строки-легенды чертежа.
+_LEGEND_NAME_LEN = 200
+
+
+def _is_docx_text(source: SourceRef | None) -> bool:
+    """True, если источник — текстовый фрагмент DOCX (без листа, страницы и таблицы)."""
+    if source is None:
+        return False
+    return source.sheet is None and source.page is None and source.table is None
+
+
+def _reject_reason(position: Position, n: str, sec: str) -> str | None:
+    """Вернуть причину отклонения по первому сработавшему правилу."""
+    name = position.name
+    quantity = position.quantity
+    unit = position.unit
+
+    # 1. Легенда чертежа: условные обозначения или очень длинное название без количества.
+    if n.startswith("условные обозначения") or (quantity is None and len(name) > _LEGEND_NAME_LEN):
+        return _REASON_LEGEND
+
+    # 2. Строка-группа: название раздела поставки целиком.
+    if _GROUP_RE.fullmatch(n):
+        return _REASON_GROUP
+
+    # 3. Работа или услуга: отглагольное название либо цена вместо единицы.
+    if _WORK_RE.match(n) or (unit is not None and _PRICE_UNIT_RE.match(norm_text(unit))):
+        return _REASON_WORK
+
+    # 4. Машины и механизмы: ведомость потребностей в них.
+    if _MACHINES_SECTION_RE.search(sec) and _MACHINES_HEAD_RE.search(sec):
+        return _REASON_MACHINES
+
+    # 5. Отходы, мусор и позиции, утратившие ценность.
+    if _WASTE_RE.search(n) or _WASTE_RE.search(sec) or _WASTE_NAME_START_RE.match(n) or _WASTE_LOST_RE.search(n):
+        return _REASON_WASTE
+
+    # 6. Существующее оборудование: оно не поставляется и не учитывается.
+    if "существующ" in n and quantity is None:
+        return _REASON_EXISTING
+
+    # 7. Слипшиеся строки таблицы: числа из соседних строк в примечании.
+    note = position.note
+    if note is not None and _STUCK_NOTE_RE.match(norm_text(note)):
+        return _REASON_STUCK
+
+    # 8. Норматив или документ вместо позиции.
+    if _NORM_RE.fullmatch(n):
+        return _REASON_NORM
+
+    # 9. Строка текста без количества: из неё нельзя восстановить позицию.
+    if quantity is None and _is_docx_text(position.sources[0] if position.sources else None):
+        return _REASON_NO_QTY
+
+    return None
+
+
+def _is_not_in_supply(position: Position) -> bool:
+    """True, если в примечании сказано, что позиция в поставку не входит."""
+    note = position.note
+    if note is None:
+        return False
+    text = norm_text(note)
+    return bool(_NOT_IN_SUPPLY_RE.search(text) and _SUPPLY_RE.search(text))
+
+
+def clean_positions(
+    positions: PositionList | list[Position],
+) -> tuple[list[Position], list[RejectedPosition]]:
+    """Отделить реальные позиции от строк, которые позициями не являются.
+
+    Позиции, помеченные как не входящие в поставку, сохраняются, но получают флаг
+    ``not_in_supply``. Входные объекты не изменяются: помеченная позиция — это копия.
+    """
+    items = positions.positions if isinstance(positions, PositionList) else list(positions)
+
+    kept: list[Position] = []
+    rejected: list[RejectedPosition] = []
+
+    for position in items:
+        n = norm_text(position.name)
+        sec = norm_text(position.section or "")
+
+        reason = _reject_reason(position, n, sec)
+        if reason is not None:
+            rejected.append(RejectedPosition(position=position, reason=reason))
+            continue
+
+        if _is_not_in_supply(position):
+            kept.append(position.model_copy(update={"flags": [*position.flags, "not_in_supply"]}))
+            continue
+
+        kept.append(position)
+
+    return kept, rejected

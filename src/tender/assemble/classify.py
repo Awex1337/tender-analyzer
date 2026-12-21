@@ -9,7 +9,6 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
-from tender.assemble import units
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.llm.prompts import load_prompt
 from tender.normalize import norm_text
@@ -87,18 +86,23 @@ def _name_words(name: str) -> list[str]:
 
 
 def _dictionary_category(name: str) -> Category | None:
-    """Найти категорию по первым подходящим словам названия."""
-    best_category: Category | None = None
-    best_length = -1
+    """Найти категорию по первому слову названия, совпавшему со словарём.
 
+    Внутри одного слова выбирается самый длинный подходящий ключ; слова после
+    первого совпавшего не рассматриваются.
+    """
     for word in _name_words(name):
+        best_key = ""
+        best_category: Category | None = None
         for category, words in _CATEGORY_WORDS.items():
             for key in words:
-                if word.startswith(key) and len(key) > best_length:
+                if word.startswith(key) and len(key) > len(best_key):
+                    best_key = key
                     best_category = category
-                    best_length = len(key)
+        if best_category is not None:
+            return best_category
 
-    return best_category
+    return None
 
 
 def _group_category(name: str) -> Category | None:

@@ -47,6 +47,23 @@ def test_dictionary_precedence_over_existing_category() -> None:
     assert resolved == []
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Шкаф с клеммами", Category.EQUIPMENT),
+        ("Клемма для шкафа", Category.MATERIAL),
+    ],
+)
+def test_first_matching_word_wins(name: str, expected: Category) -> None:
+    """Категорию задаёт первое совпавшее слово, а не самое длинное ключевое."""
+    positions = [Position(name=name)]
+
+    resolved = classify_positions(positions)
+
+    assert positions[0].category == expected
+    assert resolved == []
+
+
 def test_model_fallback_sets_category_and_flag() -> None:
     """Модель классифицирует неизвестные названия и помечает их флагом."""
     positions = [

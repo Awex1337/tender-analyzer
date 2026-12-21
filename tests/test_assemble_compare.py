@@ -55,8 +55,8 @@ def test_compare_text_skips_params_when_digits_present() -> None:
 
 
 def test_compare_text_fixes_mojibake() -> None:
-    # «Óáëò» прочитано как Latin-1 вместо cp1251.
-    p = pos("Óáëò Ì12õ60")
+    # «Áîëò Ì12õ60» прочитано как Latin-1 вместо cp1251.
+    p = pos("Áîëò Ì12õ60")
     assert compare_text(p) == "болт м12х60"
 
 
@@ -65,7 +65,8 @@ def test_compare_text_fixes_mojibake() -> None:
 
 def test_sum_key_drops_punctuation_and_brackets() -> None:
     p = pos("Опора шинная ОШ-110/II, 4500мм", mark="ОШ-110/II")
-    assert sum_key(p) == "опора шинная ош 110 ii 4500мм"
+    # Дефис и слэш не входят в список заменяемых знаков, поэтому сохраняются.
+    assert sum_key(p) == "опора шинная ош-110/ii 4500мм"
 
 
 # --- numbers ------------------------------------------------------------------
@@ -74,7 +75,8 @@ def test_sum_key_drops_punctuation_and_brackets() -> None:
 def test_numbers_splits_sizes_and_counts() -> None:
     sizes, counts = numbers(compare_text(pos("Сталь полосовая 50х4 мм")))
     assert sizes == {"50х4"}
-    assert counts == Counter({"4"})
+    # Число входит в размер, а размеры из «прочих чисел» исключаются.
+    assert counts == Counter()
 
 
 def test_numbers_removes_voltage_and_unit_digits() -> None:

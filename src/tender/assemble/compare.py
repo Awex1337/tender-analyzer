@@ -47,6 +47,9 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _PUNCT_RE = re.compile(r"(?<!\d)[.,;:](?!\d)")
 _SPACES_RE = re.compile(r"\s+")
 
+# Знаки препинания в наименовании и марке: они не несут смысла для сравнения.
+_PUNCTUATION_RE = re.compile(r"[^\w\s]")
+
 # Перечисления стандартов и марок, которые не помогают отличить позицию.
 _STOP_MARKS = frozenset({"гост", "ост", "ту", "сто", "ухл", "хл"})
 
@@ -109,7 +112,8 @@ def _clean(text: str) -> str:
     result = norm_text(fix_mojibake(text))
     result = _NAME_MARK_RE.sub("х", result)
     result = _NG_A_RE.sub("нг", result)
-    return _STANDARD_RE.sub("", result)
+    result = _STANDARD_RE.sub("", result)
+    return _SPACES_RE.sub(" ", _PUNCTUATION_RE.sub(" ", result)).strip()
 
 
 def compare_text(p: Position, params: bool = True) -> str:

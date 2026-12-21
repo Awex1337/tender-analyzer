@@ -331,6 +331,37 @@ def test_heading_on_separate_line(tmp_path: Path) -> None:
     assert result.positions[0].name == "Шкафов управления выключателя ШУ-1"
 
 
+def test_heading_on_separate_line_without_quantity(tmp_path: Path) -> None:
+    """Заголовок на отдельной строке, строки «Количество» нет: позиция с quantity=None."""
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        c.setFont(font, 12)
+        c.drawString(50, 780, "Карта заказа")
+        c.setFont(font, 10)
+        c.drawString(50, 760, "шкафов управления выключателя ШУ-1")
+
+    path = make_pdf_cyr(tmp_path / "card.pdf", [draw])
+
+    result = extract(_doc(path), path)
+
+    assert len(result.positions) == 1
+    assert result.positions[0].name == "Шкафов управления выключателя ШУ-1"
+    assert result.positions[0].quantity is None
+    assert result.positions[0].unit is None
+
+
+def test_heading_line_without_subject_gives_warning(tmp_path: Path) -> None:
+    """Заголовок без наименования на следующей строке не даёт ни позиции, ни таблицы."""
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page("Карта заказа", None)])
+
+    result = extract(_doc(path), path)
+
+    assert result.positions == []
+    assert result.warnings == [
+        f"{path}: опросный лист — не найдено ни наименование, ни таблица"
+    ]
+
+
 def test_quantity_too_far_or_next_line(tmp_path: Path) -> None:
     """Число дальше 30 нецифровых символов или на следующей строке не распознаётся."""
     # Число дальше 30 символов.

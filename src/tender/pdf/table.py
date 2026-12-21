@@ -1,0 +1,632 @@
+"""Разметка таблиц листа: заголовки, колонки, роли и область таблицы.
+
+Модуль работает только с разметкой страницы (:class:`~tender.pdf.layout.PageLayout`)
+и не читает файлы: все функции чистые, поэтому их удобно проверять синтетическими
+наборами слов и линий.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from tender.pdf.clean import compact
+from tender.pdf.layout import PageLayout, Rule, Word, group_lines
+
+if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
+    from tender.pdf.layout import Rule
+
+__all__ = ["RawTable", "TableFrame", "compact", "detect_frames"]
+
+#: Компактная форма якоря заголовка таблицы: слово «наименование».
+_NAME_PREFIX = "наимен"
+
+#: Компактная форма заголовка количества: «кол», «количество».
+_QTY_PREFIX = "кол"
+
+#: Запас полосы заголовка по вертикали, когда линий сверху и снизу нет, в пунктах.
+_BAND_PAD = 12.0
+
+#: Максимальный разрыв между словами по x внутри одной строки заголовка, в пунктах.
+_WORD_GAP = 40.0
+
+#: Слова заголовка другой таблицы дальше этого разрыва по x не относятся к колонкам.
+_HEADER_SPREAD = 150.0
+
+#: Максимальный зазор между словами одной ячейки, в пунктах.
+_CELL_GAP = 8.0
+
+#: Запас слева от первой ячейки заголовка без вертикальных линий, в пунктах.
+_AREA_LEFT_PAD = 40.0
+
+#: Запас справа от последней ячейки заголовка без вертикальных линий, в пунктах.
+_AREA_RIGHT_PAD = 150.0
+
+#: Минимальное число вертикальных линий для колонок по линиям.
+_MIN_V_RULES = 3
+
+#: Разрыв между соседними строками текста, после которого таблица заканчивается.
+_ROW_GAP = 40.0
+
+#: Минимальная высота строки текста, в пунктах.
+_MIN_LINE_HEIGHT = 4.0
+
+#: Минимальная высота заголовка, в пунктах.
+_MIN_HEADER_HEIGHT = 4.0
+
+#: Минимальная ширина заголовка, в пунктах.
+_MIN_HEADER_WIDTH = 12.0
+
+#: Минимальная ширина колонки, в пунктах.
+_MIN_COLUMN_WIDTH = 4.0
+
+#: Минимальная ширина ячейки заголовка, в пунктах.
+_MIN_CELL_WIDTH = 4.0
+
+#: Минимальное число ячеек заголовка.
+_MIN_CELLS = 2
+
+#: Минимальное число распознанных ролей.
+_MIN_ROLES = 2
+
+#: Компактная форма слова «тип»: отдельная роль без префикса.
+_TYPE_WORD = "тип"
+
+#: Компактная форма заголовка позиции: «поз», «позиция».
+_POS_PREFIX = "поз"
+
+#: Компактная форма заголовка массы: «масса».
+_MASS_PREFIX = "масс"
+
+#: Компактная форма заголовка примечания: «примечание».
+_NOTE_PREFIX = "примечан"
+
+#: Компактные формы заголовков поставщика: «поставщик», «изготовитель», «завод».
+_SUPPLIER_PREFIXES = ("поставщ", "изготовит", "завод")
+
+#: Компактная форма заголовка кода: «код».
+_CODE_PREFIX = "код"
+
+#: Компактная форма заголовка единицы: «ед», «ед. изм.», «единица измерения».
+_UNIT_PREFIX = "ед"
+
+#: Максимальная длина компактной формы заголовка единицы.
+_UNIT_MAX_LEN = 8
+
+#: Компактные формы, по которым ячейка относится к единице измерения.
+_UNIT_WORDS = ("единиц",)
+
+#: Компактные формы, по которым ячейка относится к обозначению или марке.
+_MARK_WORDS = ("обозначен", "марк")
+
+#: Компактная форма заголовка обозначения: «обозначение».
+_MARK_PREFIX = "обозначен"
+
+#: Порядок ролей: первое совпадение выигрывает, роли «кол» и «единиц» не пересекаются.
+_ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("name", (_NAME_PREFIX,), ()),
+    ("qty", (_QTY_PREFIX,), ()),
+    ("unit", (), (_UNIT_WORDS[0],)),
+    ("mark", (), (_MARK_WORDS[0], _MARK_WORDS[1], _TYPE_WORD)),
+    ("pos", (_POS_PREFIX,), ()),
+    ("mass", (_MASS_PREFIX,), ()),
+    ("note", (_NOTE_PREFIX,), ()),
+    ("supplier", _SUPPLIER_PREFIXES, ()),
+    ("code", (_CODE_PREFIX,), ()),
+)
+
+#: Символ переноса, снимаемый при склейке ячеек заголовка.
+_HYPHEN = "-"
+
+
+@dataclass(slots=True)
+class TableFrame:
+    """Рамка таблицы: заголовок, колонки и область разбора.
+
+    Attributes:
+        page: Номер листа.
+        header: Тексты ячеек заголовка слева направо.
+        roles: Роль колонки по индексу колонки.
+        columns: Границы колонок: пары ``(x0, x1)`` слева направо.
+        area: Область таблицы: ``(x0, x1, top, bottom)``.
+        header_bottom: Нижняя граница заголовка.
+    """
+
+    page: int
+    header: list[str] = field(default_factory=list)
+    roles: dict[str, int] = field(default_factory=dict)
+    columns: list[tuple[float, float]] = field(default_factory=list)
+    area: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    header_bottom: float = 0.0
+
+
+class RawTable(BaseModel):
+    """Сырая таблица листа: заголовок, роли и строки ячеек.
+
+    Attributes:
+        page: Номер листа.
+        header: Тексты ячеек заголовка слева направо.
+        roles: Роль колонки: индекс колонки в :attr:`header`.
+        caption: Название таблицы или ``''``.
+        rows: Строки таблицы: ячейки слева направо.
+        row_gaps: Разрывы между соседними строками в пунктах.
+        ruled: True, когда колонки заданы вертикальными линиями.
+    """
+
+    page: int
+    header: list[str] = Field(default_factory=list)
+    roles: dict[str, int] = Field(default_factory=dict)
+    caption: str = ""
+    rows: list[list[str]] = Field(default_factory=list)
+    row_gaps: list[float] = Field(default_factory=list)
+    ruled: bool = False
+
+
+def _role_of(value: str) -> str | None:
+    """Роль ячейки заголовка по её компактной форме или ``None``.
+
+    Args:
+        value: Компактная форма текста ячейки.
+
+    Returns:
+        Название роли по :data:`_ROLE_ORDER` или ``None``, если ролей нет.
+    """
+    if not value:
+        return None
+    for role, prefixes, words in _ROLE_ORDER:
+        if any(value.startswith(prefix) for prefix in prefixes):
+            return role
+        if any(word in value for word in words):
+            return role
+    return None
+
+
+def _roles_of(cells: list[str]) -> dict[str, int]:
+    """Роли колонок: роль занимает левую из свободных колонок.
+
+    Args:
+        cells: Тексты ячеек заголовка слева направо.
+
+    Returns:
+        Словарь ``роль -> индекс колонки``; повтор роли не перезаписывает первую
+        колонку.
+    """
+    roles: dict[str, int] = {}
+    for index, cell in enumerate(cells):
+        role = _role_of(compact(cell))
+        if role is None or role in roles:
+            continue
+        roles[role] = index
+    return roles
+
+
+def _h_rules_around(layout: PageLayout, anchor: Word) -> tuple[float, float] | None:
+    """Ближайшие горизонтальные линии сверху и снизу слова-якоря.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+
+    Returns:
+        Пара ``(top, bottom)`` полос заголовка или ``None``, если одной из линий нет.
+    """
+    above = [rule for rule in layout.h_rules if rule.top < anchor.top]
+    below = [rule for rule in layout.h_rules if rule.bottom > anchor.bottom]
+    if not above or not below:
+        return None
+    return max(rule.top for rule in above), min(rule.bottom for rule in below)
+
+
+def _band_of(layout: PageLayout, anchor: Word) -> tuple[float, float]:
+    """Полоса заголовка вокруг слова-якоря по вертикали.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+
+    Returns:
+        Пара ``(top, bottom)``: границы полосы заголовка.
+    """
+    rules = _h_rules_around(layout, anchor)
+    if rules is not None:
+        return rules
+    return anchor.top - _BAND_PAD, anchor.bottom + _BAND_PAD
+
+
+def _v_rules_crossing(layout: PageLayout, band: tuple[float, float]) -> list[Rule]:
+    """Вертикальные линии, пересекающие полосу заголовка.
+
+    Args:
+        layout: Разметка листа.
+        band: Границы полосы заголовка ``(top, bottom)``.
+
+    Returns:
+        Линии, у которых ``top`` и ``bottom`` охватывают полосу заголовка.
+    """
+    top, bottom = band
+    return [
+        rule
+        for rule in layout.v_rules
+        if rule.top <= top + _RULE_EPS and rule.bottom >= bottom - _RULE_EPS
+    ]
+
+
+#: Допуск совпадения границ вертикальной линии с полосой заголовка, в пунктах.
+_RULE_EPS = 1.0
+
+
+def _rule_bounds(v_rules: list[Rule]) -> list[tuple[float, float]]:
+    """Границы колонок по вертикальным линиям: промежутки между соседними линиями.
+
+    Args:
+        v_rules: Вертикальные линии, пересекающие полосу заголовка.
+
+    Returns:
+        Пары ``(x0, x1)`` — промежутки между соседними линиями слева направо.
+    """
+    keys = sorted({round(rule.x0, 2) for rule in v_rules})
+    bounds: list[tuple[float, float]] = []
+    for left, right in zip(keys, keys[1:], strict=False):
+        if right - left > _MIN_COLUMN_WIDTH:
+            bounds.append((left, right))
+    return bounds
+
+
+def _band_words(
+    layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
+) -> list[Word]:
+    """Слова полосы заголовка, относящиеся к таблице этого якоря.
+
+    Слово попадает в заголовок, если оно лежит в полосе заголовка, связано с якорем
+    разрывом по x не больше :data:`_WORD_GAP` и, когда есть вертикальные линии,
+    находится между крайними линиями таблицы.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+        band: Границы полосы заголовка ``(top, bottom)``.
+        v_rules: Вертикальные линии, пересекающие полосу заголовка.
+
+    Returns:
+        Слова полосы заголовка слева направо.
+    """
+    top, bottom = band
+    words = [
+        word
+        for word in layout.words
+        if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
+    ]
+    if v_rules:
+        left = min(rule.x0 for rule in v_rules)
+        right = max(rule.x1 for rule in v_rules)
+        words = [word for word in words if word.x0 >= left - _RULE_EPS and word.x1 <= right + _RULE_EPS]
+        return sorted(words, key=lambda item: (item.top, item.x0))
+
+    words.sort(key=lambda item: (item.top, item.x0))
+    picked = [anchor]
+    for word in words:
+        if word is anchor:
+            continue
+        if any(
+            _gap(picked[-1], word) <= _WORD_GAP for _ in range(1)
+        ):
+            picked.append(word)
+    return sorted(picked, key=lambda item: (item.top, item.x0))
+
+
+def _gap(left: Word, right: Word) -> float:
+    """Разрыв по x между словами: 0, когда они перекрываются."""
+    return max(0.0, max(left.x0, right.x0) - min(left.x1, right.x1))
+
+
+def _cells_of(words: list[Word]) -> list[list[Word]]:
+    """Склеить слова заголовка в ячейки по перекрытию и зазору по x.
+
+    Слова разных строк, перекрывающиеся по x, относятся к одной ячейке, поэтому
+    заголовок с переносом («Обозна-» / «чение») собирается в одну ячейку.
+
+    Args:
+        words: Слова заголовка.
+
+    Returns:
+        Ячейки: списки слов слева направо, внутри строки сверху вниз.
+    """
+    cells: list[list[Word]] = []
+    for word in sorted(words, key=lambda item: (item.x0, item.top)):
+        for cell in cells:
+            if _gap(cell[0], word) <= _CELL_GAP:
+                cell.append(word)
+                break
+        else:
+            cells.append([word])
+    return cells
+
+
+def _cell_text(words: list[Word]) -> str:
+    """Текст ячейки заголовка: слова через пробел, перенос склеивается без пробела.
+
+    Args:
+        words: Слова ячейки.
+
+    Returns:
+        Текст ячейки.
+    """
+    pieces: list[str] = []
+    for word in sorted(words, key=lambda item: (item.top, item.x0)):
+        text = word.text.strip()
+        if not text:
+            continue
+        if pieces and pieces[-1].endswith(_HYPHEN):
+            pieces[-1] = pieces[-1][:-1] + text
+        else:
+            pieces.append(text)
+    return " ".join(pieces)
+
+
+def _cell_bounds(cells: list[list[Word]]) -> list[tuple[float, float]]:
+    """Границы ячеек заголовка по x: середина между соседними ячейками.
+
+    Args:
+        cells: Ячейки заголовка слева направо.
+
+    Returns:
+        Пары ``(x0, x1)``: границы колонок; крайние колонки открыты в сторону
+        области таблицы.
+    """
+    spans = [(min(word.x0 for word in cell), max(word.x1 for word in cell)) for cell in cells]
+    bounds: list[tuple[float, float]] = []
+    for index, (left, right) in enumerate(spans):
+        start = left if index == 0 else (spans[index - 1][1] + left) / 2
+        end = right if index == len(spans) - 1 else (right + spans[index + 1][0]) / 2
+        bounds.append((start, end))
+    return bounds
+
+
+def _column_of(bounds: list[tuple[float, float]], center: float) -> int | None:
+    """Номер колонки, в которую попадает слово по центру ``(x0 + x1) / 2``.
+
+    Args:
+        bounds: Границы колонок слева направо.
+        center: Центр слова по x.
+
+    Returns:
+        Номер колонки или ``None``, если центр вне колонок.
+    """
+    for index, (left, right) in enumerate(bounds):
+        if left <= center <= right:
+            return index
+    return None
+
+
+def _header_bottom(cells: list[list[Word]]) -> float:
+    """Нижняя граница заголовка: самый низ слов заголовка."""
+    return max(word.bottom for cell in cells for word in cell)
+
+
+def _area_x(
+    layout: PageLayout,
+    bounds: list[tuple[float, float]],
+    v_rules: list[Rule],
+    headers: list[TableFrame],
+) -> tuple[float, float]:
+    """Границы области таблицы по x.
+
+    С вертикальными линиями область равна промежутку между крайними линиями; без
+    них — от первой ячейки заголовка с запасом :data:`_AREA_LEFT_PAD` до последней
+    ячейки с запасом :data:`_AREA_RIGHT_PAD`, но не дальше соседнего заголовка на
+    той же высоте.
+
+    Args:
+        layout: Разметка листа.
+        bounds: Границы колонок.
+        v_rules: Вертикальные линии, пересекающие полосу заголовка.
+        headers: Рамки всех заголовков листа.
+
+    Returns:
+        Пара ``(x0, x1)``.
+    """
+    if v_rules:
+        return min(rule.x0 for rule in v_rules), max(rule.x1 for rule in v_rules)
+
+    left = bounds[0][0] - _AREA_LEFT_PAD
+    right = bounds[-1][1] + _AREA_RIGHT_PAD
+    for other in headers:
+        if other is None or not other.columns:
+            continue
+        if abs(other.header_bottom - bounds[0][0]) > _BAND_PAD:
+            continue
+        if other.columns[0][0] >= bounds[-1][1]:
+            right = min(right, other.columns[0][0])
+        elif other.columns[-1][1] <= bounds[0][0]:
+            left = max(left, other.columns[-1][1])
+    return left, right
+
+
+def _area_bottom(
+    layout: PageLayout,
+    header_bottom: float,
+    v_rules: list[Rule],
+    headers: list[TableFrame],
+    x0: float,
+    x1: float,
+) -> float:
+    """Нижняя граница области таблицы по y.
+
+    С вертикальными линиями область доходит до самого низа этих линий; без них — до
+    разрыва между соседними строками текста больше :data:`_ROW_GAP`. В любом случае
+    область не опускается ниже ``stamp_top`` и ниже следующего заголовка в той же
+    полосе по x.
+
+    Args:
+        layout: Разметка листа.
+        header_bottom: Нижняя граница заголовка.
+        v_rules: Вертикальные линии, пересекающие полосу заголовка.
+        headers: Рамки всех заголовков листа.
+        x0: Левая граница области.
+        x1: Правая граница области.
+
+    Returns:
+        Нижняя граница области в пунктах.
+    """
+    bottom = header_bottom
+    if v_rules:
+        bottom = max(bottom, max(rule.bottom for rule in v_rules))
+    else:
+        bottom = _text_bottom(layout, header_bottom, x0, x1)
+
+    if layout.stamp_top is not None and layout.stamp_top > header_bottom:
+        bottom = min(bottom, layout.stamp_top)
+
+    for other in headers:
+        if other is None or not other.columns:
+            continue
+        if other.header_bottom <= header_bottom:
+            continue
+        if other.columns[-1][0] >= x1 or other.columns[0][1] <= x0:
+            continue
+        bottom = min(bottom, other.header_bottom)
+    return bottom
+
+
+def _text_bottom(layout: PageLayout, header_bottom: float, x0: float, x1: float) -> float:
+    """Низ текста таблицы: строки до разрыва больше :data:`_ROW_GAP`.
+
+    Args:
+        layout: Разметка листа.
+        header_bottom: Нижняя граница заголовка.
+        x0: Левая граница области.
+        x1: Правая граница области.
+
+    Returns:
+        Нижняя граница области по тексту.
+    """
+    lines = [
+        line
+        for line in group_lines(
+            [
+                word
+                for word in layout.words
+                if word.top > header_bottom + _RULE_EPS
+                and word.x1 > x0
+                and word.x0 < x1
+            ]
+        )
+    ]
+    if not lines:
+        return header_bottom
+
+    bottom = max(word.bottom for word in lines[0])
+    previous = bottom
+    for line in lines[1:]:
+        top = min(word.top for word in line)
+        if top - previous > _ROW_GAP:
+            break
+        bottom = max(word.bottom for word in line)
+        previous = bottom
+    return bottom
+
+
+def _frame_of(
+    layout: PageLayout, anchor: Word, headers: list[TableFrame]
+) -> TableFrame | None:
+    """Рамка таблицы для слова-якоря заголовка или ``None``.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+        headers: Рамки всех заголовков листа; нужны для ограничения области.
+
+    Returns:
+        Рамка таблицы или ``None``, когда заголовок или колонки не найдены.
+    """
+    band = _band_of(layout, anchor)
+    v_rules = _v_rules_crossing(layout, band)
+    words = _band_words(layout, anchor, band, v_rules)
+    if not words:
+        return None
+
+    if len(v_rules) >= _MIN_V_RULES:
+        bounds = _rule_bounds(v_rules)
+        cells = _cells_of(words)
+        if len(bounds) < _MIN_CELLS:
+            return None
+        header = [
+            _cell_text([word for word in words if _column_of(bounds, (word.x0 + word.x1) / 2) == index])
+            for index in range(len(bounds))
+        ]
+        header = [text for text in header]
+    else:
+        cells = _cells_of(words)
+        if len(cells) < _MIN_CELLS:
+            return None
+        bounds = _cell_bounds(cells)
+        header = [_cell_text(cell) for cell in cells]
+
+    header = [text for text in header if text]
+    if len(header) < _MIN_CELLS:
+        return None
+
+    roles = _roles_of(header)
+    if len(roles) < _MIN_ROLES:
+        return None
+
+    header_bottom = _header_bottom(cells)
+    x0, x1 = _area_x(layout, bounds, v_rules, headers)
+    bottom = _area_bottom(layout, header_bottom, v_rules, headers, x0, x1)
+
+    return TableFrame(
+        page=layout.number,
+        header=header,
+        roles=roles,
+        columns=bounds,
+        area=(x0, x1, header_bottom, bottom),
+        header_bottom=header_bottom,
+    )
+
+
+def detect_frames(layout: PageLayout) -> list[TableFrame]:
+    """Найти рамки таблиц на листе.
+
+    Якорем таблицы служит слово, компактная форма которого начинается с
+    «наимен», а в полосе заголовка обязательно есть слово на «кол». Полоса
+    заголовка берётся между ближайшими горизонтальными линиями сверху и снизу
+    якоря, а без них — от ``top - 12`` до ``bottom + 12``. Таблиц на листе может
+    быть несколько: каждая обрабатывается независимо, и слова другой таблицы в
+    полосу заголовка не попадают.
+
+    Args:
+        layout: Разметка листа.
+
+    Returns:
+        Рамки таблиц сверху вниз; лист без заголовка даёт пустой список.
+    """
+    anchors = [
+        word
+        for word in layout.words
+        if compact(word.text).startswith(_NAME_PREFIX)
+    ]
+    anchors.sort(key=lambda item: (item.top, item.x0))
+
+    headers: list[TableFrame] = []
+    for anchor in anchors:
+        band = _band_of(layout, anchor)
+        v_rules = _v_rules_crossing(layout, band)
+        words = _band_words(layout, anchor, band, v_rules)
+        if not any(compact(word.text).startswith(_QTY_PREFIX) for word in words):
+            continue
+        frame = _frame_of(layout, anchor, headers)
+        if frame is None:
+            continue
+        if any(
+            abs(other.header_bottom - frame.header_bottom) <= _MIN_HEADER_HEIGHT
+            and other.columns[0][0] < frame.columns[-1][1]
+            and other.columns[-1][1] > frame.columns[0][0]
+            for other in headers
+        ):
+            continue
+        headers.append(frame)
+
+    headers.sort(key=lambda item: (item.header_bottom, item.columns[0][0] if item.columns else 0.0))
+    return headers

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from docx import Document
-from docx.table import Table
+from docx.table import Table, _Row
 from docx.text.paragraph import Paragraph
 from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
@@ -325,6 +325,62 @@ def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
     return merged
 
 
+def _row_spans(row: _Row) -> list[tuple[int, int]]:
+    """Пары ``(начальная grid-колонка, ширина)`` физических ячеек строки.
+
+    Отсчёт колонок ведётся от ``row.grid_cols_before``: строка может начинаться
+    с пропущенных колонок.
+    """
+    spans: list[tuple[int, int]] = []
+    start = row.grid_cols_before
+    for tc in row._tr.tc_lst:
+        width = tc.grid_span
+        spans.append((start, width))
+        start += width
+    return spans
+
+
+def _aligned_rows(table: Table) -> list[list[str]]:
+    """Строки таблицы, выровненные по сетке первой строки.
+
+    В реальных таблицах Word сетка слитых ячеек меняется внутри таблицы:
+    ``row.cells`` повторяет слитую ячейку по разу на каждую grid-колонку, и
+    из-за этого логические колонки строк смещаются. Если число физических ячеек
+    строки совпадает с числом в первой строке, больше единицы и раскладка
+    отличается, текст каждой физической ячейки раскладывается по всем grid-
+    колонкам k-й ячейки первой строки. Во всех остальных случаях строка
+    остаётся как есть.
+    """
+    raw_rows: list[list[str]] = [
+        [_normalize_cell(cell.text) for cell in row.cells] for row in table.rows
+    ]
+    if not raw_rows:
+        return raw_rows
+
+    first_row = table.rows[0]
+    reference = _row_spans(first_row)
+    width = sum(span for _, span in reference)
+    aligned: list[list[str]] = []
+
+    for row, cells in zip(table.rows, raw_rows):
+        spans = _row_spans(row)
+        if (
+            len(spans) == len(reference)
+            and len(spans) > 1
+            and spans != reference
+        ):
+            rebuilt: list[str] = []
+            for ref_start, ref_width in reference:
+                index = ref_start - row.grid_cols_before
+                text = cells[index] if 0 <= index < len(cells) else ""
+                rebuilt.extend([text] * ref_width)
+            aligned.append(rebuilt)
+        else:
+            aligned.append(cells)
+
+    return aligned
+
+
 def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     """Прочитать таблицу: заголовок (со склейкой строк) и роли колонок.
 
@@ -332,7 +388,7 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     сопоставляются построчно, а в одну строку текст схлопывается уже при
     использовании (:func:`_flatten`).
     """
-    rows = [[_normalize_cell(cell.text) for cell in row.cells] for row in table.rows]
+    rows = _aligned_rows(table)
     if not rows:
         return _Table(number=number, heading=heading)
 

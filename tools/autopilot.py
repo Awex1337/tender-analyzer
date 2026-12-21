@@ -7,7 +7,9 @@ autopilot.py — облачная модель планирует и прове�
   2. Для каждой задачи Aider с локальной моделью правит код и делает коммит
   3. Скрипт запускает тесты и берёт diff
   4. Облачная модель проверяет diff и вывод тестов: "ok" или готовый промпт на исправление
-  5. Исправления повторяются до --max-fix раз, потом задача помечается "нужен человек"
+  5. Исправления повторяются до --max-fix раз, потом задача помечается "нужен человек":
+     её код откатывается (попытка сохраняется в ветке <ветка>-z<номер>), а задачи, которые
+     зависят от её файлов, пропускаются — следующие задачи начинают с зелёных тестов
 
 Работает в отдельной git-ветке autopilot/<дата>, ваша основная ветка не трогается.
 Зависимостей кроме Python 3.10+, git и aider нет.
@@ -54,7 +56,11 @@ PROMPTS = {
 "files":["файлы, которые исполнитель создаёт или меняет"],
 "read":["уже существующие файлы, которые нужно видеть, но не менять (импортируемые модули и т.п.)"],
 "acceptance":"как понять, что готово"}]}
-Исполнитель видит только файлы из files и read — всё, от чего зависит задача, перечисли в read.""",
+Исполнитель видит только файлы из files и read — всё, от чего зависит задача, перечисли в read.
+Контекст исполнителя мал: в read клади только то, без чего задачу не сделать. Большой модуль,
+от которого нужна одна функция, в read не клади — опиши в prompt её имя, параметры и что она
+возвращает. Если меняемый файл уже большой (больше ~800 строк), лучше вынести новую часть в
+отдельный модуль.""",
         "reviewer": """Ты — строгий рецензент кода.
 Код написан другой (локальной) моделью. Ты не видел процесса генерации:
 у тебя есть только задача, diff и вывод тестов.
@@ -75,6 +81,7 @@ PROMPTS = {
                      "файлы уже есть в чате (часть — только для чтения). Ничего не спрашивай и не проси "
                      "добавить файлы: сразу выдай полные блоки правок для файлов задачи."),
         "rework": "Доработка задачи «{title}».",
+        "previous": "Прошлая попытка этой задачи не прошла проверку. Замечание рецензента:",
         "default_fix": "Исправь ошибки, из-за которых не проходят тесты.",
         "test_output": "Вывод тестов (код {code}):",
         "task": "Задача", "missing": "ВНИМАНИЕ: файлы задачи не созданы, пусты или не закоммичены",
@@ -115,7 +122,11 @@ Reply with JSON ONLY, no explanations and no ``` wrapper. Inside JSON strings:
 "files":["files the executor creates or changes"],
 "read":["existing files the executor must see but not change (imported modules etc.)"],
 "acceptance":"how to tell it is done, in English"}]}
-The executor sees only the files from files and read — list in read everything the task depends on.""",
+The executor sees only the files from files and read — list in read everything the task depends on.
+The executor's context is small: put in read only what the task cannot be done without. Do not put
+a big module in read when only one function of it is needed — describe its name, parameters and
+return value in the prompt instead. If a file to change is already big (over ~800 lines), prefer
+putting the new part into a separate module.""",
         "reviewer": """You are a strict code reviewer.
 The code was written by another (local) model. You did not see how it was generated:
 you only have the task, the diff and the test output.
@@ -139,6 +150,7 @@ Reply with JSON ONLY:
                      "are already in the chat (some are read-only). Do not ask questions and do not ask to "
                      "add files: output complete edit blocks for the task files right away."),
         "rework": "Rework of the task «{title}».",
+        "previous": "A previous attempt at this task failed review. Reviewer's remark:",
         "default_fix": "Fix the errors that make the tests fail.",
         "test_output": "Test output (exit code {code}):",
         "task": "Task", "missing": "WARNING: task files were not created, are empty or not committed",
@@ -588,22 +600,62 @@ class Autopilot:
 
     # --- исполнитель
 
-    def context_files(self, task, files):
-        """Файлы «только для чтения»: из поля read плана + весь код в src/ и pyproject.toml.
+    IMPORT_RE = re.compile(r"^\s*(?:from\s+(\.*[\w.]*)\s+import|import\s+([\w.]+))", re.M)
 
-        Без них модель просит «добавьте schema.py в чат», Aider добавляет файл и выбрасывает
-        уже написанные правки — так в фазе 1 терялось по 30 минут на задачу.
+    def imported_files(self, files, tracked):
+        """Файлы проекта, которые импортируют меняемые файлы (from x.y import / import x.y)."""
+        found = []
+        for f in files:
+            path = self.repo / f
+            if not f.endswith(".py") or not path.exists():
+                continue
+            package = Path(f).parent
+            for m in self.IMPORT_RE.finditer(path.read_text(encoding="utf-8", errors="ignore")):
+                name = m.group(1) or m.group(2) or ""
+                if name.startswith("."):
+                    dots = len(name) - len(name.lstrip("."))
+                    base = package
+                    for _ in range(dots - 1):
+                        base = base.parent
+                    rel = base.joinpath(*[p for p in name.lstrip(".").split(".") if p])
+                    candidates = [rel.with_suffix(".py"), rel / "__init__.py"]
+                else:
+                    parts = name.split(".")
+                    candidates = []
+                    for root in (Path("src"), Path(".")):
+                        rel = root.joinpath(*parts)
+                        candidates += [rel.with_suffix(".py"), rel / "__init__.py"]
+                for c in candidates:
+                    c = c.as_posix()
+                    if c in tracked and c not in found:
+                        found.append(c)
+                        break
+        return found
+
+    def context_files(self, task, files):
+        """Файлы «только для чтения»: read из плана, затем модули, импортируемые меняемыми файлами.
+
+        Весь src/ больше не добавляется: в фазе 4 он не помещался в контекст модели вместе с
+        меняемыми файлами и выводом тестов. Бюджет — --context-chars минус размер меняемых
+        файлов; после переполнения контекста задача повторяется с меньшим бюджетом
+        (task["context_scale"]).
         """
         tracked = git(self.repo, "ls-files", check=False).splitlines()
-        wanted = [f for f in task.get("read", []) if f in tracked]
-        wanted += [f for f in tracked if f == "pyproject.toml"
-                   or (f.startswith("src/") and f.endswith(".py"))]
+        tracked_set = set(tracked)
+        scale = float(task.get("context_scale", 1.0))
+        own = sum((self.repo / f).stat().st_size for f in files if (self.repo / f).is_file())
+        budget = int(self.a.context_chars * scale) - own
+        wanted = [f for f in task.get("read", []) if f in tracked_set]
+        wanted += self.imported_files(files, tracked_set)
+        if "pyproject.toml" in tracked_set:
+            wanted.append("pyproject.toml")
         out, total = [], 0
         for f in dict.fromkeys(wanted):           # без повторов, порядок сохраняется
             if f in files:
                 continue
             size = (self.repo / f).stat().st_size if (self.repo / f).exists() else 0
-            if total + size > self.a.context_chars:
+            if total + size > budget:
+                log(f"  не влезает в контекст, не показываю: {f} ({size} байт)")
                 continue
             out.append(f)
             total += size
@@ -640,6 +692,18 @@ class Autopilot:
         return path
 
     def run_aider(self, task, message: str, tag: str):
+        """Запустить Aider; если запрос не влез в контекст и правок нет — повторить с меньшим."""
+        for _ in range(3):
+            before = git(self.repo, "rev-parse", "HEAD")
+            overflow = self._run_aider_once(task, message, tag)
+            changed = git(self.repo, "rev-parse", "HEAD") != before
+            scale = float(task.get("context_scale", 1.0))
+            if not overflow or changed or scale <= 0.25:
+                return
+            task["context_scale"] = scale / 2
+            log(f"  повторяю с меньшим контекстом (доля {task['context_scale']:.2f} от --context-chars)")
+
+    def _run_aider_once(self, task, message: str, tag: str) -> bool:
         msg_file = unique_path(self.logs / f"task-{task['id']}-{tag}.md")
         msg_file.write_text(message, encoding="utf-8")
         cmd = self.a.aider_cmd.split() + [
@@ -681,9 +745,17 @@ class Autopilot:
                 f.write(f"\nTIMEOUT: aider работал дольше {self.a.aider_timeout} с\n")
                 log(f"  Aider остановлен по таймауту ({self.a.aider_timeout // 60} мин)")
         log_text = aider_log.read_text(encoding="utf-8", errors="ignore")
-        if "token limit for" in log_text:
-            log("  ВНИМАНИЕ: запрос не влез в контекст модели — уменьшите --context-chars "
-                "или увеличьте Context в LM Studio (и --local-context)")
+        overflow = "token limit for" in log_text
+        if overflow:
+            log("  ВНИМАНИЕ: запрос не влез в контекст модели")
+        # Новые файлы задачи (например, тесты) Aider иногда оставляет вне git: тогда они не
+        # попадают ни в diff для рецензента, ни в откат, и мешают следующим задачам.
+        tracked = set(git(self.repo, "ls-files", check=False).splitlines())
+        fresh = [f for f in files if f not in tracked and (self.repo / f).is_file()]
+        if fresh:
+            git(self.repo, "add", "--", *fresh)
+            git(self.repo, "commit", "-q", "-m", f"autopilot: задача {task['id']} ({tag}), новые файлы",
+                check=False)
         self.remove_junk_files(task)
         # uv.lock создаёт uv при запуске тестов, а не Aider — фиксируем его сами
         if (self.repo / "uv.lock").exists():
@@ -692,6 +764,7 @@ class Autopilot:
         if git(self.repo, "status", "--porcelain", "--untracked-files=no"):
             git(self.repo, "add", "-u")
             git(self.repo, "commit", "-m", f"autopilot: задача {task['id']} ({tag}), остаток", check=False)
+        return overflow
 
     def run_tests(self):
         if not self.a.test:
@@ -729,6 +802,43 @@ class Autopilot:
                 "autopilot: удалены файлы, созданные Aider по ошибке", check=False)
             log("  удалены ошибочно созданные файлы: " + ", ".join(repr(j) for j in junk))
 
+    def fail_task(self, plan, task):
+        """Задача не доведена: её код откатывается, попытка остаётся в отдельной ветке.
+
+        Без отката следующие задачи начинались с красными тестами, рецензент отправлял их на
+        доработку, а исполнитель «чинил» чужие файлы (так в фазе 4 провалилось 10 задач подряд).
+        """
+        task["status"] = "needs_human"
+        start = task.get("start_commit")
+        head = git(self.repo, "rev-parse", "HEAD")
+        if self.a.keep_failed or not start or head == start:
+            self.save(plan)
+            return
+        created = git(self.repo, "diff", "--name-only", "--diff-filter=A", start, head,
+                      check=False).splitlines()
+        existing = set(git(self.repo, "branch", "--format=%(refname:short)").splitlines())
+        name, n = f"{self.branch}-z{task['id']}", 2
+        while name in existing:
+            name, n = f"{self.branch}-z{task['id']}-{n}", n + 1
+        git(self.repo, "branch", name, head)
+        git(self.repo, "reset", "-q", "--hard", start)
+        task["failed_branch"] = name
+        task["failed_files"] = sorted(set(created) | {f for f in task.get("files", [])
+                                                      if not (self.repo / f).exists()})
+        self.save(plan)
+        log(f"  код задачи откатан; попытка сохранена в ветке {name}")
+
+    def blocked_by(self, plan, task):
+        """Номер откатанной задачи, файлы которой нужны этой (в files или read), или None."""
+        needed = set(task.get("files", [])) | set(task.get("read", []))
+        for other in plan["tasks"]:
+            if other is task or other.get("status") != "needs_human":
+                continue
+            missing = {f for f in other.get("failed_files", []) if not (self.repo / f).exists()}
+            if needed & missing:
+                return other["id"]
+        return None
+
     def do_task(self, plan, task, resumed=False):
         log(f"Задача {task['id']}: {task['title']}")
         start = git(self.repo, "rev-parse", "HEAD")
@@ -745,6 +855,9 @@ class Autopilot:
         elif resumed and has_code:
             # замечания не сохранены (план старой версии) — сначала свежее ревью уже написанного
             log("  код задачи уже есть — сначала ревью, без повторного написания")
+        elif task.get("last_fix") and not has_code:
+            # повторный прогон откатанной задачи: начинаем заново, но с замечанием рецензента
+            self.run_aider(task, f"{message}\n\n{t['previous']}\n{task['last_fix']}", "main")
         else:
             self.run_aider(task, message, "main")
 
@@ -758,8 +871,7 @@ class Autopilot:
                 # правок нет — рецензента не зовём (это деньги), сразу повторяем с жёстким указанием
                 log("  правок нет — повторяю без ревью")
                 if task["attempts"] >= self.a.max_fix:
-                    task["status"] = "needs_human"
-                    self.save(plan)
+                    self.fail_task(plan, task)
                     log(f"  задача {task['id']} не доведена: модель не внесла правок")
                     return False
                 task["attempts"] += 1
@@ -796,9 +908,8 @@ class Autopilot:
                 return True
 
             if task["attempts"] >= self.a.max_fix:
-                task["status"] = "needs_human"
-                self.save(plan)
                 log(f"  задача {task['id']} не доведена за {self.a.max_fix} исправлений — нужен человек")
+                self.fail_task(plan, task)
                 return False
 
             task["attempts"] += 1
@@ -816,9 +927,21 @@ class Autopilot:
         for task in plan["tasks"]:
             if task.get("status") == "done":
                 continue
-            resumed = task.get("status") == "needs_human"
+            resumed = task.get("status") in ("needs_human", "blocked")
             if resumed:
                 task["status"], task["attempts"] = "todo", 0  # при --resume пробуем заново
+                task.pop("context_scale", None)
+                if task.pop("failed_branch", None):
+                    # код задачи был откатан: начинаем от текущего состояния ветки, иначе
+                    # повторный откат стёр бы задачи, прошедшие после неё
+                    task.pop("start_commit", None)
+            blocker = self.blocked_by(plan, task)
+            if blocker is not None:
+                task["status"] = "blocked"
+                task["last_review"] = f"пропущена: нужны файлы задачи {blocker}, она откатана"
+                self.save(plan)
+                log(f"Задача {task['id']}: {task['title']} — пропущена, нужны файлы задачи {blocker}")
+                continue
             ok = self.do_task(plan, task, resumed)
             if not ok and self.a.stop_on_fail:
                 log("Остановка (--stop-on-fail). Поправьте вручную и запустите с --resume.")
@@ -836,6 +959,10 @@ class Autopilot:
         for c in {id(x): x for x in (self.planner, self.cloud) if x}.values():
             lines += ["", f"Облако {c.tag} ({c.model}): запросов {c.calls}; токенов вход/выход: "
                           f"{c.tokens_in}/{c.tokens_out}"]
+        failed = [t for t in plan["tasks"] if t.get("failed_branch")]
+        if failed:
+            lines += ["", "Откатанные задачи (попытки сохранены в ветках):"]
+            lines += [f"- {t['id']}: `{t['failed_branch']}`" for t in failed]
         lines += ["",
                   "Посмотреть изменения: `git log --stat` и `git diff <исходная ветка>`."]
         path = self.state / "report.md"
@@ -880,6 +1007,8 @@ def main():
     ap.add_argument("--approve-plan", action="store_true", help="пауза после плана для проверки")
     ap.add_argument("--resume", action="store_true", help="продолжить прерванный прогон")
     ap.add_argument("--stop-on-fail", action="store_true", help="остановиться на первой проваленной задаче")
+    ap.add_argument("--keep-failed", action="store_true",
+                    help="не откатывать код задачи, которая не прошла (как было до 21.12.2026)")
     ap.add_argument("--aider-cmd", default="aider")
     ap.add_argument("--edit-format", default=os.environ.get("EDIT_FORMAT", "diff"),
                     help="как Aider вносит правки: diff (только изменённые куски, быстрее) или whole (файл целиком)")
@@ -889,8 +1018,9 @@ def main():
                     help="размер контекста локальной модели (как Context в LM Studio)")
     ap.add_argument("--local-max-tokens", type=int, default=16000,
                     help="предел длины одного ответа локальной модели в токенах")
-    ap.add_argument("--context-chars", type=int, default=40_000,
-                    help="сколько символов существующего кода показывать модели «только для чтения»")
+    ap.add_argument("--context-chars", type=int, default=30_000,
+                    help="бюджет файлов «только для чтения» в байтах (read из плана и импорты), "
+                         "за вычетом размера меняемых файлов")
     ap.add_argument("--test-timeout", type=int, default=600)
     Autopilot(ap.parse_args()).run_all()
 

@@ -20,8 +20,11 @@ _HEADER = ["Наименование", "Кол.", "Ед. изм."]
 #: Строки той же таблицы.
 _ROWS = [["Шкаф ЩРН-1", "2", "шт"], ["Кабель ВВГнг(А)-3х4", "120", "м"]]
 
-#: Шаг по x между колонками таблицы.
-_COL_STEP = 160.0
+#: Левая граница первой колонки таблицы, в пунктах.
+_X0 = 40.0
+
+#: Шаг по x между колонками таблицы, в пунктах.
+_COL_STEP = 170.0
 
 #: Отступ первой строки сверху, в пунктах.
 _TOP = 100.0
@@ -31,6 +34,12 @@ _LINE_STEP = 20.0
 
 #: Высота строки таблицы, в пунктах.
 _ROW_HEIGHT = 12.0
+
+#: Ширина листа скана, в пунктах.
+_WIDTH = 595.0
+
+#: Высота листа скана, в пунктах.
+_HEIGHT = 842.0
 
 
 class FakeOcr:
@@ -69,14 +78,20 @@ def _words(text: str, x0: float, top: float, size: float = 10.0) -> Word:
 
 
 def _table_words() -> list[Word]:
-    """Слова заголовка и строк таблицы: три колонки и три строки."""
+    """Слова заголовка и строк таблицы: три колонки и три строки.
+
+    Колонки разнесены по x так, чтобы строки не склеивались в одно слово, а
+    строки — по y с шагом больше высоты слова, чтобы их не объединяла строка.
+    """
     words = [
-        _words(cell, column * _COL_STEP, _TOP) for column, cell in enumerate(_HEADER)
+        _words(cell, _X0 + column * _COL_STEP, _TOP)
+        for column, cell in enumerate(_HEADER)
     ]
     for row, values in enumerate(_ROWS):
         top = _TOP + (row + 1) * _LINE_STEP
         words.extend(
-            _words(cell, column * _COL_STEP, top) for column, cell in enumerate(values)
+            _words(cell, _X0 + column * _COL_STEP, top)
+            for column, cell in enumerate(values)
         )
     return words
 
@@ -181,8 +196,11 @@ def test_iter_pages_counts_ocr_pages(tmp_path: Path) -> None:
     assert warnings == []
 
 
-def test_mixed_document_text_and_scan_pages(tmp_path: Path) -> None:
+def test_mixed_document_text_and_scan_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Текстовая страница и скан разбираются вместе: позиции с обеих страниц."""
+    from tender.extract import pdf_spec
     from tender.pdf.layout import PageLayout
 
     path = _scan(tmp_path)
@@ -191,21 +209,21 @@ def test_mixed_document_text_and_scan_pages(tmp_path: Path) -> None:
         number=1,
         words=_table_words(),
         rules=[],
-        width=595.0,
-        height=842.0,
+        width=_WIDTH,
+        height=_HEIGHT,
         needs_encoding_fix=False,
     )
-    original = iter_pages.__wrapped__ if hasattr(iter_pages, "__wrapped__") else None
-    del original
 
-    def pages(doc: DocumentRecord, file: Path, client: Any = None) -> list[Any]:
-        """Страницы документа с подменённой первой страницей: текстовая разметка."""
-        real = iter_pages(doc, file, client)
-        return list(real)
+    def fake_iter_pages(doc: DocumentRecord, file: Path, client: Any = None) -> Any:
+        """Первая страница отдаётся текстовой разметкой, остальные — по-настоящему."""
+        for page in pdf_spec.iter_pages(doc, file, client):
+            if page.number == 1:
+                yield pdf_spec.PageData(number=1, layout=layout, ocr=False)
+            else:
+                yield page
 
-    del pages
+    monkeypatch.setattr(pdf_spec, "iter_pages", fake_iter_pages)
 
-    # Первая страница документа — текстовая, вторая — скан: подменяем только скан.
     doc = _doc(scan_pages=[2], pages=2)
     result = extract(doc, path, ocr=ocr)
 

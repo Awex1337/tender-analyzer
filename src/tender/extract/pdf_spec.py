@@ -833,8 +833,8 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
         name = _clean_name(_cell(row, name_index))
         qty_text = _cell(row, qty_index)
         quantity, tail = _quantity_of(qty_text)
-        # Признак количества берётся по тексту ячейки: ноль — тоже количество.
-        has_qty = bool(qty_text.strip())
+        # Признак количества — само число: «0» это количество, а пустая ячейка нет.
+        has_qty = quantity is not None
 
         if not name and not has_qty:
             result.dropped += 1

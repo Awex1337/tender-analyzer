@@ -95,7 +95,7 @@ _MAX_PARAMS_LEN = 40
 # token_sort_ratio ниже: лишние слова («горячий цинк», «высота не менее»)
 # тянут его вниз, а token_set_ratio отсеивает разные предметы.
 _SAME_ITEM_THRESHOLDS = (88.0, 60.0)
-_NESTED_THRESHOLDS = (85.0, 40.0)
+_NESTED_THRESHOLDS = (85.0, 30.0)
 
 # Допуск расхождения количества: 1 %.
 _QTY_TOLERANCE = 0.01

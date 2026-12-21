@@ -439,7 +439,7 @@ def _is_group_row(cells: list[str], name_index: int | None) -> bool:
     if not values:
         return False
     if name_index is None:
-        return False
+        return len(set(values)) == 1
 
     # Нумерация строк слева от колонки наименования при решении игнорируется.
     numbered = [
@@ -449,8 +449,16 @@ def _is_group_row(cells: list[str], name_index: int | None) -> bool:
     ]
     if not numbered:
         return False
-    if len(set(numbered)) == 1:
+
+    # Числовая ячейка в строке не встречалась: действует прежнее правило.
+    if len(numbered) == len(values):
+        return len(set(values)) == 1
+
+    # Слитая строка-группа: нумерация снята, все оставшиеся ячейки одинаковы.
+    if len(set(numbered)) == 1 and len(numbered) > 1:
         return True
+
+    # Одна оставшаяся ячейка — группа только при читаемой из неё категории.
     if len(numbered) == 1 and name_index < len(cells) and cells[name_index] == numbered[0]:
         return _group_category(numbered[0]) is not None
     return False

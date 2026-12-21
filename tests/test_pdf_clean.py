@@ -150,6 +150,39 @@ def test_sheet_title_tie_prefers_longer_line() -> None:
     assert split_stamp(words).sheet_title == "Щит учета электрической энергии"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    (
+        ["Изм.", "Кол.", "уч", "Лист", "№", "док.", "Подп.", "Дата"],
+        ["Изм.", "Кол.", "уч", "Лист", "N", "докум.", "Провер.", "Дата"],
+        ["Изм.", "Кол.", "уч", "Лист", "Н.", "контр.", "Разраб.", "Дата"],
+    ),
+)
+def test_split_headers_detected(headers: list[str]) -> None:
+    """Заголовок штампа, разбитый на отдельные слова, распознаётся целиком."""
+    words = _row(headers, 500.0)
+
+    info = split_stamp(words)
+
+    assert info.stamp_top == 500.0
+    assert info.stamp_words == words
+    assert info.content_words == []
+
+
+def test_split_pair_sets_left_border() -> None:
+    """Левая граница штампа — по левому слову пары «Кол.» + «уч»."""
+    words = [
+        *_row(["Изм.", "Кол.", "уч", "Лист", "№", "док.", "Подп.", "Дата"], 500.0),
+        _word("АБ-12-ЭМ.1", 300.0, 520.0),
+    ]
+
+    info = split_stamp(words)
+
+    assert info.stamp_top == 500.0
+    assert info.stamp_words == words
+    assert info.sheet_code == "АБ-12-ЭМ.1"
+
+
 def test_lowest_stamp_row_used() -> None:
     """Из двух строк с категориями берётся самая нижняя."""
     words = [

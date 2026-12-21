@@ -34,12 +34,6 @@ _STAMP_CATEGORIES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"утв"}), frozenset()),
 )
 
-#: Категории, которые ищутся только по склейке двух соседних слов.
-_JOINED_CATEGORIES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
-    (frozenset({"колуч"}), frozenset()),
-    (frozenset({"ндок", "nдок"}), frozenset()),
-)
-
 #: Шифр листа: буквы, цифры и дефис, длина не меньше шести символов.
 _SHEET_CODE_RE = re.compile(
     r"^(?=.*\d)(?=.*[A-ZА-ЯЁ])(?=.*-)"
@@ -119,31 +113,30 @@ def _category_of(text: str) -> int | None:
     return None
 
 
-def _categories(line: list[Word]) -> set[int]:
-    """Категории ячеек заголовка штампа в строке слов.
+def _keyword_hits(line: list[Word]) -> list[tuple[int, float]]:
+    """Категории ячеек заголовка штампа вместе с ``x0`` самого левого слова.
 
-    Учитываются и отдельные слова, и склейки двух соседних слов: «Кол.» + «уч»
-    даёт «колуч», «№ док.» — «ндок».
+    Категория ищется по компактной форме отдельного слова и по компактной форме
+    склейки двух соседних слов: «Кол.» + «уч» даёт «колуч», «№» + «док.» — «ндок»,
+    «Н.» + «контр.» — «нконтр».
 
     Args:
         line: Слова одной строки, отсортированные слева направо.
 
     Returns:
-        Номера найденных категорий.
+        Пары ``(категория, x0)``: для одиночного слова это его ``x0``, для пары —
+        ``x0`` левого слова.
     """
-    found: set[int] = set()
+    hits: list[tuple[int, float]] = []
     for word in line:
         category = _category_of(word.text)
         if category is not None:
-            found.add(category)
+            hits.append((category, word.x0))
     for left, right in zip(line, line[1:], strict=False):
-        joined = compact(left.text + right.text)
-        if not joined:
-            continue
-        for index, category in enumerate(_JOINED_CATEGORIES):
-            if _matches_category(joined, category):
-                found.add(index)
-    return found
+        category = _category_of(left.text + right.text)
+        if category is not None:
+            hits.append((category, left.x0))
+    return hits
 
 
 def _stamp_row(lines: list[list[Word]]) -> tuple[float, float] | None:
@@ -158,10 +151,11 @@ def _stamp_row(lines: list[list[Word]]) -> tuple[float, float] | None:
     """
     best: tuple[float, float] | None = None
     for line in lines:
-        if len(_categories(line)) < 3:
+        hits = _keyword_hits(line)
+        if len({category for category, _ in hits}) < 3:
             continue
         top = min(word.top for word in line)
-        left = min(word.x0 for word in line if _category_of(word.text) is not None)
+        left = min(x0 for _, x0 in hits)
         if best is None or top > best[0]:
             best = (top, left)
     return best

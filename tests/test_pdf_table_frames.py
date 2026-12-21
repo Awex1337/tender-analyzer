@@ -102,7 +102,7 @@ def test_header_without_rules() -> None:
     frame = frames[0]
     assert frame.header == ["Наименование", "Ед. изм.", "Кол-во"]
     assert frame.roles == {"name": 0, "unit": 1, "qty": 2}
-    assert frame.columns == [(10.0, 260.0), (260.0, 326.0), (326.0, 540.0)]
+    assert frame.columns == [(10.0, 260.0), (260.0, 330.0), (330.0, 540.0)]
     assert frame.area == (10.0, 540.0, _BOTTOM, 150.0)
 
 
@@ -188,7 +188,12 @@ def test_area_stops_at_stamp() -> None:
     sheet = layout(
         words,
         h_rules=[h_rule(40.0), h_rule(70.0)],
-        v_rules=[v_rule(40.0), v_rule(260.0), v_rule(330.0), v_rule(560.0)],
+        v_rules=[
+            v_rule(40.0, bottom=750.0),
+            v_rule(260.0, bottom=750.0),
+            v_rule(330.0, bottom=750.0),
+            v_rule(560.0, bottom=750.0),
+        ],
         stamp_top=_STAMP_TOP,
     )
 
@@ -196,6 +201,44 @@ def test_area_stops_at_stamp() -> None:
 
     assert len(frames) == 1
     assert frames[0].area[3] == _STAMP_TOP
+
+
+def test_two_ruled_tables_side_by_side() -> None:
+    """Две таблицы на линиях дают две рамки с непересекающимися областями."""
+    left_words = [
+        word("Наименование", 50.0, 200.0),
+        word("Кол-во", 210.0, 250.0),
+        word("Болт", 50.0, 120.0, top=100.0, bottom=110.0),
+        word("10", 210.0, 225.0, top=100.0, bottom=110.0),
+    ]
+    right_words = [
+        word("Наименование", 320.0, 470.0),
+        word("Кол-во", 480.0, 530.0),
+        word("Гайка", 320.0, 390.0, top=100.0, bottom=110.0),
+        word("4", 480.0, 490.0, top=100.0, bottom=110.0),
+    ]
+    sheet = layout(
+        left_words + right_words,
+        h_rules=[h_rule(40.0), h_rule(70.0)],
+        v_rules=[
+            v_rule(40.0),
+            v_rule(205.0),
+            v_rule(255.0),
+            v_rule(310.0),
+            v_rule(475.0),
+            v_rule(540.0),
+        ],
+    )
+
+    frames = detect_frames(sheet)
+
+    assert len(frames) == 2
+    first, second = frames
+    assert first.area[1] <= second.area[0]
+    assert first.columns == [(40.0, 205.0), (205.0, 255.0)]
+    assert second.columns == [(310.0, 475.0), (475.0, 540.0)]
+    assert first.roles == {"name": 0, "qty": 1}
+    assert second.roles == {"name": 0, "qty": 1}
 
 
 def test_no_quantity_word_no_frame() -> None:

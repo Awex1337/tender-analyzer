@@ -8,17 +8,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
 from tender.pdf.clean import compact
 from tender.pdf.layout import PageLayout, Rule, Word, group_lines
 
-if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
-    from tender.pdf.layout import Rule
-
 __all__ = ["RawTable", "TableFrame", "compact", "detect_frames"]
+
+#: Допуск совпадения границ вертикальной линии с полосой заголовка, в пунктах.
+_RULE_EPS = 1.0
 
 #: Компактная форма якоря заголовка таблицы: слово «наименование».
 _NAME_PREFIX = "наимен"
@@ -223,23 +222,74 @@ def _band_of(layout: PageLayout, anchor: Word) -> tuple[float, float]:
 def _v_rules_crossing(layout: PageLayout, band: tuple[float, float]) -> list[Rule]:
     """Вертикальные линии, пересекающие полосу заголовка.
 
+    Линия подходит, если она хотя бы пересекает полосу заголовка: линия, которая
+    начинается внутри заголовка, тоже задаёт колонку. Горизонтальные отрезки
+    (``x0`` равно ``x1`` с точностью до :data:`_RULE_EPS`) отбрасываются.
+
     Args:
         layout: Разметка листа.
         band: Границы полосы заголовка ``(top, bottom)``.
 
     Returns:
-        Линии, у которых ``top`` и ``bottom`` охватывают полосу заголовка.
+        Вертикальные линии, пересекающие полосу заголовка.
     """
     top, bottom = band
     return [
         rule
         for rule in layout.v_rules
-        if rule.top <= top + _RULE_EPS and rule.bottom >= bottom - _RULE_EPS
+        if abs(rule.x0 - rule.x1) <= _RULE_EPS
+        and rule.top <= bottom + _RULE_EPS
+        and rule.bottom >= top - _RULE_EPS
     ]
 
 
-#: Допуск совпадения границ вертикальной линии с полосой заголовка, в пунктах.
-_RULE_EPS = 1.0
+def _group_rules(
+    layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
+) -> list[Rule]:
+    """Линии, принадлежащие таблице слова-якоря.
+
+    Берётся ближайшая линия слева от якоря и ближайшая справа, затем набор
+    продолжается линиями, в промежутках между которыми нет слов заголовка: так
+    соседние таблицы со своими линиями не смешиваются.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование».
+        band: Границы полосы заголовка ``(top, bottom)``.
+        v_rules: Вертикальные линии, пересекающие полосу заголовка.
+
+    Returns:
+        Линии группы якоря слева направо.
+    """
+    if not v_rules:
+        return []
+
+    ordered = sorted(v_rules, key=lambda rule: rule.x0)
+    left = max((rule for rule in ordered if rule.x0 <= anchor.x0), key=lambda rule: rule.x0)
+    right = min((rule for rule in ordered if rule.x0 >= anchor.x1), key=lambda rule: rule.x0)
+    group = [rule for rule in ordered if left.x0 <= rule.x0 <= right.x0]
+
+    top, bottom = band
+    words = [
+        word
+        for word in layout.words
+        if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
+    ]
+    for index in range(len(group) - 1, 0, -1):
+        gap_left, gap_right = group[index - 1], group[index]
+        if any(
+            word.x0 > gap_left.x0 + _RULE_EPS and word.x1 < gap_right.x0 - _RULE_EPS
+            for word in words
+        ):
+            del group[index:]
+    for index in range(len(group) - 1):
+        gap_left, gap_right = group[index], group[index + 1]
+        if any(
+            word.x0 > gap_left.x0 + _RULE_EPS and word.x1 < gap_right.x0 - _RULE_EPS
+            for word in words
+        ):
+            del group[: index + 1]
+    return group
 
 
 def _rule_bounds(v_rules: list[Rule]) -> list[tuple[float, float]]:
@@ -530,7 +580,7 @@ def _frame_of(
         Рамка таблицы или ``None``, когда заголовок или колонки не найдены.
     """
     band = _band_of(layout, anchor)
-    v_rules = _v_rules_crossing(layout, band)
+    v_rules = _group_rules(layout, anchor, band, _v_rules_crossing(layout, band))
     words = _band_words(layout, anchor, band, v_rules)
 
     cells = _cells_of(words)
@@ -609,7 +659,7 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
     headers: list[TableFrame] = []
     for anchor in anchors:
         band = _band_of(layout, anchor)
-        v_rules = _v_rules_crossing(layout, band)
+        v_rules = _group_rules(layout, anchor, band, _v_rules_crossing(layout, band))
         words = _band_words(layout, anchor, band, v_rules)
         if not any(compact(word.text).startswith(_QTY_PREFIX) for word in words):
             continue

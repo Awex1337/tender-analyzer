@@ -7,7 +7,7 @@ import re
 from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
-from tender.normalize import norm_text, norm_unit, numeric_tokens
+from tender.normalize import _HOMOGLYPH_TABLE, norm_text, norm_unit, numeric_tokens
 from tender.pdf.layout import fix_mojibake
 from tender.schema import Position, PositionList
 
@@ -35,6 +35,27 @@ _EXECUTION_CLASS_RE = re.compile(r"\((?:а|a)\)", re.IGNORECASE)
 # Буква «о» (кириллическая \u043e или латинская o) рядом с цифрой или с «-цифрой» внутри токена с цифрами.
 _LETTER_O_RE = re.compile(r"(?<=[0-9])[оo]|[оo](?=-?[0-9])", re.IGNORECASE)
 
+# Марка: слово из букв, в котором две и более заглавных буквы.
+_MARK_WORD_RE = re.compile(r"^(?=.*[А-ЯA-Z]{2})[^\W\d_]+$")
+
+# Служебные слова, которые в марке ничего не значат.
+_MARK_STOPWORDS = frozenset({"(а)", "гост", "ост", "ту", "сто", "ухл", "хл"})
+
+# Знак умножения между цифрами приводится к кириллической «х».
+_SIZE_MULTIPLY_RE = re.compile(r"(?<=\d)[x×*](?=\d)")
+
+# Единицы площади и объёма: цифра сразу после «м» — часть обозначения, а не размер.
+_UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
+
+# Размер сечения: одна или несколько групп цифр, соединённых «х».
+_SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:х\d+(?:[.,]\d+)?)*")
+
+# Минимальная длина слова, чтобы участвовать в сравнении по основам.
+_STEM_MIN_LEN = 3
+
+# Длина основы слова при сравнении по основам.
+_STEM_LEN = 4
+
 
 class QuantityMismatch(BaseModel):
     """A matched pair whose quantities disagree."""
@@ -59,6 +80,8 @@ class EvalReport(BaseModel):
     quantity_accuracy: float
     unit_accuracy: float
     category_accuracy: float
+    unit_coverage: float
+    category_coverage: float
     extra: int
 
 
@@ -87,6 +110,92 @@ def _match_text(position: Position) -> str:
         _LETTER_O_RE.sub("0", token) if any(char.isdigit() for char in token) else token
         for token in text.split()
     )
+
+
+def _mark_words(position: Position) -> set[str]:
+    """Значимые слова марки позиции: приведённые к нижнему регистру и кириллице.
+
+    Берутся только слова из букв с двумя и более заглавными буквами; служебные
+    слова («(а)», «гост», «ту» и тали) отбрасываются.
+    """
+    words: set[str] = set()
+    for token in f"{position.name} {position.mark or ''}".split():
+        if not _MARK_WORD_RE.match(token):
+            continue
+        word = token.lower().translate(_HOMOGLYPH_TABLE)
+        if word in _MARK_STOPWORDS:
+            continue
+        words.add(word)
+    return words
+
+
+def _size_tokens(position: Position) -> set[str]:
+    """Размеры позиции: числа и сечения из наименования и марки.
+
+    Знак умножения между цифрами становится «х», латинские двойники — кириллицей,
+    цифры единиц измерения («мм2», «м3») вырезаются.
+    """
+    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
+    text = _SIZE_MULTIPLY_RE.sub("х", text)
+    text = _UNIT_DIGIT_RE.sub("", text)
+    return {match.group().replace(".", ",") for match in _SIZE_RE.finditer(text)}
+
+
+def _stems(position: Position) -> set[str]:
+    """Основы слов позиции: слова не короче трёх символов, обрезанные до четырёх."""
+    text = norm_text(f"{position.name} {position.mark or ''}")
+    return {
+        token[:_STEM_LEN]
+        for token in text.split()
+        if len(token) >= _STEM_MIN_LEN
+    }
+
+
+def _pair_score(gold: Position, pred: Position, threshold: float) -> float | None:
+    """Оценка пары позиций или ``None``, когда пара недопустима.
+
+    Сначала работает обычное правило допустимости. Дальше пара отсеивается, когда
+    марки не пересекаются или размеры с «х» противоречат друг другу. При ``s`` ниже
+    порога пара всё равно допускается, когда наборы чисел совпадают, количества
+    согласуются и основы слов совпадают: тогда возвращается сам порог.
+    """
+    gold_text = _match_text(gold)
+    pred_text = _match_text(pred)
+    score = token_set_ratio(gold_text, pred_text)
+    if _admissible(score, threshold, gold_text, pred_text):
+        return score
+
+    gold_marks = _mark_words(gold)
+    pred_marks = _mark_words(pred)
+    if gold_marks and pred_marks and not gold_marks & pred_marks:
+        return None
+
+    gold_sizes = {token for token in _size_tokens(gold) if "х" in token}
+    pred_sizes = {token for token in _size_tokens(pred) if "х" in token}
+    if gold_sizes and pred_sizes and gold_sizes != pred_sizes:
+        return None
+
+    gold_numbers = numeric_tokens(gold_text)
+    pred_numbers = numeric_tokens(pred_text)
+    if score >= threshold:
+        if (
+            not gold_numbers
+            or not pred_numbers
+            or gold_numbers <= pred_numbers
+            or pred_numbers <= gold_numbers
+            or _jaccard(gold_numbers, pred_numbers) >= _NUMERIC_JACCARD_MIN
+        ):
+            return score
+
+    if (
+        gold_numbers
+        and gold_numbers == pred_numbers
+        and _quantities_agree(gold.quantity, pred.quantity)
+        and token_set_ratio(" ".join(_stems(gold)), " ".join(_stems(pred))) >= threshold
+    ):
+        return threshold
+
+    return None
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:
@@ -128,23 +237,24 @@ def _match(
     gold_positions: list[Position], pred_positions: list[Position], threshold: float
 ) -> list[tuple[int, int, float]]:
     """Pair positions one-to-one greedily, best score first."""
-    candidates: list[tuple[float, int, int, float]] = []
+    candidates: list[tuple[float, int, float, int, int, float]] = []
     for gold_idx, gold_position in enumerate(gold_positions):
-        gold_text = _match_text(gold_position)
         for pred_idx, pred_position in enumerate(pred_positions):
-            pred_text = _match_text(pred_position)
-            score = token_set_ratio(gold_text, pred_text)
-            if not _admissible(score, threshold, gold_text, pred_text):
+            score = _pair_score(gold_position, pred_position, threshold)
+            if score is None:
                 continue
-            candidates.append((-score, gold_idx, pred_idx, score))
+            # При равных оценях выше стоит пара с согласующимися количествами.
+            qty_rank = 0 if _quantities_agree(gold_position.quantity, pred_position.quantity) else 1
+            tiebreak = token_sort_ratio(_match_text(gold_position), _match_text(pred_position))
+            candidates.append((-score, qty_rank, -tiebreak, gold_idx, pred_idx, score))
 
-    # Best scores first; ties are broken by the original order of both lists.
+    # Best scores first; ties are broken by quantities, name similarity and list order.
     candidates.sort()
 
     taken_gold: set[int] = set()
     taken_pred: set[int] = set()
     pairs: list[tuple[int, int, float]] = []
-    for _, gold_idx, pred_idx, score in candidates:
+    for _, gold_idx, pred_idx, _, _, score in candidates:
         if gold_idx in taken_gold or pred_idx in taken_pred:
             continue
         taken_gold.add(gold_idx)
@@ -192,8 +302,10 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
     quantity_ok = 0
     unit_comparable = 0
     unit_ok = 0
+    unit_filled = 0
     category_comparable = 0
     category_ok = 0
+    category_filled = 0
     mismatches: list[QuantityMismatch] = []
 
     for gold_idx, pred_idx, score in pairs:
@@ -207,15 +319,20 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
                 QuantityMismatch(gold=gold_position, pred=pred_position, score=score)
             )
 
-        # Units and categories are scored only when both sides provide them.
-        if gold_position.unit is not None and pred_position.unit is not None:
+        # Единицы и категории считаются по парам, где поле заполнено в эталоне:
+        # пустое поле в результате — это ошибка, а не отсутствие данных.
+        if gold_position.unit is not None:
             unit_comparable += 1
-            if norm_unit(gold_position.unit) == norm_unit(pred_position.unit):
-                unit_ok += 1
-        if gold_position.category is not None and pred_position.category is not None:
+            if pred_position.unit is not None:
+                unit_filled += 1
+                if norm_unit(gold_position.unit) == norm_unit(pred_position.unit):
+                    unit_ok += 1
+        if gold_position.category is not None:
             category_comparable += 1
-            if gold_position.category == pred_position.category:
-                category_ok += 1
+            if pred_position.category is not None:
+                category_filled += 1
+                if gold_position.category == pred_position.category:
+                    category_ok += 1
 
     gold_count = len(gold.positions)
     pred_count = len(pred.positions)
@@ -235,6 +352,8 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
         quantity_accuracy=_ratio(quantity_ok, gold_count),
         unit_accuracy=_ratio(unit_ok, unit_comparable),
         category_accuracy=_ratio(category_ok, category_comparable),
+        unit_coverage=_ratio(unit_filled, unit_comparable),
+        category_coverage=_ratio(category_filled, category_comparable),
         extra=pred_count - matched,
     )
 
@@ -254,14 +373,20 @@ def _format_percent(value: float) -> str:
 
 
 def _render_table(
-    title: str, headers: tuple[str, ...], rows: list[list[str]]
+    title: str,
+    headers: tuple[str, ...],
+    rows: list[list[str]],
+    max_rows: int | None = _MAX_SECTION_ROWS,
 ) -> list[str]:
-    """Render one Markdown section; long lists are truncated to 30 rows."""
+    """Render one Markdown section; long lists are truncated to ``max_rows`` rows.
+
+    ``max_rows=None`` отключает усечение: в отчёт попадают все строки.
+    """
     lines = [f"## {title}", ""]
     if not rows:
         return [*lines, "нет", ""]
 
-    shown = rows[:_MAX_SECTION_ROWS]
+    shown = rows if max_rows is None else rows[:max_rows]
     hidden = len(rows) - len(shown)
 
     lines.append("| " + " | ".join(headers) + " |")
@@ -274,7 +399,7 @@ def _render_table(
     return lines
 
 
-def report_markdown(report: EvalReport) -> str:
+def report_markdown(report: EvalReport, max_rows: int | None = 30) -> str:
     """Render ``report`` as a Russian Markdown document."""
     lines: list[str] = ["# Отчёт сверки с эталоном", ""]
     lines += _render_table(
@@ -286,6 +411,8 @@ def report_markdown(report: EvalReport) -> str:
             ["Совпадение количеств", _format_percent(report.quantity_accuracy)],
             ["Совпадение единиц", _format_percent(report.unit_accuracy)],
             ["Совпадение категорий", _format_percent(report.category_accuracy)],
+            ["Заполнено единиц", _format_percent(report.unit_coverage)],
+            ["Заполнено категорий", _format_percent(report.category_coverage)],
         ],
     )
     lines += _render_table(
@@ -305,12 +432,16 @@ def report_markdown(report: EvalReport) -> str:
         for p in positions
     ]
     lines += _render_table(
-        "Не найдено", ("Наименование", "Количество", "Единица"), position_rows(report.missed)
+        "Не найдено",
+        ("Наименование", "Количество", "Единица"),
+        position_rows(report.missed),
+        max_rows,
     )
     lines += _render_table(
         "Лишние позиции",
         ("Наименование", "Количество", "Единица"),
         position_rows(report.extras),
+        max_rows,
     )
     lines += _render_table(
         "Расхождения по количеству",
@@ -324,6 +455,7 @@ def report_markdown(report: EvalReport) -> str:
             ]
             for item in report.quantity_mismatches
         ],
+        max_rows,
     )
 
     return "\n".join(lines).rstrip() + "\n"

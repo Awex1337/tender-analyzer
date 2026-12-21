@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from tender.pdf.clean import compact
 from tender.pdf.layout import PageLayout, Rule, Word, group_lines
 
-__all__ = ["RawTable", "TableFrame", "compact", "detect_frames"]
+__all__ = ["RawTable", "TableFrame", "compact", "detect_frames", "find_tables"]
 
 #: Допуск совпадения границ вертикальной линии с полосой заголовка, в пунктах.
 _RULE_EPS = 1.0
@@ -106,6 +106,22 @@ _ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 
 #: Символ переноса, снимаемый при склейке ячеек заголовка.
 _HYPHEN = "-"
+
+#: Минимальная доля длины горизонтальной линии в ширине таблицы, чтобы линия
+#: считалась границей строки.
+_MIN_RULE_WIDTH_SHARE = 0.5
+
+#: Допуск совпадения координат слов при разборе строк без вертикальных линий.
+_ROW_LINE_TOL = 4.0
+
+#: Максимальный разрыв по x между словами строки без вертикальных линий.
+_ROW_WORD_GAP = 40.0
+
+#: Высота полосы подписи над заголовком таблицы, в пунктах.
+_CAPTION_BAND = 60.0
+
+#: Минимальная высота строки в пунктах: полосы тоньше отбрасываются.
+_MIN_ROW_HEIGHT = 2.0
 
 
 @dataclass(slots=True)
@@ -714,3 +730,289 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
 
     headers.sort(key=lambda item: (item.header_bottom, item.columns[0][0] if item.columns else 0.0))
     return headers
+
+
+def _is_lower(char: str) -> bool:
+    """True, когда символ строчный: перенос склеивается только со строчной буквой."""
+    return char.islower()
+
+
+def _join_lines(lines: list[str]) -> str:
+    """Склеить строки ячейки: перенос с дефисом и строчной continuацией без дефиса.
+
+    Args:
+        lines: Строки ячейки в порядке чтения.
+
+    Returns:
+        Текст ячейки: слова через пробел, перенос («кабель-» + «ный») склеенный
+        в «кабельный».
+    """
+    pieces: list[str] = []
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        if pieces and pieces[-1].endswith(_HYPHEN) and _is_lower(text[0]):
+            pieces[-1] = pieces[-1][:-1] + text
+        else:
+            pieces.append(text)
+    return " ".join(pieces)
+
+
+def _cell_text_of(words: list[Word]) -> str:
+    """Текст ячейки: слова колонки по порядку ``top``, затем ``x0``, через пробел."""
+    lines: list[str] = []
+    for line in group_lines(words, tol=_ROW_LINE_TOL):
+        lines.append(" ".join(word.text for word in sorted(line, key=lambda item: item.x0)))
+    return _join_lines(lines)
+
+
+def _column_words(words: list[Word], bounds: list[tuple[float, float]]) -> list[list[Word]]:
+    """Слова колонок: слово относится к колонке, в которую попадает его центр по x.
+
+    Слова, центры которых вне колонок, отбрасываются.
+
+    Args:
+        words: Слова области таблицы.
+        bounds: Границы колонок слева направо.
+
+    Returns:
+        Списки слов колонок той же длины, что и ``bounds``.
+    """
+    columns: list[list[Word]] = [[] for _ in bounds]
+    for word in words:
+        index = _column_of(bounds, (word.x0 + word.x1) / 2)
+        if index is not None:
+            columns[index].append(word)
+    return columns
+
+
+def _row_cells(words: list[Word], bounds: list[tuple[float, float]]) -> list[str]:
+    """Ячейки строки: по одной на колонку, число ячеек равно числу колонок."""
+    return [_cell_text_of(column) for column in _column_words(words, bounds)]
+
+
+def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
+    """Границы строк таблицы: ``top`` горизонтальных линий внутри области.
+
+    Берутся только линии, которые лежат в пределах x таблицы и длиннее половины
+    её ширины: короткие отрезки и линии соседней таблицы строками не считаются.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+
+    Returns:
+        Отсортированные ``top`` линий сверху вниз.
+    """
+    x0, x1, _, bottom = frame.area
+    width = x1 - x0
+    tops: list[float] = []
+    for rule in layout.h_rules:
+        if rule.x1 - rule.x0 < width * _MIN_RULE_WIDTH_SHARE:
+            continue
+        if rule.x0 > x0 + _RULE_EPS or rule.x1 < x1 - _RULE_EPS:
+            continue
+        if rule.top < frame.header_bottom - _RULE_EPS or rule.top > bottom + _RULE_EPS:
+            continue
+        tops.append(rule.top)
+    return sorted(tops)
+
+
+def _ruled_rows(
+    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
+) -> tuple[list[list[str]], list[float]]:
+    """Строки таблицы на линиях: строка — полоса между соседними линиями.
+
+    Полосы выше первой строки под заголовком (сам заголовок) пропускаются, пустые
+    полосы тоже. ``row_gaps`` — расстояние от ``bottom`` предыдущей строки до
+    ``top`` следующей; для первой строки — от ``header_bottom``.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+        bounds: Границы колонок.
+
+    Returns:
+        Пары ``(строки ячеек, разрывы между строками)``.
+    """
+    tops = _row_rules(layout, frame)
+    if len(tops) < 2:
+        return [], []
+
+    x0, x1, _, bottom = frame.area
+    rows: list[list[str]] = []
+    gaps: list[float] = []
+    previous = frame.header_bottom
+    for top, next_top in zip(tops, tops[1:], strict=False):
+        if next_top - top <= _MIN_ROW_HEIGHT:
+            continue
+        words = [
+            word
+            for word in layout.words
+            if word.x0 >= x0 - _RULE_EPS
+            and word.x1 <= x1 + _RULE_EPS
+            and top - _RULE_EPS <= (word.top + word.bottom) / 2 <= next_top + _RULE_EPS
+        ]
+        if not words:
+            continue
+        rows.append(_row_cells(words, bounds))
+        gaps.append(top - previous)
+        previous = next_top
+    if rows:
+        # Последняя полоса до нижнего края области остаётся без разрыва снизу.
+        gaps.append(max(0.0, bottom - previous))
+    return rows, gaps
+
+
+def _line_rows(
+    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
+) -> tuple[list[list[str]], list[float]]:
+    """Строки таблицы без линий: строка — группа слов с близкими ``top``.
+
+    Слова связываются с якорем цепочкой по x: разрыв больше :data:`_ROW_WORD_GAP`
+    обрывает связь, поэтому слова соседней таблицы в строки не попадают.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+        bounds: Границы колонок.
+
+    Returns:
+        Пары ``(строки ячеек, разрывы между строками)``.
+    """
+    x0, x1, _, bottom = frame.area
+    words = [
+        word
+        for word in layout.words
+        if word.top > frame.header_bottom + _RULE_EPS
+        and word.bottom <= bottom + _RULE_EPS
+        and word.x1 > x0
+        and word.x0 < x1
+    ]
+    rows: list[list[str]] = []
+    gaps: list[float] = []
+    previous = frame.header_bottom
+    for line in group_lines(words, tol=_ROW_LINE_TOL):
+        picked = [line[0]]
+        for word in line[1:]:
+            if any(_gap(seen, word) <= _ROW_WORD_GAP for seen in picked):
+                picked.append(word)
+        if not picked:
+            continue
+        rows.append(_row_cells(picked, bounds))
+        gaps.append(min(word.top for word in line) - previous)
+        previous = max(word.bottom for word in line)
+    return rows, gaps
+
+
+def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> str:
+    """Подпись таблицы: слова в полосе :data:`_CAPTION_BAND` над заголовком.
+
+    Слова чужой таблицы (её область пересекается по x с этой) не берутся.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+        headers: Рамки всех заголовков листа.
+
+    Returns:
+        Текст подписи в порядке чтения или ``''``.
+    """
+    x0, x1, header_bottom, _ = frame.area
+    top = header_bottom - _CAPTION_BAND
+    words = [
+        word
+        for word in layout.words
+        if word.top >= top - _RULE_EPS
+        and word.bottom <= header_bottom + _RULE_EPS
+        and word.x1 > x0
+        and word.x0 < x1
+    ]
+    for other in headers:
+        if other is frame:
+            continue
+        other_x0, other_x1, other_top, other_bottom = other.area
+        if other_top >= header_bottom - _RULE_EPS:
+            continue
+        if other_x1 <= x0 or other_x0 >= x1:
+            continue
+        words = [
+            word
+            for word in words
+            if not (
+                word.top >= other_top - _RULE_EPS
+                and word.bottom <= other_bottom + _RULE_EPS
+                and word.x1 > other_x0
+                and word.x0 < other_x1
+            )
+        ]
+    return _join_lines(
+        [" ".join(word.text for word in sorted(line, key=lambda item: item.x0))
+         for line in group_lines(words, tol=_ROW_LINE_TOL)]
+    )
+
+
+def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> RawTable:
+    """Сырая таблица по рамке: заголовок, роли, подпись, строки и разрывы.
+
+    Колонки берутся из рамки: с вертикальными линиями это промежутки между линиями,
+    без них — границы ячеек заголовка.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+        headers: Рамки всех заголовков листа.
+
+    Returns:
+        Сырая таблица листа.
+    """
+    bounds = frame.columns
+    if frame.area[1] <= frame.area[0] or not bounds:
+        return RawTable(
+            page=layout.number,
+            header=list(frame.header),
+            roles=dict(frame.roles),
+            caption=_caption_of(layout, frame, headers),
+        )
+
+    ruled = len(frame.columns) > 0 and _row_rules(layout, frame) != []
+    if ruled:
+        rows, gaps = _ruled_rows(layout, frame, bounds)
+    else:
+        rows, gaps = _line_rows(layout, frame, bounds)
+
+    return RawTable(
+        page=layout.number,
+        header=list(frame.header),
+        roles=dict(frame.roles),
+        caption=_caption_of(layout, frame, headers),
+        rows=rows,
+        row_gaps=gaps,
+        ruled=ruled,
+    )
+
+
+def find_tables(layout: PageLayout) -> list[RawTable]:
+    """Разобрать таблицы листа: заголовок, роли, подпись и строки ячеек.
+
+    Таблиц ищутся рамками :func:`detect_frames`; строки берутся по горизонтальным
+    линиям, если в области есть линии длиннее половины ширины таблицы, иначе — по
+    строкам слов. Колонки ячеек совпадают с колонками заголовка, поэтому длина
+    каждой строки равна числу ячеек заголовка.
+
+    Args:
+        layout: Разметка листа.
+
+    Returns:
+        Сырые таблицы сверху вниз, при равной высоте — слева направо.
+    """
+    frames = detect_frames(layout)
+    tables = [_table_of(layout, frame, frames) for frame in frames]
+    order = {id(frame): index for index, frame in enumerate(frames)}
+    return [table for _, table in sorted(enumerate(tables), key=lambda item: order[id(frames[item[0]])]])]
+```
+
+tests/test_pdf_table_rows.py
+```python
+<<<<<<< SEARCH

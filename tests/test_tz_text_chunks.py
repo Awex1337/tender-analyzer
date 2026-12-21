@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,7 +30,9 @@ def make_par(text: str, style: str | None = None) -> Any:
 
         def __init__(self, text: str, style: str | None) -> None:
             self.text = text
-            self.style = style
+            # Разбор читает имя стиля как ``par.style.name``, поэтому стиль
+            # отдаётся объектом с атрибутом ``name``.
+            self.style = SimpleNamespace(name=style) if style is not None else None
 
     return Par(text, style)
 

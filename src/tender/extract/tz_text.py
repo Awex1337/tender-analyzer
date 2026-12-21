@@ -70,12 +70,15 @@ def _style_name(par: Any) -> str:
         style = par.style
     except Exception:  # noqa: BLE001 - стиль может отсутствовать в битом файле
         return ""
+    # Стиль может прийти и строкой (заглушки тестов, упрощённые модели).
+    if isinstance(style, str):
+        return style
     name = getattr(style, "name", None)
     return name if isinstance(name, str) else ""
 
 
 def _has_numbering(par: Any) -> bool:
-    """Есть ли у абзаца прямое заданание нумерации (``pPr.numPr`` в XML)."""
+    """Есть ли у абзаца прямое задание нумерации (``pPr.numPr`` в XML)."""
     try:
         ppr = par._p.pPr
     except Exception:  # noqa: BLE001 - структура XML может отличаться

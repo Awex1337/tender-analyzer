@@ -7,14 +7,21 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
-from tender.pdf.layout import Word, group_lines
+from tender.pdf.layout import PageLayout, Rule, Word, fix_mojibake, group_lines
+
+if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
+    import pdfplumber
 
 __all__ = [
     "StampInfo",
     "compact",
+    "layout_from_pdf_page",
+    "layout_from_words",
+    "merge_rules",
     "split_stamp",
 ]
 
@@ -261,4 +268,198 @@ def split_stamp(words: list[Word]) -> StampInfo:
         stamp_top=stamp_top,
         sheet_code=_sheet_code(area),
         sheet_title=_sheet_title(area_lines),
+    )
+
+
+#: Допуск совпадения координаты соседних отрезков линий, в пунктах.
+_RULE_TOL = 1.0
+
+#: Максимальный разрыв между соседними отрезками одной линии, в пунктах.
+_RULE_GAP = 3.0
+
+
+def merge_rules(rules: list[Rule], horizontal: bool) -> list[Rule]:
+    """Склеить соседние отрезки линий в более длинные.
+
+    Горизонтальные отрезки считаются соседними, когда совпадает ``top`` (в допуске
+    :data:`_RULE_TOL`) и разрыв между ними не больше :data:`_RULE_GAP`; вертикальные
+    — когда совпадает ``x0`` и разрыв по ``top`` не больше :data:`_RULE_GAP`.
+
+    Args:
+        rules: Отрезки линий одной ориентации.
+        horizontal: True для горизонтальных отрезков, False для вертикальных.
+
+    Returns:
+        Склеенные отрезки в исходном порядке групп.
+    """
+    if not rules:
+        return []
+
+    groups: list[list[Rule]] = []
+    for rule in rules:
+        for group in groups:
+            first = group[0]
+            if horizontal:
+                same = abs(rule.top - first.top) <= _RULE_TOL
+                gap = max(rule.x0, first.x0) - min(rule.x1, first.x1)
+            else:
+                same = abs(rule.x0 - first.x0) <= _RULE_TOL
+                gap = max(rule.top, first.top) - min(rule.bottom, first.bottom)
+            if same and gap <= _RULE_GAP:
+                group.append(rule)
+                break
+        else:
+            groups.append([rule])
+
+    merged: list[Rule] = []
+    for group in groups:
+        if horizontal:
+            top = sum(rule.top for rule in group) / len(group)
+            bottom = sum(rule.bottom for rule in group) / len(group)
+            merged.append(
+                Rule(
+                    x0=min(rule.x0 for rule in group),
+                    x1=max(rule.x1 for rule in group),
+                    top=top,
+                    bottom=bottom,
+                )
+            )
+        else:
+            x0 = sum(rule.x0 for rule in group) / len(group)
+            x1 = sum(rule.x1 for rule in group) / len(group)
+            merged.append(
+                Rule(
+                    x0=x0,
+                    x1=x1,
+                    top=min(rule.top for rule in group),
+                    bottom=max(rule.bottom for rule in group),
+                )
+            )
+    return merged
+
+
+def _fix_line_words(line: list[Word]) -> list[Word]:
+    """Починить кракозябру в словах одной строки, сохранив их количество.
+
+    Текст строки склеивается через пробел, чинится целиком и снова разбирается по
+    пробелам. Если число слов не совпало, каждое слово чинится отдельно.
+
+    Args:
+        line: Слова строки слева направо.
+
+    Returns:
+        Те же слова с исправленным текстом.
+    """
+    texts = [word.text for word in line]
+    pieces = fix_mojibake(" ".join(texts)).split(" ")
+    if len(pieces) != len(texts):
+        return [Word(**{**word.model_dump(), "text": fix_mojibake(word.text)}) for word in line]
+    return [Word(**{**word.model_dump(), "text": piece}) for word, piece in zip(line, pieces, strict=True)]
+
+
+def _words_of(page: pdfplumber.page.Page) -> list[Word]:
+    """Слова страницы с размером шрифта."""
+    return [
+        Word(
+            text=item["text"],
+            x0=item["x0"],
+            x1=item["x1"],
+            top=item["top"],
+            bottom=item["bottom"],
+            size=item.get("size"),
+        )
+        for item in page.extract_words(extra_attrs=["size"])
+    ]
+
+
+def _rules_of(page: pdfplumber.page.Page) -> tuple[list[Rule], list[Rule]]:
+    """Горизонтальные и вертикальные отрезки линий страницы."""
+    h_rules = merge_rules(
+        [
+            Rule(x0=edge["x0"], x1=edge["x1"], top=edge["top"], bottom=edge["top"])
+            for edge in page.horizontal_edges
+        ],
+        horizontal=True,
+    )
+    v_rules = merge_rules(
+        [
+            Rule(x0=edge["x0"], x1=edge["x1"], top=edge["top"], bottom=edge["bottom"])
+            for edge in page.vertical_edges
+        ],
+        horizontal=False,
+    )
+    return h_rules, v_rules
+
+
+def layout_from_pdf_page(
+    page: pdfplumber.page.Page, number: int, needs_encoding_fix: bool
+) -> PageLayout:
+    """Разметка страницы pdfplumber: слова, линии, штамп и шифр листа.
+
+    Повёрнутые символы отбрасываются (боковые поля штампа читаются задом наперёд),
+    дублирующиеся символы объединяются, при ``needs_encoding_fix`` текст чинится
+    строками целиком.
+
+    Args:
+        page: Страница pdfplumber.
+        number: Номер листа.
+        needs_encoding_fix: Чинить ли текст, прочитанный как cp1251, но
+            интерпретированный как Latin-1.
+
+    Returns:
+        Разметка листа без слов штампа.
+    """
+    cleaned = page.filter(lambda char: char["upright"]).dedupe_chars(tolerance=1)
+
+    words = _words_of(cleaned)
+    if needs_encoding_fix:
+        words = [
+            word for line in group_lines(words) for word in _fix_line_words(line)
+        ]
+
+    h_rules, v_rules = _rules_of(page)
+    info = split_stamp(words)
+
+    return PageLayout(
+        number=number,
+        width=page.width,
+        height=page.height,
+        words=info.content_words,
+        h_rules=h_rules,
+        v_rules=v_rules,
+        stamp_words=info.stamp_words,
+        stamp_top=info.stamp_top,
+        sheet_code=info.sheet_code,
+        sheet_title=info.sheet_title,
+    )
+
+
+def layout_from_words(
+    words: list[Word], number: int, width: float, height: float, ocr: bool = True
+) -> PageLayout:
+    """Разметка листа из слов распознавания: линий нет, штамп отсекается.
+
+    Args:
+        words: Слова листа в пунктах PDF.
+        number: Номер листа.
+        width: Ширина листа в пунктах.
+        height: Высота листа в пунктах.
+        ocr: Признак распознавания; по умолчанию True.
+
+    Returns:
+        Разметка листа с пустыми списками правил.
+    """
+    info = split_stamp(words)
+    return PageLayout(
+        number=number,
+        width=width,
+        height=height,
+        words=info.content_words,
+        h_rules=[],
+        v_rules=[],
+        stamp_words=info.stamp_words,
+        stamp_top=info.stamp_top,
+        sheet_code=info.sheet_code,
+        sheet_title=info.sheet_title,
+        ocr=ocr,
     )

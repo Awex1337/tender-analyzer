@@ -1,0 +1,189 @@
+"""Тесты разметки страниц PDF: слова, линии, штамп и починка кракозябры.
+
+Файлы создаются в ``tmp_path`` через :mod:`pdf_helpers`; реальные данные не нужны.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pdfplumber
+from PIL import Image
+from reportlab.pdfgen import canvas
+
+from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf, register_cyr_font
+from tender.pdf.clean import layout_from_pdf_page, layout_from_words, merge_rules
+from tender.pdf.layout import Rule, Word
+
+# Кракозябра: байты cp1251 слова «Лоток», прочитанные как latin-1.
+_MOJIBAKE = "Ëîòîê"
+_MOJIBAKE_FIXED = "Лоток"
+
+# Заголовки ячеек штампа и содержимое листа.
+_STAMP_HEADERS = ["Изм.", "Кол.уч.", "Лист", "№ док.", "Подп.", "Дата"]
+
+
+def _draw_twice(c: canvas.Canvas, font: str) -> None:
+    """Одна и та же строка, напечатанная дважды со сдвигом в 0.2 pt."""
+    c.setFont(font, 12)
+    c.drawString(50, 700, "Кабель силовой")
+    c.drawString(50.2, 700, "Кабель силовой")
+
+
+def _draw_rotated(c: canvas.Canvas, font: str) -> None:
+    """Строка, повёрнутая на 90 градусов: боковое поле штампа."""
+    c.setFont(font, 12)
+    c.saveState()
+    c.translate(60, 400)
+    c.rotate(90)
+    c.drawString(0, 0, "Щит учета")
+    c.restoreState()
+
+
+def _draw_mojibake(c: canvas.Canvas, font: str) -> None:
+    """Строка-кракозябра шрифтом Helvetica (латиница с диакритикой)."""
+    c.setFont("Helvetica", 12)
+    c.drawString(50, 700, _MOJIBAKE)
+
+
+def _draw_sheet(c: canvas.Canvas, font: str) -> None:
+    """Лист со штампом: заголовок, название листа и шифр."""
+    c.setFont(font, 12)
+    c.drawString(50, 700, "Щит учета электрической энергии")
+    c.setFont(font, 9)
+    for index, text in enumerate(_STAMP_HEADERS):
+        c.drawString(300 + index * 40, 120, text)
+    c.drawString(300, 100, "АБ-12-ЭМ.1")
+
+
+def test_duplicate_line_appears_once(tmp_path: Path) -> None:
+    """Строка, напечатанная дважды со сдвигом 0.2 pt, встречается один раз."""
+    register_cyr_font()
+    path = make_pdf_cyr(tmp_path / "twice.pdf", [_draw_twice])
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    text = " ".join(word.text for word in layout.words)
+    assert text.count("Кабель") == 1
+    assert text.count("силовой") == 1
+
+
+def test_rotated_text_is_absent(tmp_path: Path) -> None:
+    """Повёрнутый на 90 градусов текст не попадает в слова страницы."""
+    register_cyr_font()
+    path = make_pdf_cyr(tmp_path / "rotated.pdf", [_draw_rotated])
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    assert "Щит" not in [word.text for word in layout.words]
+    assert layout.words == []
+
+
+def test_mojibake_fixed_only_on_request(tmp_path: Path) -> None:
+    """Кракозябра чинится только при ``needs_encoding_fix=True``."""
+    path = make_pdf_cyr(tmp_path / "mojibake.pdf", [_draw_mojibake])
+
+    with pdfplumber.open(path) as pdf:
+        broken = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+        fixed = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=True)
+
+    assert [word.text for word in broken.words] == [_MOJIBAKE]
+    assert [word.text for word in fixed.words] == [_MOJIBAKE_FIXED]
+
+
+def test_stamp_cut_off_and_sheet_fields(tmp_path: Path) -> None:
+    """Штамп отсекается, шифр и название листа находятся."""
+    register_cyr_font()
+    path = make_pdf_cyr(tmp_path / "sheet.pdf", [_draw_sheet])
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    assert layout.stamp_top is not None
+    assert layout.sheet_code == "АБ-12-ЭМ.1"
+    assert layout.sheet_title == "Щит учета электрической энергии"
+    assert "Изм." not in [word.text for word in layout.words]
+    assert "Изм." in [word.text for word in layout.stamp_words]
+
+
+def test_rules_are_merged(tmp_path: Path) -> None:
+    """Горизонтальные отрезки таблицы склеены в длинные линии."""
+    register_cyr_font()
+
+    def draw(c: canvas.Canvas, font: str) -> None:
+        draw_table(c, font, 50, 700, [80, 80], [["№", "Наименование"], ["1", "Кабель"]])
+
+    path = make_pdf_cyr(tmp_path / "table.pdf", [draw])
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    assert len(layout.h_rules) == 3
+    assert all(rule.x1 - rule.x0 > 100 for rule in layout.h_rules)
+
+
+def test_merge_rules_joins_close_segments() -> None:
+    """Отрезки с разрывом не больше трёх пунктов склеиваются."""
+    close = [
+        Rule(x0=0.0, x1=50.0, top=100.0, bottom=100.0),
+        Rule(x0=52.0, x1=100.0, top=100.0, bottom=100.0),
+    ]
+    far = [
+        Rule(x0=0.0, x1=50.0, top=100.0, bottom=100.0),
+        Rule(x0=60.0, x1=100.0, top=100.0, bottom=100.0),
+    ]
+
+    assert len(merge_rules(close, horizontal=True)) == 1
+    assert merge_rules(close, horizontal=True)[0].x1 == 100.0
+    assert len(merge_rules(far, horizontal=True)) == 2
+
+
+def test_merge_rules_vertical() -> None:
+    """Вертикальные отрезки склеиваются по ``x`` и разрыву по ``y``."""
+    close = [
+        Rule(x0=50.0, x1=50.0, top=0.0, bottom=100.0),
+        Rule(x0=50.0, x1=50.0, top=102.0, bottom=200.0),
+    ]
+
+    merged = merge_rules(close, horizontal=False)
+
+    assert len(merged) == 1
+    assert merged[0].top == 0.0
+    assert merged[0].bottom == 200.0
+
+
+def test_merge_rules_empty() -> None:
+    """Пустой список отрезков остаётся пустым."""
+    assert merge_rules([], horizontal=True) == []
+
+
+def test_layout_from_words_sets_ocr(tmp_path: Path) -> None:
+    """Разметка из слов распознавания помечена как OCR и без линий."""
+    words = [
+        Word(text="Кабель", x0=50.0, x1=90.0, top=100.0, bottom=110.0),
+        Word(text="силовой", x0=95.0, x1=140.0, top=100.0, bottom=110.0),
+    ]
+
+    layout = layout_from_words(words, 3, 595.0, 842.0)
+
+    assert layout.ocr is True
+    assert layout.number == 3
+    assert layout.width == 595.0
+    assert layout.height == 842.0
+    assert layout.h_rules == []
+    assert layout.v_rules == []
+    assert layout.words == words
+
+
+def test_scan_pdf_has_no_text(tmp_path: Path) -> None:
+    """Скан без текстового слоя даёт пустой список слов."""
+    image = Image.new("RGB", (200, 100), "white")
+    path = make_scan_pdf(tmp_path / "scan.pdf", image)
+
+    with pdfplumber.open(path) as pdf:
+        layout = layout_from_pdf_page(pdf.pages[0], 1, needs_encoding_fix=False)
+
+    assert layout.words == []
+    assert layout.ocr is False

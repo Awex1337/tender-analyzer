@@ -95,7 +95,6 @@ _MARK_PREFIX = "обозначен"
 _ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("name", (_NAME_PREFIX,), ()),
     ("qty", (_QTY_PREFIX,), ()),
-    ("unit", (_UNIT_PREFIX,), (_UNIT_WORD,)),
     ("mark", (), (_MARK_WORDS[0], _MARK_WORDS[1])),
     ("pos", (_POS_PREFIX,), ()),
     ("mass", (_MASS_PREFIX,), ()),

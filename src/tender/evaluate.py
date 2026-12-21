@@ -151,18 +151,24 @@ def _size_tokens(position: Position) -> set[str]:
     цифры единиц измерения («мм2», «м3») вырезаются.
     """
     text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
+    # Латинские двойники приводятся к кириллице явно: знак «х» в сечении ищется кириллический.
+    text = text.translate(_HOMOGLYPH_TABLE)
     text = _SIZE_MULTIPLY_RE.sub("х", text)
     text = _UNIT_DIGIT_RE.sub("", text)
     return {match.group().replace(".", ",") for match in _SIZE_RE.finditer(text)}
 
 
 def _stems(position: Position) -> set[str]:
-    """Основы слов позиции: слова не короче трёх символов, обрезанные до четырёх."""
-    text = norm_text(f"{position.name} {position.mark or ''}")
+    """Основы слов позиции: только буквенные слова не короче трёх символов, обрезанные до четырёх.
+
+    Слова ищутся регулярным выражением, а не ``split()``: токены вроде «фр.20-40» и «7б.»
+    иначе дают основы из пунктуации и цифр вместо букв «фр» и «б».
+    """
+    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
     return {
-        token[:_STEM_LEN]
-        for token in text.split()
-        if len(token) >= _STEM_MIN_LEN
+        word[:_STEM_LEN]
+        for word in re.findall(r"[^\W\d_]+", text)
+        if len(word) >= _STEM_MIN_LEN
     }
 
 
@@ -190,8 +196,9 @@ def _pair_score(gold: Position, pred: Position, threshold: float) -> float | Non
     if gold_sizes and pred_sizes and gold_sizes != pred_sizes:
         return None
 
-    gold_numbers = numeric_tokens(gold_text)
-    pred_numbers = numeric_tokens(pred_text)
+    # Числа для правил допустимости ниже берутся из сечений и размеров, а не из всех токенов.
+    gold_numbers = _size_tokens(gold)
+    pred_numbers = _size_tokens(pred)
     if score >= threshold:
         if (
             not gold_numbers

@@ -29,6 +29,9 @@ class SourceRef(BaseModel):
     row: int | None = None
     table: int | None = None
     snippet: str | None = None
+    sheet_code: str | None = None
+    sheet_title: str | None = None
+    ocr: bool = False
 
 
 class Position(BaseModel):

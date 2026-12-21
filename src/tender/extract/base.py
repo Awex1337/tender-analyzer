@@ -62,6 +62,10 @@ class ExtractResult(BaseModel):
     works: list[WorkItem] = Field(default_factory=list)
     machines: list[MachineItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Демонтируемое оборудование: не поставка, а разбор существующего.
+    dismantled: list[Position] = Field(default_factory=list)
+    # Счётчики разбора; отсутствующий ключ считается нулём.
+    stats: dict[str, int] = Field(default_factory=dict)
 
 
 def snippet(text: str) -> str:

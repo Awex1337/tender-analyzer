@@ -58,8 +58,7 @@ def test_ocr_page_data_keeps_text_layer_sheet_code(tmp_path: Path) -> None:
 def test_ocr_page_data_keeps_ocr_sheet_code(tmp_path: Path) -> None:
     """Шифр, выданный распознаванием, не перезаписывается текстовым слоем."""
     words = _ocr_words() + [
-        Word(text="Лист", x0=400.0, x1=440.0, top=700.0, bottom=712.0),
-        Word(text="3", x0=450.0, x1=460.0, top=700.0, bottom=712.0),
+        Word(text="АБ-12-ЭМ.2-ОЛ1", x0=400.0, x1=520.0, top=700.0, bottom=712.0),
     ]
 
     layout = _ocr_page_data(
@@ -71,5 +70,5 @@ def test_ocr_page_data_keeps_ocr_sheet_code(tmp_path: Path) -> None:
 
     assert layout is not None
     assert layout.layout is not None
-    assert layout.layout.sheet_code != "АБ-12-ЭМ.1-ОЛ1"
+    assert layout.layout.sheet_code == "АБ-12-ЭМ.2-ОЛ1"
     assert layout.ocr is True

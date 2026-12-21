@@ -48,21 +48,21 @@ def _merged_table_doc(path: Path) -> DocumentRecord:
     table.cell(2, 0).merge(table.cell(2, 6))
     table.cell(2, 0).text = "Аппаратура"
 
-    # Строка 3: другая раскладка — сдвиг на одну колонку.
-    table.cell(3, 0).merge(table.cell(3, 1))
-    table.cell(3, 2).merge(table.cell(3, 3))
+    # Строка 3: та же раскладка, но сетка сдвинута на одну колонку.
+    table.cell(3, 1).merge(table.cell(3, 2))
+    table.cell(3, 3).merge(table.cell(3, 4))
     table.cell(3, 0).text = "1"
-    table.cell(3, 2).text = "Реле тока"
-    table.cell(3, 4).text = "РТ-5"
+    table.cell(3, 1).text = "Реле тока"
+    table.cell(3, 3).text = "РТ-5"
     table.cell(3, 5).text = "6"
     table.cell(3, 6).text = "шт"
 
     # Строка 4: та же раскладка, что и у строки 3.
-    table.cell(4, 0).merge(table.cell(4, 1))
-    table.cell(4, 2).merge(table.cell(4, 3))
+    table.cell(4, 1).merge(table.cell(4, 2))
+    table.cell(4, 3).merge(table.cell(4, 4))
     table.cell(4, 0).text = "2"
-    table.cell(4, 2).text = "Лампа красная"
-    table.cell(4, 4).text = "ЛК-7"
+    table.cell(4, 1).text = "Лампа красная"
+    table.cell(4, 3).text = "ЛК-7"
     table.cell(4, 5).text = "8"
     table.cell(4, 6).text = "шт"
 

@@ -148,8 +148,6 @@ class _Table(BaseModel):
     is_requirement: bool = False
     #: 1-based номер первой строки данных внутри ``table.rows`` документа.
     first_row_index: int = 1
-    #: Признак «одна физическая ячейка» для каждой строки ``rows``.
-    single_cell_rows: list[bool] = Field(default_factory=list)
 
 
 def _tag_name(element: object) -> str:
@@ -342,32 +340,15 @@ def _row_spans(row: _Row) -> list[tuple[int, int]]:
     return spans
 
 
-def _physical_index(spans: list[tuple[int, int]], start: int) -> int:
-    """Номер физической ячейки, начинающейся в grid-колонке ``start``.
-
-    Номер считается по собственным ширинам ячеек строки: ``row.cells``
-    повторяет слитую ячейку по разу на каждую её grid-колонку.
-    """
-    index = 0
-    for cell_start, width in spans:
-        if cell_start == start:
-            return index
-        if cell_start < start < cell_start + width:
-            return index
-        index += width
-    return -1
-
-
 def _aligned_rows(table: Table) -> list[list[str]]:
     """Строки таблицы, выровненные по сетке первой строки.
 
     В реальных таблицах Word сетка слитых ячеек меняется внутри таблицы:
     ``row.cells`` повторяет слитую ячейку по разу на каждую grid-колонку, и
-    из-за этого логические колонки строк смещаются. Если у строки больше одной
-    физической ячейки, их число не превышает число ячеек первой строки и
-    раскладка отличается, текст каждой физической ячейки раскладывается по всем
-    grid-колонкам k-й ячейки первой строки. Во всех остальных случаях строка
-    остаётся как есть.
+    из-за этого логические колонки строк смещаются. Если у строки столько же
+    физических ячеек, сколько у первой строки (и больше одной), но раскладка
+    другая, текст k-й физической ячейки раскладывается по всем grid-колонкам
+    k-й ячейки первой строки. Во всех остальных случаях строка остаётся как есть.
     """
     raw_rows: list[list[str]] = [
         [_normalize_cell(cell.text) for cell in row.cells] for row in table.rows
@@ -380,11 +361,12 @@ def _aligned_rows(table: Table) -> list[list[str]]:
 
     for row, cells in zip(table.rows, raw_rows):
         spans = _row_spans(row)
-        if len(spans) > 1 and len(spans) <= len(reference) and spans != reference:
+        if len(spans) == len(reference) and len(spans) > 1 and spans != reference:
+            before = row.grid_cols_before
             rebuilt: list[str] = []
-            for index, (ref_start, ref_width) in enumerate(reference):
-                physical = _physical_index(spans, ref_start)
-                text = cells[physical] if 0 <= physical < len(cells) else ""
+            for (cell_start, _), (_, ref_width) in zip(spans, reference):
+                index = cell_start - before
+                text = cells[index] if 0 <= index < len(cells) else ""
                 rebuilt.extend([text] * ref_width)
             aligned.append(rebuilt)
         else:
@@ -400,7 +382,6 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     сопоставляются построчно, а в одну строку текст схлопывается уже при
     использовании (:func:`_flatten`).
     """
-    source_rows = list(table.rows)
     rows = _aligned_rows(table)
     if not rows:
         return _Table(number=number, heading=heading)
@@ -425,52 +406,19 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
         roles=roles,
         is_requirement=is_requirement,
         first_row_index=data_start + 1,
-        single_cell_rows=_single_cell_flags(source_rows, data_start),
     )
 
 
-def _single_cell_flags(source_rows: list[_Row], data_start: int) -> list[bool]:
-    """Признак «одна физическая ячейка» для каждой строки данных.
-
-    Строка считается одиночной, если у неё одна физическая ячейка и её ширина
-    покрывает всю ширину таблицы по первой строке: это строка-группа, а не
-    строка данных, даже если после выравнивания непустой осталась только
-    колонка наименования.
-    """
-    if not source_rows:
-        return []
-    width = sum(span for _, span in _row_spans(source_rows[0]))
-    return [
-        len(spans) == 1 and spans[0][1] >= width
-        for spans in (_row_spans(row) for row in source_rows[data_start:])
-    ]
-
-
-def _is_group_row(
-    cells: list[str], name_index: int | None, single_cell: bool = False
-) -> bool:
-    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования.
-
-    Правило «заполнена только колонка наименования» работает только для строки из
-    одной физической ячейки: у строки с несколькими ячейками, выровненной по сетке
-    первой строки, дубли текста могут оставить непустой только колонку наименования,
-    и такая строка данными является.
-    """
+def _is_group_row(cells: list[str], name_index: int | None) -> bool:
+    """Строка-группа: все непустые ячейки одинаковы либо заполнена только колонка наименования."""
     values = [cell for cell in cells if cell]
     if not values:
         return False
     if len(set(values)) == 1:
         return True
-    if name_index is None or not single_cell:
+    if name_index is None:
         return False
     return len(values) == 1 and name_index < len(cells) and cells[name_index] == values[0]
-
-
-def _single_cell_at(table: _Table, offset: int) -> bool:
-    """Признак одиночной ячейки строки данных; отсутствующий признак — ``False``."""
-    if offset < 0 or offset >= len(table.single_cell_rows):
-        return False
-    return table.single_cell_rows[offset]
 
 
 def _group_category(text: str) -> Category | None:
@@ -1039,7 +987,7 @@ def extract(
             row_index = table.first_row_index + offset
             if _is_numbering_row(cells):
                 continue
-            if _is_group_row(cells, table.roles.get("name"), _single_cell_at(table, offset)):
+            if _is_group_row(cells, table.roles.get("name")):
                 text = _flatten(next(cell for cell in cells if cell))
                 group = text
                 category = _group_category(text)
@@ -1075,7 +1023,7 @@ def _read_machine_table(
         row_index = table.first_row_index + offset
         if _is_numbering_row(cells):
             continue
-        if _is_group_row(cells, table.roles.get("name"), _single_cell_at(table, offset)):
+        if _is_group_row(cells, table.roles.get("name")):
             continue
 
         name = _flatten(_cell_at(cells, table.roles.get("name")))

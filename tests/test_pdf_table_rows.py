@@ -177,9 +177,9 @@ def test_table_above_stamp_is_not_cut() -> None:
         word("Болт", 50.0, 120.0, top=100.0, bottom=110.0),
         word("шт", 270.0, 285.0, top=100.0, bottom=110.0),
         word("10", 340.0, 355.0, top=100.0, bottom=110.0),
-        word("Гайка", 50.0, 120.0, top=660.0, bottom=670.0),
-        word("шт", 270.0, 285.0, top=660.0, bottom=670.0),
-        word("4", 340.0, 350.0, top=660.0, bottom=670.0),
+        word("Гайка", 50.0, 120.0, top=140.0, bottom=150.0),
+        word("шт", 270.0, 285.0, top=140.0, bottom=150.0),
+        word("4", 340.0, 350.0, top=140.0, bottom=150.0),
     ]
     sheet = layout(ruled_header() + words, stamp_top=_STAMP_TOP)
 
@@ -192,9 +192,9 @@ def test_table_above_stamp_is_not_cut() -> None:
 def test_caption_above_header() -> None:
     """Подпись над заголовком найдена и слова чужой таблицы в неё не попали."""
     words = [
-        word("Спецификация", 50.0, 160.0, top=20.0, bottom=30.0),
-        word("демонтируемого", 165.0, 290.0, top=20.0, bottom=30.0),
-        word("оборудования", 295.0, 400.0, top=20.0, bottom=30.0),
+        word("Спецификация", 50.0, 160.0, top=10.0, bottom=20.0),
+        word("демонтируемого", 165.0, 290.0, top=10.0, bottom=20.0),
+        word("оборудования", 295.0, 400.0, top=10.0, bottom=20.0),
     ] + ruled_header() + [
         word("Болт", 50.0, 120.0, top=100.0, bottom=110.0),
         word("шт", 270.0, 285.0, top=100.0, bottom=110.0),

@@ -118,7 +118,7 @@ _ROW_LINE_TOL = 4.0
 _ROW_WORD_GAP = 40.0
 
 #: Высота полосы подписи над заголовком таблицы, в пунктах.
-_CAPTION_BAND = 60.0
+_CAPTION_BAND = 40.0
 
 #: Минимальная высота строки в пунктах: полосы тоньше отбрасываются.
 _MIN_ROW_HEIGHT = 2.0
@@ -738,7 +738,7 @@ def _is_lower(char: str) -> bool:
 
 
 def _join_lines(lines: list[str]) -> str:
-    """Склеить строки ячейки: перенос с дефисом и строчной continuацией без дефиса.
+    """Склеить строки ячейки: перенос с дефисом и строчным продолжением без дефиса.
 
     Args:
         lines: Строки ячейки в порядке чтения.
@@ -840,11 +840,12 @@ def _ruled_rows(
     if len(tops) < 2:
         return [], []
 
-    x0, x1, _, bottom = frame.area
+    x0, x1, _, _ = frame.area
     rows: list[list[str]] = []
     gaps: list[float] = []
     previous = frame.header_bottom
     for top, next_top in zip(tops, tops[1:], strict=False):
+        # Полоса ниже заголовка и слишком тонкие полосы строками не считаются.
         if next_top - top <= _MIN_ROW_HEIGHT:
             continue
         words = [
@@ -857,11 +858,9 @@ def _ruled_rows(
         if not words:
             continue
         rows.append(_row_cells(words, bounds))
-        gaps.append(top - previous)
+        # Разрыв отсчитывается от предыдущей строки, поэтому он всегда больше нуля.
+        gaps.append(max(0.0, top - previous))
         previous = next_top
-    if rows:
-        # Последняя полоса до нижнего края области остаётся без разрыва снизу.
-        gaps.append(max(0.0, bottom - previous))
     return rows, gaps
 
 
@@ -897,20 +896,42 @@ def _line_rows(
         # Разрыв больше _ROW_GAP означает конец таблицы: строки ниже — уже другой текст.
         if rows and min(word.top for word in line) - previous > _ROW_GAP:
             break
-        picked = [line[0]]
-        for word in line[1:]:
-            if any(_gap(seen, word) <= _ROW_WORD_GAP for seen in picked):
-                picked.append(word)
-        rows.append(_row_cells(picked, bounds))
-        gaps.append(min(word.top for word in line) - previous)
+        # Колонки уже заданы границами, поэтому слова раскладываются по ним целиком:
+        # цепочка по x только теряла бы слова с большим зазором между колонками.
+        rows.append(_row_cells(line, bounds))
+        gaps.append(max(0.0, min(word.top for word in line) - previous))
         previous = max(word.bottom for word in line)
     return rows, gaps
+
+
+def _glue_rows(rows: list[list[str]]) -> list[list[str]]:
+    """Склеить строки таблицы, разорванные переносом слова.
+
+    Если строка заканчивается на дефис, а следующая начинается со строчной буквы,
+    это продолжение того же слова: ячейки двух строк объединяются, а дефис
+    снимается («кабель-» + «ный» даёт «кабельный»).
+
+    Args:
+        rows: Строки ячеек сверху вниз.
+
+    Returns:
+        Строки с склеенными переносами.
+    """
+    glued: list[list[str]] = []
+    for row in rows:
+        if glued and glued[-1][-1].endswith(_HYPHEN) and row and _is_lower(row[0][:1]):
+            glued[-1][-1] = glued[-1][-1][:-1] + row[0]
+            glued[-1].extend(row[1:])
+        else:
+            glued.append(list(row))
+    return glued
 
 
 def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> str:
     """Подпись таблицы: слова в полосе :data:`_CAPTION_BAND` над заголовком.
 
-    Слова чужой таблицы (её область пересекается по x с этой) не берутся.
+    Слова чужой таблицы (её область пересекается по x с этой) и слова самого
+    заголовка в подпись не берутся.
 
     Args:
         layout: Разметка листа.
@@ -926,7 +947,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         word
         for word in layout.words
         if word.top >= top - _RULE_EPS
-        and word.bottom <= header_bottom + _RULE_EPS
+        and word.bottom <= header_bottom - _RULE_EPS
         and word.x1 > x0
         and word.x0 < x1
     ]
@@ -954,6 +975,23 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
     )
 
 
+def _row_texts(layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]) -> tuple[list[list[str]], list[float]]:
+    """Строки таблицы: по горизонтальным линиям, а без них — по строкам слов.
+
+    Args:
+        layout: Разметка листа.
+        frame: Рамка таблицы.
+        bounds: Границы колонок слева направо.
+
+    Returns:
+        Пары ``(строки ячеек, разрывы между строками)``; длина ``row_gaps`` равна
+        длине ``rows``.
+    """
+    if _row_rules(layout, frame):
+        return _ruled_rows(layout, frame, bounds)
+    return _line_rows(layout, frame, bounds)
+
+
 def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> RawTable:
     """Сырая таблица по рамке: заголовок, роли, подпись, строки и разрывы.
 
@@ -977,11 +1015,10 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
             caption=_caption_of(layout, frame, headers),
         )
 
-    ruled = len(frame.columns) > 0 and _row_rules(layout, frame) != []
-    if ruled:
-        rows, gaps = _ruled_rows(layout, frame, bounds)
-    else:
-        rows, gaps = _line_rows(layout, frame, bounds)
+    ruled = bool(_row_rules(layout, frame))
+    rows, gaps = _row_texts(layout, frame, bounds)
+    # Перенесённые строки («кабель-» + «ный») склеиваются до раскладки по колонкам.
+    rows = _glue_rows(rows)
 
     return RawTable(
         page=layout.number,

@@ -123,6 +123,9 @@ _MIN_ROW_HEIGHT = 2.0
 #: Запас по x от слов заголовка до подписи: слова заголовка в подпись не берутся.
 _CAPTION_X_PAD = 20.0
 
+#: Компактная форма слова «количество» в заголовке соседней таблицы.
+_QTY_ANCHOR = "кол"
+
 
 @dataclass(slots=True)
 class TableFrame:
@@ -495,24 +498,67 @@ def _header_top(cells: list[list[Word]]) -> float:
     return min(word.top for cell in cells for word in cell)
 
 
+def _neighbour_x(
+    layout: PageLayout, anchor: Word, header_bottom: float
+) -> tuple[float, float]:
+    """Границы соседних заголовков той же высоты по x.
+
+    Соседями считаются слова-якоря «наименование» и слова заголовка «кол» других
+    таблиц, лежащие в той же полосе заголовка. Они нужны уже на разборе первой
+    рамки, когда список готовых рамок ещё пуст: без них запас
+    :data:`_AREA_RIGHT_PAD` захватил бы слова соседней таблицы в строки этой.
+
+    Args:
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование» этой таблицы.
+        header_bottom: Нижняя граница заголовка этой таблицы.
+
+    Returns:
+        Пара ``(left, right)``: левее и правее этой таблицы соседние заголовки;
+        ``(0.0, 0.0)`` когда соседей нет.
+    """
+    left = 0.0
+    right = 0.0
+    for word in layout.words:
+        if abs(word.bottom - header_bottom) > _BAND_PAD:
+            continue
+        if abs(word.top - anchor.top) > _BAND_PAD:
+            continue
+        if word is anchor:
+            continue
+        value = compact(word.text)
+        if not value.startswith(_NAME_PREFIX) and not value.startswith(_QTY_ANCHOR):
+            continue
+        if word.x0 >= anchor.x1:
+            right = word.x0 if right == 0.0 else min(right, word.x0)
+        elif word.x1 <= anchor.x0:
+            left = word.x1 if left == 0.0 else max(left, word.x1)
+    return left, right
+
+
 def _area_x(
     cells: list[list[Word]],
     v_rules: list[Rule],
     headers: list[TableFrame],
     header_bottom: float,
+    layout: PageLayout,
+    anchor: Word,
 ) -> tuple[float, float]:
     """Границы области таблицы по x.
 
     С вертикальными линиями область равна промежутку между крайними линиями; без
     них — от первой ячейки заголовка с запасом :data:`_AREA_LEFT_PAD` до последней
-    ячейки с запасом :data:`_AREA_RIGHT_PAD`, но не дальше области соседнего
-    заголовка той же высоты.
+    ячейки с запасом :data:`_AREA_RIGHT_PAD`, но не дальше соседнего заголовка той
+    же высоты: соседями служат и уже готовые рамки :attr:`headers`, и слова
+    «наименование»/«кол» соседних таблиц из :func:`_neighbour_x`.
 
     Args:
         cells: Ячейки заголовка слева направо.
         v_rules: Вертикальные линии, пересекающие полосу заголовка.
         headers: Рамки всех заголовков листа.
         header_bottom: Нижняя граница заголовка этой таблицы.
+        layout: Разметка листа.
+        anchor: Слово заголовка «наименование» этой таблицы.
 
     Returns:
         Пара ``(x0, x1)``.
@@ -530,16 +576,12 @@ def _area_x(
             right = min(right, other.area[0])
         elif other.area[1] <= right:
             left = max(left, other.area[1])
-    # Область соседней таблицы той же высоты ограничивает и эту: без этого запас
-    # _AREA_RIGHT_PAD захватывал бы слова соседней таблицы в строки этой.
-    for other in headers:
-        if other is None or abs(other.header_bottom - header_bottom) > _BAND_PAD:
-            continue
-        if other.area[0] <= right and other.area[1] >= left:
-            if other.area[0] >= (left + right) / 2:
-                right = min(right, other.area[0])
-            else:
-                left = max(left, other.area[1])
+    # Слова соседних заголовков ограничивают область и до появления их рамок.
+    neighbour_left, neighbour_right = _neighbour_x(layout, anchor, header_bottom)
+    if neighbour_right:
+        right = min(right, neighbour_right)
+    if neighbour_left:
+        left = max(left, neighbour_left)
     return left, right
 
 
@@ -648,7 +690,7 @@ def _frame_of(
         return None
 
     header_bottom = _header_bottom(cells)
-    x0, x1 = _area_x(cells, v_rules, headers, header_bottom)
+    x0, x1 = _area_x(cells, v_rules, headers, header_bottom, layout, anchor)
     if x1 <= x0:
         return None
 
@@ -900,7 +942,7 @@ def _line_rows(
     Returns:
         Пары ``(строки ячеек, разрывы между строками)``.
     """
-    x0, x1, header_top, bottom = frame.area
+    x0, x1, _, bottom = frame.area
     words = [
         word
         for word in layout.words
@@ -915,10 +957,6 @@ def _line_rows(
         # Разрыв больше _ROW_GAP означает конец таблицы: строки ниже — уже другой текст.
         if rows and min(word.top for word in line) - previous > _ROW_GAP:
             break
-        # Строка целиком внутри полосы заголовка — это сам заголовок: он уже разобран
-        # отдельно, в строки таблицы не попадает.
-        if max(word.bottom for word in line) <= frame.header_bottom + _RULE_EPS:
-            continue
         # Колонки уже заданы границами, поэтому слова раскладываются по ним целиком:
         # цепочка по x только теряла бы слова с большим зазором между колонками.
         cells = _row_cells(line, bounds)
@@ -1039,7 +1077,7 @@ def _row_texts(
         Пары ``(строки ячеек, разрывы между строками)``; длина ``row_gaps`` равна
         длине ``rows``.
     """
-    if _row_rules(layout, frame):
+    if _ruled_rows(layout, frame, bounds)[0]:
         return _ruled_rows(layout, frame, bounds)
     return _line_rows(layout, frame, bounds)
 

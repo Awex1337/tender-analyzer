@@ -78,7 +78,8 @@ def test_ruled_table_roles() -> None:
     assert frame.header == ["Наименование", "Ед. изм.", "Кол-во"]
     assert frame.roles == {"name": 0, "unit": 1, "qty": 2}
     assert frame.columns == [(40.0, 260.0), (260.0, 330.0), (330.0, 560.0)]
-    assert frame.area == (40.0, 560.0, _BOTTOM, 650.0)
+    # Верх области — верх слов заголовка, низ — низ вертикальных линий.
+    assert frame.area == (40.0, 560.0, _TOP, 650.0)
 
 
 def test_header_without_rules() -> None:
@@ -103,7 +104,8 @@ def test_header_without_rules() -> None:
     assert frame.header == ["Наименование", "Ед. изм.", "Кол-во"]
     assert frame.roles == {"name": 0, "unit": 1, "qty": 2}
     assert frame.columns == [(10.0, 260.0), (260.0, 330.0), (330.0, 540.0)]
-    assert frame.area == (10.0, 540.0, _BOTTOM, 150.0)
+    # Верх области — верх слов заголовка, низ — низ последней строки текста.
+    assert frame.area == (10.0, 540.0, _TOP, 150.0)
 
 
 def test_hyphen_split_header() -> None:

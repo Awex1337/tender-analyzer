@@ -33,8 +33,10 @@ _SYMBOLS = {"\u00d7": "\u0427", "\u00f7": "\u0447", "\u00a8": "\u0401", "\u00b8"
 # Символы, которые не чинятся по таблице, но могут стоять рядом с исправленным словом.
 _SYMBOL_CHARS = frozenset(_SYMBOLS)
 
-# Символы, которые не должны считаться «соединителями» между словом и цифрой.
-_NEUTRAL_CHARS = frozenset(" \t")
+# Латинские буквы с диакритикой, которые в cp1251 дают кириллицу: в настоящем латинском
+# слове (Café, naïve) они встречаются чаще, чем в кракозябре, поэтому одиночную такую
+# букву не чиним, если в прогоне нет других подозрительных символов.
+_LATIN_GUARDED = frozenset("\u00e8\u00e9\u00ea\u00eb\u00e2\u00e0\u00e7\u00f1\u00f5\u00ef")
 
 
 class Word(BaseModel):
@@ -102,7 +104,11 @@ def _fix_run(run: str) -> str:
     if len(run) >= 2:
         # Сплошная кракозябра: чиним всю последовательность.
         return "".join(_decode_cp1251(char) for char in run)
-    return run
+    # Одиночная подозрительная буква: чиним, кроме «защитных» латинских диакритик.
+    char = run
+    if char in _LATIN_GUARDED:
+        return run
+    return _decode_cp1251(char)
 
 
 def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
@@ -170,11 +176,15 @@ def group_lines(words: list[Word], tol: float = 2.0) -> list[list[Word]]:
         Строки сверху вниз, слова внутри строки слева направо.
     """
     lines: list[list[Word]] = []
+    tops: list[float] = []
     for word in sorted(words, key=lambda item: (item.top, item.x0)):
-        if lines and abs(word.top - lines[-1][0].top) <= tol:
+        # Слово идёт в строку, если его ``top`` в допуске от среднего по строке.
+        if lines and abs(word.top - sum(tops[-1]) / len(tops[-1])) <= tol:
             lines[-1].append(word)
+            tops[-1].append(word.top)
         else:
             lines.append([word])
+            tops.append([word.top])
     return [sorted(line, key=lambda item: item.x0) for line in lines]
 
 

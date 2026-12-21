@@ -43,26 +43,16 @@ def layout(
     )
 
 
-def header_words() -> list[Word]:
-    """Заголовок «Наименование | Количество | Ед. изм.» на линиях."""
-    return [
-        word("Наименование", 50.0, 250.0),
-        word("Количество", 340.0, 420.0),
-        word("Ед.", 470.0, 490.0),
-        word("изм.", 492.0, 520.0),
-    ]
-
-
 def test_short_rule_in_neighbour_column_does_not_cut_header() -> None:
     """Короткий отрезок линии в соседней колонке не обрезает заголовок: многострочные ячейки собраны."""
     words = [
-        word("Наименование", 50.0, 250.0),
-        word("Количество", 340.0, 420.0),
+        word("Наименование", 50.0, 250.0, top=44.0, bottom=54.0),
+        word("Количество", 340.0, 420.0, top=44.0, bottom=54.0),
         word("Единица", 470.0, 520.0, top=44.0, bottom=54.0),
         word("измерения", 470.0, 540.0, top=56.0, bottom=66.0),
-        word("Масса", 50.0, 100.0, top=44.0, bottom=54.0),
-        word("единицы,", 105.0, 175.0, top=56.0, bottom=66.0),
-        word("кг", 180.0, 195.0, top=56.0, bottom=66.0),
+        word("Масса", 50.0, 100.0, top=56.0, bottom=66.0),
+        word("единицы,", 105.0, 175.0, top=68.0, bottom=78.0),
+        word("кг", 180.0, 195.0, top=68.0, bottom=78.0),
         word("Кабель", 50.0, 110.0, top=100.0, bottom=110.0),
         word("100", 340.0, 360.0, top=100.0, bottom=110.0),
         word("кг", 470.0, 485.0, top=100.0, bottom=110.0),
@@ -70,8 +60,9 @@ def test_short_rule_in_neighbour_column_does_not_cut_header() -> None:
     sheet = layout(
         words,
         h_rules=[
-            h_rule(40.0),
-            h_rule(70.0),
+            # Полоса заголовка 30..80: в неё попадают все строки многострочных ячеек.
+            h_rule(30.0),
+            h_rule(80.0),
             h_rule(130.0),
             # Короткий отрезок в соседней колонке на высоте заголовка: полосой не служит.
             h_rule(52.0, x0=460.0, x1=550.0),
@@ -84,7 +75,7 @@ def test_short_rule_in_neighbour_column_does_not_cut_header() -> None:
     assert len(tables) == 1
     table = tables[0]
     assert table.roles == {"name": 0, "qty": 1, "unit": 2}
-    assert table.header == ["Наименование", "Количество", "Единица измерения"]
+    assert table.header == ["Наименование Масса единицы, кг", "Количество", "Единица измерения"]
     assert table.rows == [["Кабель", "100", "кг"]]
 
 
@@ -103,7 +94,8 @@ def test_label_left_of_table_is_not_in_header() -> None:
     sheet = layout(
         words,
         h_rules=[h_rule(40.0), h_rule(70.0), h_rule(130.0)],
-        v_rules=[v_rule(40.0), v_rule(260.0), v_rule(330.0), v_rule(460.0), v_rule(560.0)],
+        # Линия слева от таблицы: по ширине заголовка она в таблицу не берётся.
+        v_rules=[v_rule(5.0), v_rule(40.0), v_rule(260.0), v_rule(330.0), v_rule(460.0), v_rule(560.0)],
     )
 
     tables = find_tables(sheet)
@@ -112,8 +104,9 @@ def test_label_left_of_table_is_not_in_header() -> None:
     table = tables[0]
     assert table.header == ["Наименование", "Количество", "Ед. изм."]
     assert table.rows == [["Болт", "10", "шт"]]
-    # Область таблицы ограничена линиями: подпись слева в неё не попала.
+    # Область таблицы ограничена линиями заголовка: подпись слева в неё не попала.
     assert table.rows[0][0] == "Болт"
+    assert table.area[0] >= 40.0
 
 
 def test_double_vertical_lines_give_one_column_per_header_cell() -> None:
@@ -150,6 +143,8 @@ def test_double_vertical_lines_give_one_column_per_header_cell() -> None:
     assert len(table.header) == 3
     assert table.roles == {"name": 0, "qty": 1, "unit": 2}
     assert table.rows == [["Гайка", "4", "шт"]]
+    # Двойные рамки слиты: колонок ровно столько, сколько ячеек заголовка.
+    assert len(table.columns) == 3
 
 
 def test_empty_header_column_does_not_shift_roles() -> None:
@@ -177,6 +172,8 @@ def test_empty_header_column_does_not_shift_roles() -> None:
     assert table.header == ["Наименование", "Количество", "Ед. изм."]
     assert table.roles == {"name": 0, "qty": 1, "unit": 2}
     assert table.rows == [["Болт", "10", "шт"]]
+    # Пустая колонка удалена вместе с границей: число «10» осталось в колонке «qty».
+    assert table.rows[0][table.roles["qty"]] == "10"
 
 
 def test_fully_ruled_table_is_marked_ruled() -> None:
@@ -205,3 +202,4 @@ def test_fully_ruled_table_is_marked_ruled() -> None:
     table = tables[0]
     assert table.ruled is True
     assert table.rows == [["Кабель", "100", "м"], ["Гайка", "4", "шт"]]
+    assert table.header == ["Наименование", "Количество", "Ед. изм."]

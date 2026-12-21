@@ -59,6 +59,16 @@ _MIN_HEADER_HEIGHT = 4.0
 #: Минимальная ширина колонки, в пунктах.
 _MIN_COLUMN_WIDTH = 4.0
 
+# Двойная граница графы: вертикальные линии ближе этого расстояния (pt) — одна граница.
+# Рамки граф часто рисуют двумя линиями с зазором 3–6 pt; между ними ложных столбцов нет.
+_DOUBLE_RULE_GAP = 8.0
+
+# Допуск, с которым горизонтальная линия «проходит над словом» по x (pt).
+_COVER_EPS = 1.0
+
+# Допуск по y, с которым линия считается линией верха полосы заголовка (pt).
+_TOP_RULE_EPS = 2.0
+
 #: Минимальное число ячеек заголовка.
 _MIN_CELLS = 2
 
@@ -240,8 +250,17 @@ def _roles_of(cells: list[str]) -> dict[str, int]:
     return detect_roles(cells)
 
 
+def _covers(rule: Rule, word: Word) -> bool:
+    """True, когда горизонтальная линия проходит над/под словом по всей его ширине."""
+    return rule.x0 <= word.x0 + _COVER_EPS and rule.x1 >= word.x1 - _COVER_EPS
+
+
 def _h_rules_around(layout: PageLayout, anchor: Word) -> tuple[float, float] | None:
     """Ближайшие горизонтальные линии сверху и снизу слова-якоря.
+
+    Берутся только линии, проходящие над/под самим якорем по всей его ширине:
+    короткий отрезок соседней графы или линия другой таблицы на той же высоте
+    шапку не обрезают.
 
     Args:
         layout: Разметка листа.
@@ -250,8 +269,10 @@ def _h_rules_around(layout: PageLayout, anchor: Word) -> tuple[float, float] | N
     Returns:
         Пара ``(top, bottom)`` полос заголовка или ``None``, если одной из линий нет.
     """
-    above = [rule for rule in layout.h_rules if rule.top < anchor.top]
-    below = [rule for rule in layout.h_rules if rule.bottom > anchor.bottom]
+    above = [rule for rule in layout.h_rules if rule.top < anchor.top and _covers(rule, anchor)]
+    below = [
+        rule for rule in layout.h_rules if rule.bottom > anchor.bottom and _covers(rule, anchor)
+    ]
     if not above or not below:
         return None
     return max(rule.top for rule in above), min(rule.bottom for rule in below)
@@ -307,7 +328,84 @@ def _band_words_of(layout: PageLayout, band: tuple[float, float]) -> list[Word]:
     ]
 
 
+def _table_extent(
+    layout: PageLayout, anchor: Word, band: tuple[float, float]
+) -> tuple[float, float] | None:
+    """Ширина таблицы по линии верха шапки: ``(x0, x1)`` или ``None``.
+
+    Самая длинная из горизонтальных линий у верха полосы заголовка (с точностью
+    :data:`_TOP_RULE_EPS`), проходящих над якорем. Её концы — края таблицы: так
+    вертикальные линии чертежа за пределами таблицы (надписи, масштаб) не
+    расширяют её.
+    """
+    top = band[0]
+    candidates = [
+        rule
+        for rule in layout.h_rules
+        if abs(rule.top - top) <= _TOP_RULE_EPS and _covers(rule, anchor)
+    ]
+    if not candidates:
+        return None
+    widest = max(candidates, key=lambda rule: rule.x1 - rule.x0)
+    # Общая линия над несколькими таблицами (рядом стоящие таблицы под одной рамкой)
+    # ширину одной таблицы не задаёт: тогда колонки набираются по ячейкам.
+    for other in layout.words:
+        if other is anchor or not compact(other.text).startswith(_NAME_PREFIX):
+            continue
+        if band[0] <= other.top and other.bottom <= band[1] and widest.x0 <= other.x0 <= widest.x1:
+            return None
+    return widest.x0, widest.x1
+
+
+def _merge_double_rules(rules: list[Rule]) -> list[Rule]:
+    """Склеить вертикальные линии ближе :data:`_DOUBLE_RULE_GAP` в одну границу.
+
+    Склеенная линия: ``x`` — среднее, ``top`` — минимум, ``bottom`` — максимум.
+    """
+    groups: list[list[Rule]] = []
+    for rule in sorted(rules, key=lambda rule: rule.x0):
+        if groups and rule.x0 - groups[-1][-1].x0 < _DOUBLE_RULE_GAP:
+            groups[-1].append(rule)
+        else:
+            groups.append([rule])
+    merged: list[Rule] = []
+    for group in groups:
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        x = sum(rule.x0 for rule in group) / len(group)
+        merged.append(
+            Rule(
+                x0=x,
+                x1=x,
+                top=min(rule.top for rule in group),
+                bottom=max(rule.bottom for rule in group),
+            )
+        )
+    return merged
+
+
 def _group_rules(
+    layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
+) -> list[Rule]:
+    """Линии таблицы слова-якоря; двойные линии склеены (:func:`_merge_double_rules`).
+
+    Если у верха шапки есть горизонтальная линия над якорем (:func:`_table_extent`),
+    берутся все вертикальные линии полосы в её пределах. Иначе — набор по ячейкам
+    (:func:`_group_by_cells`).
+    """
+    extent = _table_extent(layout, anchor, band)
+    if extent is not None:
+        x0, x1 = extent
+        inside = [
+            rule for rule in v_rules if x0 - _COVER_EPS <= rule.x0 <= x1 + _COVER_EPS
+        ]
+        if inside:
+            return _merge_double_rules(inside)
+    return _merge_double_rules(_group_by_cells(layout, anchor, band, v_rules))
+
+
+def _group_by_cells(
     layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
 ) -> list[Rule]:
     """Линии, принадлежащие таблице слова-якоря.
@@ -660,7 +758,11 @@ def _area_bottom(
     else:
         bottom = _text_bottom(layout, header_bottom, x0, x1)
 
-    if layout.stamp_top is not None and layout.stamp_top > header_bottom:
+    # По штампу обрезаем, только если он пересекает таблицу по горизонтали: таблица
+    # левее штампа может спускаться ниже его верха.
+    stamp_left = min((word.x0 for word in layout.stamp_words), default=None)
+    stamp_overlaps = stamp_left is None or stamp_left < x1
+    if layout.stamp_top is not None and layout.stamp_top > header_bottom and stamp_overlaps:
         bottom = min(bottom, layout.stamp_top)
 
     for other in headers:
@@ -758,7 +860,11 @@ def _frame_of(
         bounds = _cell_bounds(cells, x0, x1)
         header = [_cell_text(cell) for cell in cells]
 
-    header = [text for text in header if text]
+    # Пустые графы шапки выбрасываются вместе со своими границами: иначе номера ролей
+    # указывали бы на соседние столбцы.
+    keep = [index for index, text in enumerate(header) if text]
+    header = [header[index] for index in keep]
+    bounds = [bounds[index] for index in keep]
     if len(header) < _MIN_CELLS:
         return None
 

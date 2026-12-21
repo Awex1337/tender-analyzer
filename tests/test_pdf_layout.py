@@ -58,6 +58,62 @@ def test_fix_mojibake_keeps_length() -> None:
     assert len(fix_mojibake(source)) == len(source)
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("у÷асток", "участок"),
+        ("выклю÷атель", "выключатель"),
+        ("а×б", "аЧб"),
+        ("а¨б", "аЁб"),
+        ("а¸б", "аёб"),
+    ],
+)
+def test_fix_mojibake_fixes_symbols_between_cyrillic(source: str, expected: str) -> None:
+    """Символ строго между двумя кириллическими буквами перечитывается как cp1251."""
+    assert fix_mojibake(source) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "4×1,5",
+        "3÷5",
+        "Café",
+        "20°С",
+    ],
+)
+def test_fix_mojibake_keeps_symbols_outside_cyrillic(text: str) -> None:
+    """Символы рядом с цифрами, латиницей и пробелами остаются без изменений."""
+    assert fix_mojibake(text) == text
+
+
+@pytest.mark.parametrize("symbol", ["×", "÷", "¨", "¸"])
+def test_fix_mojibake_fixes_each_symbol_between_cyrillic(symbol: str) -> None:
+    """Каждый из четырёх символов чинится между кириллическими буквами."""
+    fixed = fix_mojibake(f"а{symbol}б")
+    assert len(fixed) == 3
+    assert fixed[0] == "а" and fixed[2] == "б"
+    assert fixed[1] != symbol
+
+
+@pytest.mark.parametrize("symbol", ["×", "÷", "¨", "¸"])
+def test_fix_mojibake_keeps_symbol_next_to_digit(symbol: str) -> None:
+    """Цифра слева от символа: символ не кириллица, замена не выполняется."""
+    assert fix_mojibake(f"5{symbol}а") == f"5{symbol}а"
+
+
+@pytest.mark.parametrize("symbol", ["×", "÷", "¨", "¸"])
+def test_fix_mojibake_keeps_symbol_next_to_latin(symbol: str) -> None:
+    """Латинская буква слева от символа: замена не выполняется."""
+    assert fix_mojibake(f"a{symbol}б") == f"a{symbol}б"
+
+
+@pytest.mark.parametrize("symbol", ["×", "÷", "¨", "¸"])
+def test_fix_mojibake_keeps_symbol_next_to_punctuation(symbol: str) -> None:
+    """Знак препинания рядом с символом: замена не выполняется."""
+    assert fix_mojibake(f"а,{symbol}б") == f"а,{symbol}б"
+
+
 def test_group_lines_merges_jitter() -> None:
     words = [_word("а", 10.0, 100.0), _word("б", 30.0, 101.5), _word("в", 50.0, 99.0)]
     lines = group_lines(words, tol=2.0)

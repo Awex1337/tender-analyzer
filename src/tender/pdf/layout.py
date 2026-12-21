@@ -22,6 +22,9 @@ __all__ = [
     "layout_text",
 ]
 
+# Символы, которые чинятся только между двумя кириллическими буквами.
+_CYR_BETWEEN = frozenset(_SYMBOLS)
+
 # Символы U+00C0..U+00FF: латиница с диакритикой, в которой обычно и прячется кракозябра.
 _SUSPICIOUS_RANGE = range(0x00C0, 0x0100)
 
@@ -88,6 +91,40 @@ def _decode_cp1251(char: str) -> str:
 def _is_cyrillic(char: str) -> bool:
     """True, когда символ относится к кириллическому блоку Юникода."""
     return "\u0400" <= char <= "\u04FF"
+
+
+def _is_cyrillic_letter(char: str) -> bool:
+    """True, когда символ — кириллическая буква: 'А'..'я' либо 'Ё'/'ё'.
+
+    Латиница, цифры, пробелы и знаки препинания кириллицей не считаются.
+    """
+    return "А" <= char <= "я" or char in "Ёё"
+
+
+def _fix_symbols_between_cyrillic(line: str) -> str:
+    """Заменить «×», «÷», «¨», «¸», если символ строго между двумя кириллицами.
+
+    Проход по строке одиночный: заменённые символы не проверяются повторно.
+    Соседи ищутся в исходной строке, поэтому «у÷асток» и «выклю÷атель» чинятся
+    целиком за один проход.
+
+    Args:
+        line: Строка после основных правил починки кракозябры.
+
+    Returns:
+        Строка той же длины с заменёнными символами.
+    """
+    chars = list(line)
+    for index in range(1, len(chars) - 1):
+        if chars[index] not in _CYR_BETWEEN:
+            continue
+        if not _is_cyrillic_letter(chars[index - 1]) or not _is_cyrillic_letter(chars[index + 1]):
+            continue
+        try:
+            chars[index] = bytes([ord(chars[index])]).decode("cp1251")
+        except UnicodeDecodeError:
+            continue
+    return "".join(chars)
 
 
 def _fix_run(run: str) -> str | None:
@@ -180,7 +217,7 @@ def fix_mojibake(line: str) -> str:
         position = end
     pieces.append(line[position:])
 
-    return _fix_symbols("".join(pieces), fixed)
+    return _fix_symbols_between_cyrillic(_fix_symbols("".join(pieces), fixed))
 
 
 def group_lines(words: list[Word], tol: float = 2.0) -> list[list[Word]]:

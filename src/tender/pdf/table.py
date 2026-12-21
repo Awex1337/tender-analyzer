@@ -243,14 +243,25 @@ def _v_rules_crossing(layout: PageLayout, band: tuple[float, float]) -> list[Rul
     ]
 
 
+def _band_words_of(layout: PageLayout, band: tuple[float, float]) -> list[Word]:
+    """Слова, целиком лежащие в полосе заголовка ``(top, bottom)``."""
+    top, bottom = band
+    return [
+        word
+        for word in layout.words
+        if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
+    ]
+
+
 def _group_rules(
     layout: PageLayout, anchor: Word, band: tuple[float, float], v_rules: list[Rule]
 ) -> list[Rule]:
     """Линии, принадлежащие таблице слова-якоря.
 
-    Берётся ближайшая линия слева от якоря и ближайшая справа, затем набор
-    продолжается линиями, в промежутках между которыми нет слов заголовка: так
-    соседние таблицы со своими линиями не смешиваются.
+    От ближайших к якорю линий слева и справа набор расширяется линиями, которые
+    делят ячейки заголовка: линия включается, если в промежуток между ней и уже
+    включённой линией попадает слово заголовка. Линии, за которыми слов нет,
+    отбрасываются, поэтому соседние таблицы со своими линиями не смешиваются.
 
     Args:
         layout: Разметка листа.
@@ -267,28 +278,37 @@ def _group_rules(
     ordered = sorted(v_rules, key=lambda rule: rule.x0)
     left = max((rule for rule in ordered if rule.x0 <= anchor.x0), key=lambda rule: rule.x0)
     right = min((rule for rule in ordered if rule.x0 >= anchor.x1), key=lambda rule: rule.x0)
-    group = [rule for rule in ordered if left.x0 <= rule.x0 <= right.x0]
+    group = [left, right] if left is not right else [left]
 
-    top, bottom = band
-    words = [
-        word
-        for word in layout.words
-        if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
-    ]
-    for index in range(len(group) - 1, 0, -1):
-        gap_left, gap_right = group[index - 1], group[index]
-        if any(
-            word.x0 > gap_left.x0 + _RULE_EPS and word.x1 < gap_right.x0 - _RULE_EPS
+    words = _band_words_of(layout, band)
+
+    def _split(left_rule: Rule, right_rule: Rule) -> bool:
+        """True, когда между линиями есть слово заголовка: линия делит ячейки."""
+        return any(
+            word.x0 > left_rule.x0 + _RULE_EPS and word.x1 < right_rule.x0 - _RULE_EPS
             for word in words
-        ):
-            del group[index:]
-    for index in range(len(group) - 1):
-        gap_left, gap_right = group[index], group[index + 1]
-        if any(
-            word.x0 > gap_left.x0 + _RULE_EPS and word.x1 < gap_right.x0 - _RULE_EPS
-            for word in words
-        ):
-            del group[: index + 1]
+        )
+
+    # Вправо: пока следующая линия делит ячейки, она принадлежит той же таблице.
+    while True:
+        candidates = [rule for rule in ordered if rule.x0 > group[-1].x0 + _RULE_EPS]
+        if not candidates:
+            break
+        nearest = min(candidates, key=lambda rule: rule.x0)
+        if not _split(group[-1], nearest):
+            break
+        group.append(nearest)
+
+    # Влево: линия включается, если она делит ячейки с ближайшей включённой линией.
+    while True:
+        candidates = [rule for rule in ordered if rule.x0 < group[0].x0 - _RULE_EPS]
+        if not candidates:
+            break
+        nearest = max(candidates, key=lambda rule: rule.x0)
+        if not _split(nearest, group[0]):
+            break
+        group.insert(0, nearest)
+
     return group
 
 
@@ -327,16 +347,15 @@ def _band_words(
     Returns:
         Слова полосы заголовка слева направо.
     """
-    top, bottom = band
-    words = [
-        word
-        for word in layout.words
-        if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
-    ]
+    words = _band_words_of(layout, band)
     if v_rules:
         left = min(rule.x0 for rule in v_rules)
         right = max(rule.x1 for rule in v_rules)
-        words = [word for word in words if word.x0 >= left - _RULE_EPS and word.x1 <= right + _RULE_EPS]
+        words = [
+            word
+            for word in words
+            if word.x0 >= left - _RULE_EPS and word.x1 <= right + _RULE_EPS
+        ]
         return sorted(words, key=lambda item: (item.top, item.x0))
 
     # Слова связываются с якорем цепочкой по x: разрыв больше _WORD_GAP обрывает связь.

@@ -41,6 +41,17 @@ def test_fix_mojibake_keeps_plain_text(text: str) -> None:
     assert fix_mojibake(text) == text
 
 
+def test_fix_mojibake_repairs_single_letters_anywhere_in_line() -> None:
+    """Одиночная подозрительная буква чинится независимо от порядка в строке."""
+    assert fix_mojibake("Ë Ëîòîê") == "Л Лоток"
+    assert fix_mojibake("Ëîòîê Ë") == "Лоток Л"
+
+
+def test_fix_mojibake_keeps_symbol_next_to_digit() -> None:
+    """«×» после последовательности и перед цифрой — часть числа, а не «Ч»."""
+    assert fix_mojibake("ÅÐÒ×5") == "ДЕРЕЖ×5"
+
+
 def test_fix_mojibake_keeps_length() -> None:
     source = "Ëîòîê ×ÅÐÒÅÆ ¨ìêîñòü 5 ë"
     assert len(fix_mojibake(source)) == len(source)

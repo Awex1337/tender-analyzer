@@ -89,30 +89,30 @@ def _is_cyrillic(char: str) -> bool:
     return "\u0400" <= char <= "\u04FF"
 
 
-def _fix_run(run: str, repaired: bool) -> str:
+def _fix_run(run: str) -> str | None:
     """Починить одну буквенную последовательность по правилам модуля.
+
+    Чинятся только последовательности со смешанной кириллицей и сплошные
+    подозрительные (длина >= 2 и все символы из U+00C0..U+00FF). Одиночная
+    подозрительная буква остаётся на решение второго прохода.
 
     Args:
         run: Буквенная последовательность из строки.
-        repaired: В строке до этой позиции уже было исправление.
 
     Returns:
-        Починенная последовательность; длина всегда равна длине ``run``.
+        Починенная последовательность (длина равна длине ``run``) или ``None``,
+        когда последовательность не меняется.
     """
     suspicious = [char for char in run if _is_suspicious(char)]
     if not suspicious:
-        return run
+        return None
     if any(_is_cyrillic(char) for char in run):
         # В слове есть кириллица: чиним только подозрительные символы.
         return "".join(_decode_cp1251(char) if _is_suspicious(char) else char for char in run)
-    if len(run) >= 2:
+    if len(run) >= 2 and len(suspicious) == len(run):
         # Сплошная кракозябра: чиним всю последовательность.
         return "".join(_decode_cp1251(char) for char in run)
-    # Одиночная подозрительная буква: чиним только когда в строке уже есть исправление,
-    # иначе настоящая латиница (Café) и инженерные знаки (Ø) остаются без изменений.
-    if not repaired:
-        return run
-    return _decode_cp1251(run)
+    return None
 
 
 def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
@@ -128,9 +128,12 @@ def _fix_symbols(line: str, fixed: list[tuple[int, int]]) -> str:
             char = chars[index]
             if char not in _SYMBOL_CHARS:
                 continue
-            # Соседняя цифра означает, что символ — часть числа, а не буквенный префикс.
-            neighbour = chars[index - 1] if index == start - 1 else chars[end]
-            if neighbour.isdigit():
+            # Соседняя цифра означает, что символ — часть числа, а не буквенный префикс:
+            # смотрим на символ с дальней стороны от отрезка.
+            neighbour_index = index - 1 if index == start - 1 else index + 1
+            if not 0 <= neighbour_index < len(chars):
+                continue
+            if chars[neighbour_index].isdigit():
                 continue
             chars[index] = _SYMBOLS[char]
     return "".join(chars)
@@ -148,24 +151,34 @@ def fix_mojibake(line: str) -> str:
     Returns:
         Строка с восстановленными буквами.
     """
+    runs = [(match.start(), match.end(), match.group()) for match in _LETTER_RUN_RE.finditer(line)]
+
+    # Первый проход: смешанные с кириллицей и сплошные подозрительные последовательности.
+    results: list[str | None] = []
     fixed: list[tuple[int, int]] = []
+    for start, end, run in runs:
+        result = _fix_run(run)
+        results.append(result)
+        if result is not None:
+            fixed.append((start, end))
+
+    # Второй проход: одиночные подозрительные буквы чинятся, только если в строке
+    # уже было исправление, иначе настоящая латиница (Café) и знаки (Ø) не трогаются.
+    if fixed:
+        for (start, end, run), result in zip(runs, results, strict=True):
+            if result is None and len(run) == 1 and _is_suspicious(run):
+                results[runs.index((start, end, run))] = _decode_cp1251(run)
+                fixed.append((start, end))
+
     pieces: list[str] = []
     position = 0
-    repaired = False
-
-    for match in _LETTER_RUN_RE.finditer(line):
-        pieces.append(line[position : match.start()])
-        run = match.group()
-        result = _fix_run(run, repaired)
-        if result != run:
-            fixed.append((match.start(), match.end()))
-            repaired = True
-        pieces.append(result)
-        position = match.end()
-
+    for (start, end, _), result in zip(runs, results, strict=True):
+        pieces.append(line[position:start])
+        pieces.append(result if result is not None else line[start:end])
+        position = end
     pieces.append(line[position:])
-    result = "".join(pieces)
-    return _fix_symbols(result, fixed)
+
+    return _fix_symbols("".join(pieces), fixed)
 
 
 def group_lines(words: list[Word], tol: float = 2.0) -> list[list[Word]]:

@@ -80,9 +80,6 @@ _CODE_PREFIX = "код"
 #: Компактная форма заголовка единицы: «ед», «ед. изм.», «единица измерения».
 _UNIT_PREFIX = "ед"
 
-#: Максимальная длина компактной формы заголовка единицы.
-_UNIT_MAX_LEN = 8
-
 #: Компактная форма заголовка единицы измерения: «единица измерения».
 _UNIT_WORD = "единиц"
 
@@ -322,7 +319,9 @@ def _cells_of(words: list[Word]) -> list[list[Word]]:
     cells: list[list[Word]] = []
     for word in sorted(words, key=lambda item: (item.x0, item.top)):
         for cell in cells:
-            if _gap(cell[0], word) <= _CELL_GAP:
+            # Слово относится к ячейке, если близко к её последнему слову: так
+            # «Ед.» и «изм.» с зазором в два пункта собираются в одну ячейку.
+            if _gap(cell[-1], word) <= _CELL_GAP:
                 cell.append(word)
                 break
         else:
@@ -533,8 +532,6 @@ def _frame_of(
     band = _band_of(layout, anchor)
     v_rules = _v_rules_crossing(layout, band)
     words = _band_words(layout, anchor, band, v_rules)
-    if not words:
-        return None
 
     cells = _cells_of(words)
     if len(cells) < _MIN_CELLS:
@@ -542,6 +539,8 @@ def _frame_of(
 
     header_bottom = _header_bottom(cells)
     x0, x1 = _area_x(cells, v_rules, headers, header_bottom)
+    if x1 <= x0:
+        return None
 
     if len(v_rules) >= _MIN_V_RULES:
         # Колонки заданы линиями: текст колонки — слова, центр которых в промежутке.
@@ -553,7 +552,8 @@ def _frame_of(
                 [
                     word
                     for word in words
-                    if _column_of(bounds, (word.x0 + word.x1) / 2) == index
+                    if x0 <= (word.x0 + word.x1) / 2 <= x1
+                    and _column_of(bounds, (word.x0 + word.x1) / 2) == index
                 ]
             )
             for index in range(len(bounds))
@@ -620,6 +620,14 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
             abs(other.header_bottom - frame.header_bottom) <= _MIN_HEADER_HEIGHT
             and other.columns[0][0] < frame.columns[-1][1]
             and other.columns[-1][1] > frame.columns[0][0]
+            for other in headers
+        ):
+            continue
+        # Якорь «Наименование» соседней таблицы даёт ту же рамку: дубли отбрасываются.
+        if any(
+            other.header == frame.header
+            and other.columns == frame.columns
+            and abs(other.header_bottom - frame.header_bottom) <= _MIN_HEADER_HEIGHT
             for other in headers
         ):
             continue

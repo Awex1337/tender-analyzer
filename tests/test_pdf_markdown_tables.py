@@ -57,7 +57,7 @@ def test_block_without_needed_headers_is_skipped() -> None:
 
 
 def test_ragged_rows_are_padded_and_truncated() -> None:
-    """Строки короче заголовка补齐 пробелами, строки длиннее обрезаются."""
+    """Строки короче заголовка дополняются пустыми ячейками, строки длиннее обрезаются."""
     text = "| Наименование | Кол-во | Ед. изм. |\n| Шкаф |\n| Кабель | 5 | м | лишнее |\n"
 
     table = markdown_tables(text)[0]

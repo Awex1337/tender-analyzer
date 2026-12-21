@@ -55,6 +55,13 @@ _TOKEN_EDGES = ",;:()"
 #: Минимальное число кириллических букв в строке названия листа.
 _MIN_TITLE_LETTERS = 6
 
+#: Строки, которые не являются названием листа: названия организаций и пометки «копировал».
+_NOT_TITLE_RE = re.compile(
+    r"(?i)(?<![а-яёa-z])(?:ооо|оао|зао|пао|ао|фгуп|гуп)(?![а-яёa-z])"
+    r"|обществ[а-яё]*\s+с\s+ограниченн"
+    r"|копировал"
+)
+
 #: Допуск по вертикали при отсечении слов штампа.
 _STAMP_TOP_TOL = 2.0
 
@@ -245,6 +252,8 @@ def _title_candidate(line: list[Word]) -> tuple[float, int, str] | None:
         return None
     text = " ".join(word.text for word in line)
     if _cyrillic_count(text) < _MIN_TITLE_LETTERS:
+        return None
+    if _NOT_TITLE_RE.search(text):
         return None
     if any(_SHEET_CODE_RE.match(_token(word)) for word in line):
         return None

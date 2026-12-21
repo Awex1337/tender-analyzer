@@ -25,17 +25,23 @@ from tender.llm.prompts import load_prompt
 from tender.schema import Category, Position, SourceRef
 
 from .base import ExtractResult, name_similarity
+from tender.pdf.layout import group_lines
+
 from .pdf_spec import iter_pages, page_context, page_tables, page_text, table_positions
 from .vor_formula import U, fix_unit
 
-__all__ = ["QUESTIONNAIRE_SCHEMA", "QuestionAnswer", "extract", "parse_heading"]
+__all__ = ["QUESTIONNAIRE_SCHEMA", "QuestionAnswer", "extract", "parse_heading", "stamp_fallback_name"]
 
 # Заголовок опросного листа: «карта заказа», «опросный лист» в любом падеже.
-_HEADING_RE = re.compile(r"(?i)(карт[аы]\s+заказа|опросн[а-яё]*\s+лист[а-яё]*)")
+_HEADING_RE = re.compile(
+    r"(?i)(карт[аы]\s+заказа|опросн[а-яё]*\s+лист[а-яё]*"
+    r"|задани[а-яё]*\s+завод[а-яё]*(?:\s*[-–—]?\s*изготовител[а-яё]*)?)"
+)
 
 # Префикс между заголовком и наименованием: номер, предлоги «на», «для», «заказ».
 _PREFIX_RE = re.compile(
-    r"(?i)^[\s:.,–—-]*(?:№\s*[\w.\-/]+\s*)?(?:(?:на|для|заказ[а-яё]*)\s+)*"
+    r"(?i)^[\s:.,–—-]*(?:№\s*[\w.\-/]+\s*)?"
+    r"(?:(?:на|для|заказ[а-яё]*|изготовлени[а-яё]*|поставк[а-яё]*)\s+)*"
 )
 
 # Числа текста страницы для проверки ответа LLM.
@@ -195,6 +201,42 @@ def _ask_llm(
         return None
 
 
+_STAMP_NAME_RE = re.compile(r"(?i)(карт[аы]\s+заказа|опросн[а-яё]*\s+лист[а-яё]*)")
+
+#: Шифр в штампе: токен с дефисом, буквами и цифрами.
+_STAMP_CODE_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+-[0-9A-Za-zА-Яа-яЁё]+")
+
+
+def stamp_fallback_name(page: Any) -> str | None:
+    """Найти наименование в строках штампа по ключевым словам «карта заказа»/«опросный лист».
+
+    Ищется строка штампа, содержащая «карта заказа» или «опросный лист» (но не
+    «задание заводу»). Из этой строки извлекается шифр (токен с дефисом).
+
+    Args:
+        page: Страница с разметкой (``page.layout`` может быть ``None``).
+
+    Returns:
+        Найденный шифр или ``None``.
+    """
+    layout = page.layout if page is not None else None
+    if layout is None:
+        return None
+    stamp_words = layout.stamp_words
+    if not stamp_words:
+        return None
+    for line in group_lines(stamp_words):
+        text = " ".join(word.text for word in line)
+        if not _STAMP_NAME_RE.search(text):
+            continue
+        if re.search(r"(?i)задани[а-яё]*\s+завод", text):
+            continue
+        codes = _STAMP_CODE_RE.findall(text)
+        if codes:
+            return codes[-1]
+    return None
+
+
 def _snippet_of(heading_line: str | None, text: str, name: str) -> str:
     """Сниппет основной позиции: строка-заголовок, иначе первая строка текста, иначе имя."""
     if heading_line:
@@ -320,6 +362,31 @@ def extract(
         first = next(((page, text) for page, text in pages if text.strip()), None)
         if first is not None:
             main = _main_position(doc, first[0], None, first[1], llm, stats, result.warnings)
+
+    # Fallback: ищем «карта заказа»/«опросный лист» в штампе.
+    if main is None:
+        for page, text in pages:
+            name = stamp_fallback_name(page)
+            if name is not None:
+                main = Position(
+                    name=name,
+                    quantity=None,
+                    unit=None,
+                    category=Category.EQUIPMENT,
+                    characteristics=text[:_MAX_CHARACTERISTICS],
+                    sources=[
+                        SourceRef(
+                            file=str(doc.path),
+                            page=page.number,
+                            snippet=name[:300],
+                            sheet_code=page.layout.sheet_code if page.layout is not None else None,
+                            sheet_title=page.layout.sheet_title if page.layout is not None else None,
+                            ocr=page.ocr,
+                        )
+                    ],
+                    confidence=_CONFIDENCE * (_OCR_CONFIDENCE if page.ocr else 1.0),
+                )
+                break
 
     if main is not None:
         result.positions.insert(0, main)

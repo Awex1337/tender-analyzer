@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from docx import Document
 from docx.table import Table, _Row
@@ -753,12 +753,14 @@ def _position_from_row(
 
     name = _flatten(raw_name)
     designation: str | None = None
-    if not name:
+    designation_from_params = False
+    if not name and _flatten(raw_qty):
         # Строка без наименования: имя берётся из подзаголовка таблицы, а обозначение
-        # («КВВГнг 4х1,5») уходит в марку.
+        # («КВВГнг 4х1,5») уходит в марку. Строка без количества позицией не является.
         designation = _flatten(_cell_at(cells, table.roles.get("mark")))
         if not designation:
             designation = _flatten(_cell_at(cells, table.roles.get("params")))
+            designation_from_params = True
         if designation and any(char.isalpha() for char in designation):
             name = name_group or designation
             # ``raw_name`` используется для построчных количеств: там тоже должно
@@ -838,7 +840,7 @@ def _position_from_row(
         # Без колонки марки короткое обозначение уходит в марку и не дублируется
         # в характеристиках. Обозначение из колонки параметров строки без
         # наименования становится маркой всегда.
-        if designation and designation == _flatten(params_text):
+        if designation_from_params:
             mark = designation
         elif mark is None and _looks_like_designation(params_text):
             mark = _flatten(params_text)

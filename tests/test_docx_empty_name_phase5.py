@@ -113,6 +113,21 @@ def test_empty_name_and_empty_quantity_is_skipped(tmp_path: Path) -> None:
     assert result.positions[0].quantity == 100.0
 
 
+def test_empty_name_and_empty_quantity_with_designation_is_skipped(tmp_path: Path) -> None:
+    """Строка без наименования и без количества позицией не является, даже с обозначением."""
+    rel = str(tmp_path / "empty_qty.docx")
+    result = make_table(
+        [
+            _HEADER,
+            ("", "Кабель контрольный с медными жилами", "", "", ""),
+            ("1", "", "КВВГнг 4х1,5", "", "м"),
+        ],
+        rel,
+    )
+
+    assert result.positions == []
+
+
 def test_decimal_comma_in_designation_is_a_mark(tmp_path: Path) -> None:
     """Запятая между цифрами — десятичная: обозначение уходит в марку."""
     rel = str(tmp_path / "decimal_comma.docx")

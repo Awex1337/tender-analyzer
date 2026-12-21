@@ -32,9 +32,6 @@ _BAND_PAD = 12.0
 #: Максимальный разрыв между словами по x внутри одной строки заголовка, в пунктах.
 _WORD_GAP = 40.0
 
-#: Слова заголовка другой таблицы дальше этого разрыва по x не относятся к колонкам.
-_HEADER_SPREAD = 150.0
-
 #: Максимальный зазор между словами одной ячейки, в пунктах.
 _CELL_GAP = 8.0
 
@@ -50,20 +47,11 @@ _MIN_V_RULES = 3
 #: Разрыв между соседними строками текста, после которого таблица заканчивается.
 _ROW_GAP = 40.0
 
-#: Минимальная высота строки текста, в пунктах.
-_MIN_LINE_HEIGHT = 4.0
-
 #: Минимальная высота заголовка, в пунктах.
 _MIN_HEADER_HEIGHT = 4.0
 
-#: Минимальная ширина заголовка, в пунктах.
-_MIN_HEADER_WIDTH = 12.0
-
 #: Минимальная ширина колонки, в пунктах.
 _MIN_COLUMN_WIDTH = 4.0
-
-#: Минимальная ширина ячейки заголовка, в пунктах.
-_MIN_CELL_WIDTH = 4.0
 
 #: Минимальное число ячеек заголовка.
 _MIN_CELLS = 2
@@ -363,21 +351,26 @@ def _cell_text(words: list[Word]) -> str:
     return " ".join(pieces)
 
 
-def _cell_bounds(cells: list[list[Word]]) -> list[tuple[float, float]]:
+def _cell_bounds(cells: list[list[Word]], left: float, right: float) -> list[tuple[float, float]]:
     """Границы ячеек заголовка по x: середина между соседними ячейками.
+
+    Границы считаются по склеенным ячейкам, а не по отдельным словам: слова
+    «Ед.» и «изм.» с зазором меньше :data:`_CELL_GAP` образуют одну ячейку и одну
+    колонку. Крайние колонки открываются до границ области таблицы.
 
     Args:
         cells: Ячейки заголовка слева направо.
+        left: Левая граница области таблицы.
+        right: Правая граница области таблицы.
 
     Returns:
-        Пары ``(x0, x1)``: границы колонок; крайние колонки открыты в сторону
-        области таблицы.
+        Пары ``(x0, x1)``: границы колонок слева направо.
     """
     spans = [(min(word.x0 for word in cell), max(word.x1 for word in cell)) for cell in cells]
     bounds: list[tuple[float, float]] = []
-    for index, (left, right) in enumerate(spans):
-        start = left if index == 0 else (spans[index - 1][1] + left) / 2
-        end = right if index == len(spans) - 1 else (right + spans[index + 1][0]) / 2
+    for index, (start_word, end_word) in enumerate(spans):
+        start = left if index == 0 else (spans[index - 1][1] + start_word) / 2
+        end = right if index == len(spans) - 1 else (end_word + spans[index + 1][0]) / 2
         bounds.append((start, end))
     return bounds
 
@@ -404,7 +397,7 @@ def _header_bottom(cells: list[list[Word]]) -> float:
 
 
 def _area_x(
-    bounds: list[tuple[float, float]],
+    cells: list[list[Word]],
     v_rules: list[Rule],
     headers: list[TableFrame],
     header_bottom: float,
@@ -413,11 +406,11 @@ def _area_x(
 
     С вертикальными линиями область равна промежутку между крайними линиями; без
     них — от первой ячейки заголовка с запасом :data:`_AREA_LEFT_PAD` до последней
-    ячейки с запасом :data:`_AREA_RIGHT_PAD`, но не дальше соседнего заголовка на
-    той же высоте.
+    ячейки с запасом :data:`_AREA_RIGHT_PAD`, но не дальше области соседнего
+    заголовка той же высоты.
 
     Args:
-        bounds: Границы колонок.
+        cells: Ячейки заголовка слева направо.
         v_rules: Вертикальные линии, пересекающие полосу заголовка.
         headers: Рамки всех заголовков листа.
         header_bottom: Нижняя граница заголовка этой таблицы.
@@ -428,18 +421,16 @@ def _area_x(
     if v_rules:
         return min(rule.x0 for rule in v_rules), max(rule.x1 for rule in v_rules)
 
-    left = bounds[0][0] - _AREA_LEFT_PAD
-    right = bounds[-1][1] + _AREA_RIGHT_PAD
+    left = min(word.x0 for word in cells[0]) - _AREA_LEFT_PAD
+    right = max(word.x1 for word in cells[-1]) + _AREA_RIGHT_PAD
     for other in headers:
-        if not other.columns:
-            continue
         # Обрезаем только соседний заголовок той же высоты: таблицы рядом не смешиваются.
         if abs(other.header_bottom - header_bottom) > _BAND_PAD:
             continue
-        if other.columns[0][0] >= bounds[-1][1]:
-            right = min(right, other.columns[0][0])
-        elif other.columns[-1][1] <= bounds[0][0]:
-            left = max(left, other.columns[-1][1])
+        if other.area[0] >= left:
+            right = min(right, other.area[0])
+        elif other.area[1] <= right:
+            left = max(left, other.area[1])
     return left, right
 
 
@@ -479,7 +470,7 @@ def _area_bottom(
         bottom = min(bottom, layout.stamp_top)
 
     for other in headers:
-        if other is None or not other.columns:
+        if not other.columns:
             continue
         if other.header_bottom <= header_bottom:
             continue
@@ -516,14 +507,13 @@ def _text_bottom(layout: PageLayout, header_bottom: float, x0: float, x1: float)
     if not lines:
         return header_bottom
 
+    # Область идёт до последней строки, пока разрыв до следующей строки не больше
+    # _ROW_GAP: пустые строки таблицы не обрывают её раньше штампа.
     bottom = max(word.bottom for word in lines[0])
-    previous = bottom
     for line in lines[1:]:
-        top = min(word.top for word in line)
-        if top - previous > _ROW_GAP:
+        if min(word.top for word in line) - bottom > _ROW_GAP:
             break
         bottom = max(word.bottom for word in line)
-        previous = bottom
     return bottom
 
 
@@ -546,21 +536,31 @@ def _frame_of(
     if not words:
         return None
 
+    cells = _cells_of(words)
+    if len(cells) < _MIN_CELLS:
+        return None
+
+    header_bottom = _header_bottom(cells)
+    x0, x1 = _area_x(cells, v_rules, headers, header_bottom)
+
     if len(v_rules) >= _MIN_V_RULES:
+        # Колонки заданы линиями: текст колонки — слова, центр которых в промежутке.
         bounds = _rule_bounds(v_rules)
-        cells = _cells_of(words)
         if len(bounds) < _MIN_CELLS:
             return None
         header = [
-            _cell_text([word for word in words if _column_of(bounds, (word.x0 + word.x1) / 2) == index])
+            _cell_text(
+                [
+                    word
+                    for word in words
+                    if _column_of(bounds, (word.x0 + word.x1) / 2) == index
+                ]
+            )
             for index in range(len(bounds))
         ]
-        header = [text for text in header]
     else:
-        cells = _cells_of(words)
-        if len(cells) < _MIN_CELLS:
-            return None
-        bounds = _cell_bounds(cells)
+        # Колонки по склеенным ячейкам: крайние колонки открыты до границ области.
+        bounds = _cell_bounds(cells, x0, x1)
         header = [_cell_text(cell) for cell in cells]
 
     header = [text for text in header if text]
@@ -571,8 +571,6 @@ def _frame_of(
     if len(roles) < _MIN_ROLES:
         return None
 
-    header_bottom = _header_bottom(cells)
-    x0, x1 = _area_x(bounds, v_rules, headers, header_bottom)
     bottom = _area_bottom(layout, header_bottom, v_rules, headers, x0, x1)
 
     return TableFrame(

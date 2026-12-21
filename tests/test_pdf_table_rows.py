@@ -187,6 +187,7 @@ def test_table_above_stamp_is_not_cut() -> None:
 
     assert len(tables) == 1
     assert tables[0].rows == [["Болт", "шт", "10"], ["Гайка", "шт", "4"]]
+    assert len(table.row_gaps) == len(table.rows)
 
 
 def test_caption_above_header() -> None:

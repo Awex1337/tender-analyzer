@@ -53,7 +53,7 @@ def test_legend_two_spellings() -> None:
             make_position("Условные обозначения к плану размещения", quantity=None),
         )
     )
-    assert reasons_of(rejected) == ["легенда чертежа", "легенда чертежа"]
+    assert reasons_of(rejected) == ["легенда чертежа"] * 3
     assert kept == []
 
 
@@ -102,7 +102,7 @@ def test_machines_two_spellings() -> None:
     kept, rejected = clean_positions(
         make_list(
             make_position("Бетономешалка", section="Машины и механизмы"),
-            make_position("Кран башенный", section="Ведомость потребностей в машинах"),
+            make_position("Кран башенный", section="Ведомость потребности в механизмах"),
         )
     )
     assert reasons_of(rejected) == ["машины и механизмы", "машины и механизмы"]

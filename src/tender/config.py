@@ -27,6 +27,25 @@ DEFAULT_LLM_MODEL = "auto"
 DEFAULT_LLM_MAX_CHARS = 40000
 DEFAULT_LLM_TIMEOUT = 300.0
 
+# Переменные окружения с настройками OCR и их значения по умолчанию.
+OCR_ENGINE_ENV_VAR = "TENDER_OCR_ENGINE"
+OCR_LANG_ENV_VAR = "TENDER_OCR_LANG"
+OCR_PSM_ENV_VAR = "TENDER_OCR_PSM"
+OCR_MIN_CONF_ENV_VAR = "TENDER_OCR_MIN_CONF"
+OCR_TIMEOUT_ENV_VAR = "TENDER_OCR_TIMEOUT"
+OCR_MODEL_ENV_VAR = "TENDER_OCR_MODEL"
+OCR_BASE_ENV_VAR = "TENDER_OCR_BASE"
+OCR_MAX_PX_ENV_VAR = "TENDER_OCR_MAX_PX"
+
+DEFAULT_OCR_ENGINE = "tesseract"
+DEFAULT_OCR_LANG = "rus+eng"
+DEFAULT_OCR_PSM = 6
+DEFAULT_OCR_MIN_CONF = 40.0
+DEFAULT_OCR_TIMEOUT = 120.0
+DEFAULT_OCR_MODEL = ""
+DEFAULT_OCR_BASE = "http://localhost:1234/v1"
+DEFAULT_OCR_MAX_PX = 1600
+
 
 def data_dir() -> Path:
     """Return the root directory with tender data.
@@ -147,4 +166,54 @@ def llm_settings() -> LLMSettings:
         model=_env_str(LLM_MODEL_ENV_VAR, DEFAULT_LLM_MODEL),
         max_chars=_env_int(LLM_MAX_CHARS_ENV_VAR, DEFAULT_LLM_MAX_CHARS),
         timeout=_env_float(LLM_TIMEOUT_ENV_VAR, DEFAULT_LLM_TIMEOUT),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OcrSettings:
+    """Неизменяемые настройки OCR-движков.
+
+    Attributes:
+        engine: Имя движка: ``"tesseract"`` или ``"vlm"``.
+        lang: Языки Tesseract, например ``"rus+eng"``.
+        psm: Режим разметки страницы Tesseract.
+        min_conf: Минимальная достоверность слова (0..100).
+        timeout: Таймаут запроса в секундах.
+        model: Имя мультимодальной модели; пустое значение означает, что VLM-движок не настроен.
+        base: Базовый URL OpenAI-совместимого эндпоинта.
+        max_px: Максимальная длина большей стороны изображения для VLM.
+    """
+
+    engine: str
+    lang: str
+    psm: int
+    min_conf: float
+    timeout: float
+    model: str = ""
+    base: str = DEFAULT_OCR_BASE
+    max_px: int = DEFAULT_OCR_MAX_PX
+
+
+def ocr_settings() -> OcrSettings:
+    """Прочитать настройки OCR из окружения при каждом вызове.
+
+    Пустая или незаданная переменная означает значение по умолчанию; на этапе
+    импорта ничего не читается, поэтому тесты могут менять окружение между
+    вызовами.
+
+    Returns:
+        Настройки OCR-движков.
+
+    Raises:
+        ValueError: Числовая переменная содержит нечисловое значение.
+    """
+    return OcrSettings(
+        engine=_env_str(OCR_ENGINE_ENV_VAR, DEFAULT_OCR_ENGINE),
+        lang=_env_str(OCR_LANG_ENV_VAR, DEFAULT_OCR_LANG),
+        psm=_env_int(OCR_PSM_ENV_VAR, DEFAULT_OCR_PSM),
+        min_conf=_env_float(OCR_MIN_CONF_ENV_VAR, DEFAULT_OCR_MIN_CONF),
+        timeout=_env_float(OCR_TIMEOUT_ENV_VAR, DEFAULT_OCR_TIMEOUT),
+        model=_env_str(OCR_MODEL_ENV_VAR, DEFAULT_OCR_MODEL),
+        base=_env_str(OCR_BASE_ENV_VAR, DEFAULT_OCR_BASE),
+        max_px=_env_int(OCR_MAX_PX_ENV_VAR, DEFAULT_OCR_MAX_PX),
     )

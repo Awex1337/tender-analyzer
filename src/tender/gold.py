@@ -8,7 +8,7 @@ from typing import Any
 
 import openpyxl
 
-from tender.normalize import norm_unit, split_name_mark
+from tender.normalize import norm_text, norm_unit, split_name_mark
 from tender.schema import Category, Position, PositionList, SourceRef
 
 # Worksheet that stores the reference estimate.

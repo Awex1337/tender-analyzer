@@ -377,6 +377,15 @@ def same_item(a: Position, b: Position) -> str | None:
         # Общая марка при отсутствии конфликтующих размеров опознаёт предмет.
         if marks(a) & marks(b) and not (sizes_a and sizes_b):
             return "марка"
+        # Марок нет ни у одной позиции: равные числа и согласованное количество
+        # означают тот же предмет, даже если одно наименование длиннее другого.
+        if (
+            not marks(a)
+            and not marks(b)
+            and counts_a == counts_b
+            and quantities_agree(a, b)
+        ):
+            return "числа"
 
     if nested and quantities_agree(a, b):
         set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))

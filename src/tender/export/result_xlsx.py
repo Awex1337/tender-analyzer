@@ -67,6 +67,9 @@ _NO_UNIT = "—"
 _CUSTOMER_NOTE = "оборудование Заказчика"
 _TOTAL_LABEL = "ИТОГО"
 
+# Флаги, которые не считаются признаком необходимости ручной проверки.
+_IGNORED_CHECK_FLAGS = frozenset({"summed"})
+
 # Порог уверенности, ниже которого позиция попадает на лист «Проверка».
 _CONFIDENCE_LIMIT = 0.6
 
@@ -143,17 +146,17 @@ def _check_reasons(position: Position) -> list[str]:
     if position.quantity is None:
         reasons.append(_NO_QUANTITY_TEXT)
     for flag in position.flags:
-        text = _FLAG_TEXTS.get(flag)
-        if text is not None:
-            reasons.append(text)
+        if flag in _IGNORED_CHECK_FLAGS:
+            continue
+        reasons.append(_FLAG_TEXTS.get(flag, flag))
     return reasons
 
 
 def _needs_check(position: Position) -> bool:
-    """Позиция требует ручной проверки: слабая уверенность, спор или любой флаг."""
+    """Позиция требует ручной проверки: слабая уверенность, спор или значимый флаг."""
     if _check_reasons(position):
         return True
-    return bool(position.flags)
+    return any(flag not in _IGNORED_CHECK_FLAGS for flag in position.flags)
 
 
 def _write_headers(sheet: openpyxl.worksheet.worksheet.Worksheet, headers: tuple[str, ...]) -> None:
@@ -172,7 +175,7 @@ def _write_mat_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None
         group = [
             position
             for position in positions
-            if (position.category or Category.MATERIAL) == category
+            if (position.category or Category.MATERIAL) == (category or Category.MATERIAL)
         ]
         sheet.cell(row=row, column=3, value=title).font = Font(bold=True)
         row += 1
@@ -278,7 +281,7 @@ def _write_works_sheet(
         sheet.cell(row=row, column=3, value=_NO_UNIT)
         sheet.cell(row=row, column=4, value=machine.quantity)
         sheet.cell(row=row, column=5, value=machine.file or None)
-        sheet.cell(row=row, column=6, value=machine.table or None)
+        sheet.cell(row=row, column=6, value=None)
         sheet.cell(row=row, column=7, value=machine.table)
         sheet.cell(row=row, column=8, value=machine.row)
         sheet.cell(row=row, column=9, value=machine.purpose or None)

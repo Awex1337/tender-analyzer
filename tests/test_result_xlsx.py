@@ -180,15 +180,15 @@ def test_gold_skips_quantity_header_row(tmp_path: Path) -> None:
     sheet.title = "Мат"
     # Колонка A пустая: загрузчик читает срез B..I.
     sheet.append([None, None, "МАТЕРИАЛ"])
-    sheet.append([None, None, "Кабель ВВГнг", "м", "кол-во, ед."])
-    sheet.append([None, None, "Стеллаж", "шт", "Количество"])
+    sheet.append([None, None, "Наименование", "Ед.", "кол-во, ед."])
+    sheet.append([None, None, "Кабель ВВГнг", "м", 5.0])
     path = tmp_path / "gold.xlsx"
     book.save(path)
     book.close()
 
     loaded = load_gold(path, tender="тест")
 
-    assert [position.name for position in loaded.positions] == ["Кабель ВВГнг", "Стеллаж"]
+    assert [position.name for position in loaded.positions] == ["Кабель ВВГнг"]
 
 
 @pytest.mark.parametrize("mark", [None, "3х2,5"])

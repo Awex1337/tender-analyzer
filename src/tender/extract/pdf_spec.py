@@ -698,6 +698,71 @@ def _fallback_positions(table: RawTable, ctx: TableContext) -> TableResult:
     return result
 
 
+def _fallback_positions(table: RawTable, ctx: TableContext) -> TableResult:
+    """Разобрать таблицу правилами, когда модель не ответила.
+
+    Колонки берутся по ролям, а если ролей нет — по непустым ячейкам строки:
+    первая становится наименованием, вторая — количеством, третья — единицей
+    измерения. Так позиции не теряются, когда заголовки таблицы не распознаны.
+    """
+    result = TableResult()
+    name_index = table.roles.get("name")
+    qty_index = table.roles.get("qty")
+    unit_index = table.roles.get("unit")
+    mark_index = table.roles.get("mark")
+    note_index = table.roles.get("note")
+
+    for offset, row in enumerate(table.rows):
+        if _is_empty_row(row) or _is_number_row(row) or _is_header_row(row, table.header):
+            result.dropped += 1
+            continue
+        if _is_stamp_row(row):
+            result.dropped += 1
+            continue
+
+        if name_index is None:
+            filled = [index for index, cell in enumerate(row) if cell.strip()]
+            name_index, qty_index, unit_index = filled[:3]
+            mark_index = note_index = None
+
+        name = _clean_name(_cell(row, name_index))
+        if not name:
+            result.dropped += 1
+            result.warnings.append(
+                _NO_NAME_WARNING.format(
+                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, row=offset + 1
+                )
+            )
+            continue
+
+        quantity, tail = _quantity_of(_cell(row, qty_index))
+        if quantity is None:
+            result.dropped += 1
+            continue
+
+        unit = _unit_from_note(_cell(row, unit_index)) or _unit_from_tail(tail)
+        mark, gost = _mark_and_gost(_cell(row, mark_index))
+        note = _cell(row, note_index).strip(_NOTE_EDGES) or None
+
+        result.positions.append(
+            _position(
+                name=name,
+                quantity=quantity,
+                unit=unit,
+                mark=mark,
+                gost=gost,
+                note=note,
+                characteristics=None,
+                group=None,
+                section=None,
+                category=None,
+                source=_source_ref(table, ctx, offset + 1, row, ctx.ocr),
+                confidence=_confidence(ctx.ocr, _CONFIDENCE_UNCLEAN),
+            )
+        )
+    return result
+
+
 def _row_numbers(text: str) -> set[float]:
     """Числа, встречающиеся в тексте строк таблицы."""
     return {

@@ -340,15 +340,31 @@ def _row_spans(row: _Row) -> list[tuple[int, int]]:
     return spans
 
 
+def _physical_index(spans: list[tuple[int, int]], start: int) -> int:
+    """Номер физической ячейки, начинающейся в grid-колонке ``start``.
+
+    Номер считается по собственным ширинам ячеек строки: ``row.cells``
+    повторяет слитую ячейку по разу на каждую её grid-колонку.
+    """
+    index = 0
+    for cell_start, width in spans:
+        if cell_start == start:
+            return index
+        if cell_start < start < cell_start + width:
+            return index
+        index += width
+    return -1
+
+
 def _aligned_rows(table: Table) -> list[list[str]]:
     """Строки таблицы, выровненные по сетке первой строки.
 
     В реальных таблицах Word сетка слитых ячеек меняется внутри таблицы:
     ``row.cells`` повторяет слитую ячейку по разу на каждую grid-колонку, и
-    из-за этого логические колонки строк смещаются. Если число физических ячеек
-    строки совпадает с числом в первой строке, больше единицы и раскладка
-    отличается, текст каждой физической ячейки раскладывается по всем grid-
-    колонкам k-й ячейки первой строки. Во всех остальных случаях строка
+    из-за этого логические колонки строк смещаются. Если у строки больше одной
+    физической ячейки, их число не превышает число ячеек первой строки и
+    раскладка отличается, текст каждой физической ячейки раскладывается по всем
+    grid-колонкам k-й ячейки первой строки. Во всех остальных случаях строка
     остаётся как есть.
     """
     raw_rows: list[list[str]] = [
@@ -357,22 +373,16 @@ def _aligned_rows(table: Table) -> list[list[str]]:
     if not raw_rows:
         return raw_rows
 
-    first_row = table.rows[0]
-    reference = _row_spans(first_row)
-    width = sum(span for _, span in reference)
+    reference = _row_spans(table.rows[0])
     aligned: list[list[str]] = []
 
     for row, cells in zip(table.rows, raw_rows):
         spans = _row_spans(row)
-        if (
-            len(spans) == len(reference)
-            and len(spans) > 1
-            and spans != reference
-        ):
+        if len(spans) > 1 and len(spans) <= len(reference) and spans != reference:
             rebuilt: list[str] = []
-            for ref_start, ref_width in reference:
-                index = ref_start - row.grid_cols_before
-                text = cells[index] if 0 <= index < len(cells) else ""
+            for index, (ref_start, ref_width) in enumerate(reference):
+                physical = _physical_index(spans, ref_start)
+                text = cells[physical] if 0 <= physical < len(cells) else ""
                 rebuilt.extend([text] * ref_width)
             aligned.append(rebuilt)
         else:

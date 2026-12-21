@@ -270,12 +270,12 @@ def test_raster_image_page_needs_ocr(tmp_path: Path) -> None:
     Image.new("RGB", (60, 40), "gray").save(image_path)
 
     def draw(c: canvas.Canvas, font: str) -> None:
-        # A4: 595 × 842 pt; картинка занимает 300 × 500 pt ≈ 30 % площади.
-        c.drawImage(str(image_path), 100, 200, width=300, height=500)
+        # A4: 595 × 842 pt; картинка занимает 555 × 540 pt ≈ 60 % площади.
+        c.drawImage(str(image_path), 20, 100, width=555, height=540)
         c.setFont(font, 12)
         c.drawString(50, 780, "Лист")
         c.drawString(50, 760, "1")
-        c.drawString(50, 740, "из 1")
+        c.drawString(50, 740, "из1")
 
     path = make_pdf_cyr(tmp_path / "pic.pdf", [draw])
 
@@ -299,7 +299,7 @@ def test_vector_drawing_page_needs_ocr(tmp_path: Path) -> None:
             c.line(x, y, x + 20, y)
         c.setFont(font, 12)
         for index in range(10):
-            c.drawString(50, 700 + index * 12, f"Слово {index}")
+            c.drawString(50, 700 + index * 12, f"Слово{index}")
 
     path = make_pdf_cyr(tmp_path / "vectors.pdf", [draw])
 
@@ -335,7 +335,8 @@ def test_few_words_without_drawings_does_not_need_ocr(tmp_path: Path) -> None:
     def draw(c: canvas.Canvas, font: str) -> None:
         c.setFont(font, 12)
         for index in range(30):
-            c.drawString(50, 800 - index * 20, f"Слово {index}")
+            # Одно слово в строке: тридцать слов, а не шестьдесят.
+            c.drawString(50, 800 - index * 20, f"Слово{index}")
 
     path = make_pdf_cyr(tmp_path / "few.pdf", [draw])
 

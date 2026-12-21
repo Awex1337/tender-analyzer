@@ -254,7 +254,7 @@ def _match(
     taken_gold: set[int] = set()
     taken_pred: set[int] = set()
     pairs: list[tuple[int, int, float]] = []
-    for _, gold_idx, pred_idx, _, _, score in candidates:
+    for _, _, _, gold_idx, pred_idx, score in candidates:
         if gold_idx in taken_gold or pred_idx in taken_pred:
             continue
         taken_gold.add(gold_idx)
@@ -295,6 +295,7 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
     pairs = _match(gold.positions, pred.positions, threshold)
     matched_gold = {gold_idx for gold_idx, _, _ in pairs}
     matched_pred = {pred_idx for _, pred_idx, _ in pairs}
+    # Индексы остаются целыми: сортировка идёт по (-score, qty_rank, -tiebreak, gold_idx, pred_idx).
 
     missed = [p for idx, p in enumerate(gold.positions) if idx not in matched_gold]
     extras = [p for idx, p in enumerate(pred.positions) if idx not in matched_pred]

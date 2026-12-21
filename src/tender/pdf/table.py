@@ -114,11 +114,8 @@ _MIN_RULE_WIDTH_SHARE = 0.5
 #: Допуск совпадения координат слов при разборе строк без вертикальных линий.
 _ROW_LINE_TOL = 4.0
 
-#: Максимальный разрыв по x между словами строки без вертикальных линий.
-_ROW_WORD_GAP = 40.0
-
 #: Высота полосы подписи над заголовком таблицы, в пунктах.
-_CAPTION_BAND = 40.0
+_CAPTION_BAND = 60.0
 
 #: Минимальная высота строки в пунктах: полосы тоньше отбрасываются.
 _MIN_ROW_HEIGHT = 2.0
@@ -869,8 +866,13 @@ def _line_rows(
 ) -> tuple[list[list[str]], list[float]]:
     """Строки таблицы без линий: строка — группа слов с близкими ``top``.
 
-    Слова связываются с якорем цепочкой по x: разрыв больше :data:`_ROW_WORD_GAP`
-    обрывает связь, поэтому слова соседней таблицы в строки не попадают.
+    В строку берутся слова, центр которых лежит внутри области таблицы, поэтому
+    слова соседней таблицы рядом не попадают в строки этой. Строка-продолжение
+    (дефис в конце ячейки колонки и строчная буква в начале) доклеивается к
+    предыдущей строке, а не даёт строку новой.
+
+    ``row_gaps`` — ``top`` строки минус ``bottom`` предыдущей строки; для первой
+    строки — ``top`` минус ``header_bottom``.
 
     Args:
         layout: Разметка листа.
@@ -886,8 +888,7 @@ def _line_rows(
         for word in layout.words
         if word.top > frame.header_bottom + _RULE_EPS
         and word.bottom <= bottom + _RULE_EPS
-        and word.x1 > x0
-        and word.x0 < x1
+        and x0 <= (word.x0 + word.x1) / 2 <= x1
     ]
     rows: list[list[str]] = []
     gaps: list[float] = []
@@ -898,32 +899,58 @@ def _line_rows(
             break
         # Колонки уже заданы границами, поэтому слова раскладываются по ним целиком:
         # цепочка по x только теряла бы слова с большим зазором между колонками.
-        rows.append(_row_cells(line, bounds))
+        cells = _row_cells(line, bounds)
+        if rows and _is_continuation(rows[-1], cells):
+            rows[-1] = _glue_cells(rows[-1], cells)
+            continue
+        rows.append(cells)
         gaps.append(max(0.0, min(word.top for word in line) - previous))
         previous = max(word.bottom for word in line)
     return rows, gaps
 
 
-def _glue_rows(rows: list[list[str]]) -> list[list[str]]:
-    """Склеить строки таблицы, разорванные переносом слова.
+def _is_continuation(row: list[str], cells: list[str]) -> bool:
+    """True, когда строка ``cells`` — продолжение строки ``row``.
 
-    Если строка заканчивается на дефис, а следующая начинается со строчной буквы,
-    это продолжение того же слова: ячейки двух строк объединяются, а дефис
-    снимается («кабель-» + «ный» даёт «кабельный»).
+    Продолжением считается строка, в которой хотя бы в одной колонке ячейка
+    предыдущей строки заканчивается дефисом, а ячейка этой строки начинается со
+    строчной буквы: это перенос одного слова («кабель-» / «ный»).
 
     Args:
-        rows: Строки ячеек сверху вниз.
+        row: Ячейки предыдущей строки.
+        cells: Ячейки текущей строки.
 
     Returns:
-        Строки с склеенными переносами.
+        True для строки-продолжения.
     """
-    glued: list[list[str]] = []
-    for row in rows:
-        if glued and glued[-1][-1].endswith(_HYPHEN) and row and _is_lower(row[0][:1]):
-            glued[-1][-1] = glued[-1][-1][:-1] + row[0]
-            glued[-1].extend(row[1:])
-        else:
-            glued.append(list(row))
+    return any(
+        left.endswith(_HYPHEN) and right[:1] and _is_lower(right[:1])
+        for left, right in zip(row, cells, strict=False)
+    )
+
+
+def _glue_cells(row: list[str], cells: list[str]) -> list[str]:
+    """Склеить ячейки строки-продолжения в ячейки предыдущей строки.
+
+    В колонке с переносом дефис снимается и текст доклеивается без пробела, в
+    остальных колонках текст доклеивается через пробел.
+
+    Args:
+        row: Ячейки предыдущей строки.
+        cells: Ячейки строки-продолжения.
+
+    Returns:
+        Ячейки склеенной строки.
+    """
+    glued = list(row)
+    for index, cell in enumerate(cells):
+        if index >= len(glued):
+            glued.append(cell)
+            continue
+        if glued[index].endswith(_HYPHEN) and cell[:1] and _is_lower(cell[:1]):
+            glued[index] = glued[index][:-1] + cell
+        elif cell:
+            glued[index] = f"{glued[index]} {cell}" if glued[index] else cell
     return glued
 
 
@@ -941,13 +968,13 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
     Returns:
         Текст подписи в порядке чтения или ``''``.
     """
-    x0, x1, header_bottom, _ = frame.area
-    top = header_bottom - _CAPTION_BAND
+    x0, x1, header_top, _ = frame.area
+    top = header_top - _CAPTION_BAND
     words = [
         word
         for word in layout.words
         if word.top >= top - _RULE_EPS
-        and word.bottom <= header_bottom - _RULE_EPS
+        and word.bottom <= header_top + _RULE_EPS
         and word.x1 > x0
         and word.x0 < x1
     ]
@@ -969,13 +996,16 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
                 and word.x0 < other_x1
             )
         ]
-    return _join_lines(
-        [" ".join(word.text for word in sorted(line, key=lambda item: item.x0))
-         for line in group_lines(words, tol=_ROW_LINE_TOL)]
-    )
+    lines = [
+        " ".join(word.text for word in sorted(line, key=lambda item: item.x0))
+        for line in group_lines(words, tol=_ROW_LINE_TOL)
+    ]
+    return _join_lines(lines)
 
 
-def _row_texts(layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]) -> tuple[list[list[str]], list[float]]:
+def _row_texts(
+    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
+) -> tuple[list[list[str]], list[float]]:
     """Строки таблицы: по горизонтальным линиям, а без них — по строкам слов.
 
     Args:
@@ -1017,8 +1047,6 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
 
     ruled = bool(_row_rules(layout, frame))
     rows, gaps = _row_texts(layout, frame, bounds)
-    # Перенесённые строки («кабель-» + «ный») склеиваются до раскладки по колонкам.
-    rows = _glue_rows(rows)
 
     return RawTable(
         page=layout.number,
@@ -1046,5 +1074,6 @@ def find_tables(layout: PageLayout) -> list[RawTable]:
         Сырые таблицы сверху вниз, при равной высоте — слева направо.
     """
     headers = detect_frames(layout)
-    tables = [_table_of(layout, frame, headers) for frame in headers]
-    return sorted(tables, key=lambda table: (table.page, table.rows[0] if table.rows else []))
+    # Порядок рамок уже задан :func:`detect_frames`: сверху вниз, при равной
+    # высоте — слева направо.
+    return [_table_of(layout, frame, headers) for frame in headers]

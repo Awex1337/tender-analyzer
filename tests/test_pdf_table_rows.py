@@ -126,7 +126,8 @@ def test_rows_without_rules() -> None:
         ["Болт", "шт", "10"],
         ["Гайка", "шт", "4"],
     ]
-    assert table.row_gaps == [40.0, 40.0]
+    # Разрыв — от ``top`` строки до ``bottom`` предыдущей: 100 - 60 и 140 - 110.
+    assert table.row_gaps == [40.0, 30.0]
 
 
 def test_two_tables_side_by_side_rows_not_mixed() -> None:

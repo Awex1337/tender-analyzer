@@ -120,6 +120,9 @@ _CAPTION_BAND = 60.0
 #: Минимальная высота строки в пунктах: полосы тоньше отбрасываются.
 _MIN_ROW_HEIGHT = 2.0
 
+#: Запас по x от слов заголовка до подписи: слова заголовка в подпись не берутся.
+_CAPTION_X_PAD = 20.0
+
 
 @dataclass(slots=True)
 class TableFrame:
@@ -487,6 +490,11 @@ def _header_bottom(cells: list[list[Word]]) -> float:
     return max(word.bottom for cell in cells for word in cell)
 
 
+def _header_top(cells: list[list[Word]]) -> float:
+    """Верхняя граница заголовка: самый верх слов заголовка."""
+    return min(word.top for cell in cells for word in cell)
+
+
 def _area_x(
     cells: list[list[Word]],
     v_rules: list[Rule],
@@ -522,6 +530,16 @@ def _area_x(
             right = min(right, other.area[0])
         elif other.area[1] <= right:
             left = max(left, other.area[1])
+    # Область соседней таблицы той же высоты ограничивает и эту: без этого запас
+    # _AREA_RIGHT_PAD захватывал бы слова соседней таблицы в строки этой.
+    for other in headers:
+        if other is None or abs(other.header_bottom - header_bottom) > _BAND_PAD:
+            continue
+        if other.area[0] <= right and other.area[1] >= left:
+            if other.area[0] >= (left + right) / 2:
+                right = min(right, other.area[0])
+            else:
+                left = max(left, other.area[1])
     return left, right
 
 
@@ -670,7 +688,7 @@ def _frame_of(
         header=header,
         roles=roles,
         columns=bounds,
-        area=(x0, x1, header_bottom, bottom),
+        area=(x0, x1, _header_top(cells), bottom),
         header_bottom=header_bottom,
     )
 
@@ -882,7 +900,7 @@ def _line_rows(
     Returns:
         Пары ``(строки ячеек, разрывы между строками)``.
     """
-    x0, x1, _, bottom = frame.area
+    x0, x1, header_top, bottom = frame.area
     words = [
         word
         for word in layout.words
@@ -897,6 +915,10 @@ def _line_rows(
         # Разрыв больше _ROW_GAP означает конец таблицы: строки ниже — уже другой текст.
         if rows and min(word.top for word in line) - previous > _ROW_GAP:
             break
+        # Строка целиком внутри полосы заголовка — это сам заголовок: он уже разобран
+        # отдельно, в строки таблицы не попадает.
+        if max(word.bottom for word in line) <= frame.header_bottom + _RULE_EPS:
+            continue
         # Колонки уже заданы границами, поэтому слова раскладываются по ним целиком:
         # цепочка по x только теряла бы слова с большим зазором между колонками.
         cells = _row_cells(line, bounds)
@@ -975,8 +997,8 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         for word in layout.words
         if word.top >= top - _RULE_EPS
         and word.bottom <= header_top + _RULE_EPS
-        and word.x1 > x0
-        and word.x0 < x1
+        and word.x1 > x0 - _CAPTION_X_PAD
+        and word.x0 < x1 + _CAPTION_X_PAD
     ]
     for other in headers:
         if other is frame:
@@ -984,7 +1006,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         other_x0, other_x1, other_top, other_bottom = other.area
         if other_top >= header_top - _RULE_EPS:
             continue
-        if other_x1 <= x0 or other_x0 >= x1:
+        if other_x1 <= x0 - _CAPTION_X_PAD or other_x0 >= x1 + _CAPTION_X_PAD:
             continue
         words = [
             word

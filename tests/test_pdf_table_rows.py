@@ -152,8 +152,11 @@ def test_two_tables_side_by_side_rows_not_mixed() -> None:
     tables = find_tables(layout(left + right))
 
     assert len(tables) == 2
+    # Области таблиц не пересекаются: строки каждой берутся только из своей половины.
     assert tables[0].rows == [["Болт", "10"], ["Гайка", "4"]]
     assert tables[1].rows == [["Кабель", "20"], ["Лоток", "6"]]
+    assert tables[0].caption == ""
+    assert tables[1].caption == ""
 
 
 def test_hyphen_split_word_is_glued() -> None:

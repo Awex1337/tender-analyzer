@@ -79,8 +79,9 @@ def _match_text(position: Position) -> str:
     токенов с цифрами заменяют букву «о» на ноль («о-1» == «0-1»). Запятые в числах не
     трогаются, поэтому «4х2,5» и «4х25» остаются разными.
     """
-    # Кракозябры чинятся на обеих сторонах сопоставления: «длиíой» -> «длиной».
-    text = fix_mojibake(norm_text(f"{position.name} {position.mark or ''}"))
+    # Кракозябры чинятся до нормализации: norm_text переводит строку в нижний регистр и
+    # меняет символы, после чего fix_mojibake уже не узнаёт «í» в диапазоне U+00C0..U+00FF.
+    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
     text = _EXECUTION_CLASS_RE.sub("", text)
     return " ".join(
         _LETTER_O_RE.sub("0", token) if any(char.isdigit() for char in token) else token

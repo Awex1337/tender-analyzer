@@ -295,9 +295,7 @@ def split_stamp(words: list[Word]) -> StampInfo:
     ]
     area_lines = group_lines(area)
 
-    # Название листа обычно стоит над штампом, в содержимом; в области штампа его
-    # ищут только как запасной вариант.
-    title = _best_title(group_lines(content_words)) or _sheet_title(area_lines)
+    title = _sheet_title(area_lines)
 
     return StampInfo(
         content_words=content_words,

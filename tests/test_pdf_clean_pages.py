@@ -47,13 +47,17 @@ def _draw_mojibake(c: canvas.Canvas, font: str) -> None:
 
 
 def _draw_sheet(c: canvas.Canvas, font: str) -> None:
-    """Лист со штампом: заголовок, название листа и шифр."""
+    """Лист со штампом: заголовок, название листа и шифр в основной надписи."""
     c.setFont(font, 12)
     c.drawString(50, 700, "Щит учета электрической энергии")
     c.setFont(font, 9)
     for index, text in enumerate(_STAMP_HEADERS):
         c.drawString(300 + index * 40, 120, text)
-    c.drawString(300, 100, "АБ-12-ЭМ.1")
+    # Название листа и шифр — в области штампа, ниже строки заголовков.
+    c.setFont(font, 14)
+    c.drawString(300, 95, "Щит учета электрической энергии")
+    c.setFont(font, 9)
+    c.drawString(560, 95, "АБ-12-ЭМ.1")
 
 
 def test_duplicate_line_appears_once(tmp_path: Path) -> None:

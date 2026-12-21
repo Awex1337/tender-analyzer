@@ -91,6 +91,7 @@ def draw_table(
     row_height: float = 14.0,
     font_size: float = 9.0,
     lines: bool = True,
+    row_heights: list[float] | None = None,
 ) -> float:
     """Нарисовать таблицу и вернуть ``y`` её нижней границы.
 
@@ -107,18 +108,19 @@ def draw_table(
         row_height: Базовая высота строки.
         font_size: Размер шрифта.
         lines: Рисовать ли рамку и разделители.
+        row_heights: Готовые высоты строк; по умолчанию считаются по числу строк
+            в ячейках (``row_height * (число строк ячейки)``).
 
     Returns:
         ``y`` нижней границы таблицы.
     """
     c.setFont(font, font_size)
-    heights = [row_height * max(1, cell.count("\n") + 1) for cell in (cell for row in rows for cell in row)]
-    # Высота каждой строки — максимум по её ячейкам.
-    row_heights = [
-        row_height * max(cell.count("\n") + 1 for cell in row) if row else row_height
-        for row in rows
-    ]
-    del heights
+    if row_heights is None:
+        # Высота каждой строки — максимум по её ячейкам.
+        row_heights = [
+            row_height * max(cell.count("\n") + 1 for cell in row) if row else row_height
+            for row in rows
+        ]
 
     y = y_top
     for row, height in zip(rows, row_heights, strict=True):

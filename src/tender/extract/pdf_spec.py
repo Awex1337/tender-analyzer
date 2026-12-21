@@ -17,9 +17,13 @@ from typing import TYPE_CHECKING, Any
 
 import pdfplumber
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 
 from tender.extract.base import ExtractResult, snippet
 from tender.extract.vor_formula import U, fix_unit
+from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
+from tender.llm.prompts import load_prompt
+from tender.normalize import norm_text
 from tender.pdf.clean import layout_from_pdf_page, stamp_keyword_count
 from tender.pdf.table import RawTable, compact, detect_frames, find_tables
 
@@ -41,6 +45,12 @@ _CONFIDENCE_CLEAN = 0.6
 
 #: Уверенность позиции в таблице, роли или количества в которой не сошлись.
 _CONFIDENCE_UNCLEAN = 0.4
+
+#: Уверенность позиции, разобранной моделью по неразобранной таблице.
+_CONFIDENCE_LLM = 0.7
+
+#: Штраф к уверенности позиции, если количество модели не подтвердилось строками.
+_QTY_PENALTY = 0.2
 
 #: Множитель уверенности для страниц, распознанных OCR.
 _OCR_FACTOR = 0.8
@@ -156,6 +166,53 @@ _NO_NAME_WARNING = "{path}: стр. {page}, таблица {table}, строка
 
 #: Текст предупреждения о неразобранном листе Markdown.
 _MARKDOWN_WARNING = "{path}: стр. {page} — лист распознавания не содержит таблиц"
+
+#: Максимальный размер пакета строк таблицы для модели, в символах.
+_MAX_CHARS = 12000
+
+#: Число строк, повторяемых в начале следующего пакета.
+_OVERLAP_ROWS = 2
+
+#: Минимальное сходство наименования позиции с текстом её строк, в процентах.
+_MIN_SIMILARITY = 70
+
+#: Префикс строки в пользовательском тексте модели.
+_ROW_PREFIX = "r"
+
+#: Заголовок колонок в первой строке пользовательского текста.
+_HEADER_LABEL = "Столбцы: "
+
+#: Разделитель ячеек строки в пользовательском тексте.
+_CELL_SEP = " | "
+
+#: Числа в тексте строк таблицы: проверка количества, которое вернула модель.
+_NUM_RE = re.compile(r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?")
+
+#: Текст предупреждения о недоступной модели при разборе таблицы.
+_LLM_UNAVAILABLE_WARNING = (
+    "{path}: стр. {page}, таблица {table} — LLM недоступен, таблица разобрана правилами: {error}"
+)
+
+#: Текст предупреждения о неразобранной модели таблицей.
+_LLM_ERROR_WARNING = (
+    "{path}: стр. {page}, таблица {table} — LLM не разобрал таблицу, "
+    "таблица разобрана правилами: {error}"
+)
+
+#: Текст предупреждения о позиции с неизвестными строками таблицы.
+_LLM_UNKNOWN_ROW_WARNING = (
+    "{path}: стр. {page}, таблица {table} — позиция «{name}» отброшена: "
+    "строки {rows} отсутствуют в таблице"
+)
+
+#: Текст предупреждения о позиции, которой нет в тексте строк.
+_LLM_NAME_WARNING = (
+    "{path}: стр. {page}, таблица {table} — позиция «{name}» отброшена: "
+    "наименование не найдено в тексте строк {rows}"
+)
+
+#: Соответствие значения category из ответа модели.
+_CATEGORIES = {"equipment": "equipment", "material": "material"}
 
 
 @dataclass(slots=True)
@@ -369,7 +426,9 @@ def _characteristics(table: RawTable, row: list[str]) -> str | None:
     return _CHAR_SEP.join(parts) or None
 
 
-def _source_ref(table: RawTable, ctx: TableContext, row_no: int, row: list[str], ocr: bool) -> Any:
+def _source_ref(
+    table: RawTable | None, ctx: TableContext, row_no: int, row: list[str], ocr: bool
+) -> Any:
     """Ссылка на строку таблицы: документ, лист, таблица, строка и сниппет."""
     from tender.schema import SourceRef
 
@@ -385,9 +444,9 @@ def _source_ref(table: RawTable, ctx: TableContext, row_no: int, row: list[str],
     )
 
 
-def _confidence(ocr: bool) -> float:
+def _confidence(ocr: bool, base: float = _CONFIDENCE_CLEAN) -> float:
     """Уверенность позиции: распознанные страницы дают её на :data:`_OCR_FACTOR` меньше."""
-    return _CONFIDENCE_CLEAN * _OCR_FACTOR if ocr else _CONFIDENCE_CLEAN
+    return base * _OCR_FACTOR if ocr else base
 
 
 def _is_clean(table: RawTable, data_rows: list[list[str]]) -> bool:
@@ -427,6 +486,285 @@ def _is_continuation(table: RawTable, gap: float | None) -> bool:
     return gap <= limit
 
 
+def _nullable(type_: dict[str, Any]) -> dict[str, Any]:
+    """Схема поля, которое может прийти как ``null``."""
+    return {"type": [type_, "null"]}
+
+
+def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    """Строгая JSON-схема объекта: все поля обязательны, лишние запрещены."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+#: Схема ответа модели: строки таблицы, занятые позицией, и сама позиция.
+SPEC_SCHEMA: dict[str, Any] = _object(
+    {
+        "rows": {
+            "type": "array",
+            "items": _object(
+                {
+                    "row_ids": {"type": "array", "items": {"type": "string"}},
+                    "name": {"type": "string"},
+                    "mark": _nullable("string"),
+                    "gost": _nullable("string"),
+                    "quantity": _nullable("number"),
+                    "unit": _nullable("string"),
+                    "note": _nullable("string"),
+                    "category": {
+                        "type": ["string", "null"],
+                        "enum": ["equipment", "material", None],
+                    },
+                },
+                [
+                    "row_ids",
+                    "name",
+                    "mark",
+                    "gost",
+                    "quantity",
+                    "unit",
+                    "note",
+                    "category",
+                ],
+            ),
+        }
+    },
+    ["rows"],
+)
+
+
+class SpecRow(BaseModel):
+    """Одна позиция, найденная моделью в строках таблицы."""
+
+    row_ids: list[str] = Field(default_factory=list)
+    name: str
+    mark: str | None = None
+    gost: str | None = None
+    quantity: float | None = None
+    unit: str | None = None
+    note: str | None = None
+    category: str | None = None
+
+
+class SpecAnswer(BaseModel):
+    """Ответ модели по пакету строк таблицы."""
+
+    rows: list[SpecRow] = Field(default_factory=list)
+
+
+def _row_id(number: int) -> str:
+    """Идентификатор строки таблицы в пользовательском тексте: ``r3``."""
+    return f"{_ROW_PREFIX}{number}"
+
+
+def _row_number(row_id: str) -> int | None:
+    """Номер строки по её идентификатору ``r3`` или ``None``."""
+    match = re.fullmatch(rf"{_ROW_PREFIX}(\d+)", row_id.strip())
+    return int(match.group(1)) if match else None
+
+
+def _row_chars(number: int, cells: list[str]) -> int:
+    """Длина строки пакета в пользовательском тексте, с учётом перевода строки."""
+    return len(f"{_row_id(number)}: {_CELL_SEP.join(cell.strip() for cell in cells)}\n")
+
+
+def _format_rows(header: list[str], rows: list[tuple[int, list[str]]]) -> str:
+    """Пользовательский текст пакета строк: заголовок колонок и нумерованные строки."""
+    lines = [_HEADER_LABEL + _CELL_SEP.join(cell.strip() for cell in header)]
+    lines.extend(
+        f"{_row_id(number)}: {_CELL_SEP.join(cell.strip() for cell in cells)}"
+        for number, cells in rows
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _make_batches(
+    header: list[str], rows: list[tuple[int, list[str]]], max_chars: int = _MAX_CHARS
+) -> list[list[tuple[int, list[str]]]]:
+    """Разбить строки таблицы на пакеты по длине пользовательского текста.
+
+    Пакет закрывается, когда добавление следующей строки превысит ``max_chars``
+    символов; в начало следующего пакета повторяются последние
+    :data:`_OVERLAP_ROWS` строк, чтобы позиция, разорванная между пакетами,
+    была видна модели целиком.
+
+    Args:
+        header: Ячейки заголовка таблицы.
+        rows: Пары ``(номер строки, ячейки)`` в исходном порядке.
+        max_chars: Максимум символов пользовательского текста в пакете.
+
+    Returns:
+        Список пакетов строк; пустой список строк даёт пустой список пакетов.
+    """
+    batches: list[list[tuple[int, list[str]]]] = []
+    batch: list[tuple[int, list[str]]] = []
+    size = len(_HEADER_LABEL) + len(_CELL_SEP.join(cell.strip() for cell in header)) + 1
+
+    for row in rows:
+        row_chars = _row_chars(row[0], row[1])
+        if batch and size + row_chars > max_chars:
+            batches.append(batch)
+            batch = batch[-_OVERLAP_ROWS:]
+            size = len(
+                _HEADER_LABEL
+            ) + len(_CELL_SEP.join(cell.strip() for cell in header)) + 1 + sum(
+                _row_chars(number, cells) for number, cells in batch
+            )
+        batch.append(row)
+        size += row_chars
+
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _row_numbers(text: str) -> set[float]:
+    """Числа, встречающиеся в тексте строк таблицы."""
+    return {
+        float(value.replace(" ", "").replace("\u00a0", "").replace(",", "."))
+        for value in _NUM_RE.findall(text)
+    }
+
+
+def _cells_of(by_number: dict[int, list[str]], picked: list[int]) -> list[str]:
+    """Ячейки строк позиции в порядке их идентификаторов."""
+    return [cell for number in picked for cell in by_number[number]]
+
+
+def _apply_answer(
+    answer: SpecAnswer,
+    batch: list[tuple[int, list[str]]],
+    ctx: TableContext,
+    result: TableResult,
+    seen: set[int],
+) -> None:
+    """Перенести позиции одного ответа модели в результат разбора таблицы.
+
+    Позиция отбрасывается, если её строки не входят в пакет, если наименование
+    не встречается в тексте этих строк или если строки уже дали позицию в
+    предыдущем пакете. Количество, которого нет в тексте строк, обнуляется и
+    снижает уверенность позиции.
+    """
+    by_number = dict(batch)
+
+    for row in answer.rows:
+        picked: list[int] = []
+        unknown: list[str] = []
+        for row_id in row.row_ids:
+            number = _row_number(row_id)
+            if number is None or number not in by_number:
+                unknown.append(row_id)
+            elif number not in picked:
+                picked.append(number)
+
+        if unknown or not picked:
+            result.warnings.append(
+                _LLM_UNKNOWN_ROW_WARNING.format(
+                    path=ctx.doc_path,
+                    page=ctx.page,
+                    table=ctx.table_no,
+                    name=row.name,
+                    rows=_CELL_SEP.join(sorted(unknown)),
+                )
+            )
+            continue
+
+        picked.sort()
+        if any(number in seen for number in picked):
+            continue
+
+        text = _CELL_SEP.join(_cells_of(by_number, picked))
+        if fuzz.token_set_ratio(norm_text(row.name), norm_text(text)) < _MIN_SIMILARITY:
+            result.dropped += 1
+            result.warnings.append(
+                _LLM_NAME_WARNING.format(
+                    path=ctx.doc_path,
+                    page=ctx.page,
+                    table=ctx.table_no,
+                    name=row.name,
+                    rows=_CELL_SEP.join(_row_id(number) for number in picked),
+                )
+            )
+            continue
+
+        confidence = _confidence(ctx.ocr, _CONFIDENCE_LLM)
+        quantity = row.quantity
+        if quantity is not None and quantity not in _row_numbers(text):
+            quantity = None
+            confidence -= _QTY_PENALTY
+
+        result.positions.append(
+            _position(
+                name=row.name.strip(),
+                quantity=quantity,
+                unit=fix_unit(row.unit),
+                mark=row.mark.strip() or None if row.mark else None,
+                gost=row.gost.strip() or None if row.gost else None,
+                note=row.note.strip() or None if row.note else None,
+                characteristics=None,
+                group=None,
+                section=None,
+                category=_CATEGORIES.get((row.category or "").lower()),
+                source=_source_ref(None, ctx, picked[0], _cells_of(by_number, picked), ctx.ocr),
+                confidence=confidence,
+            )
+        )
+        seen.update(picked)
+
+
+def _llm_positions(
+    table: RawTable,
+    ctx: TableContext,
+    llm: Any,
+    result: TableResult,
+) -> bool:
+    """Разобрать неразобранную таблицу через модель; ``False`` при её ошибке.
+
+    Args:
+        table: Неразобранная таблица листа.
+        ctx: Контекст таблицы.
+        llm: Клиент LLM.
+        result: Результат разбора, куда добавляются позиции и предупреждения.
+
+    Returns:
+        True, если ответ модели принят, False — если таблицу нужно разобрать
+        правилами.
+    """
+    header = list(table.header)
+    rows = [(offset + 1, list(row)) for offset, row in enumerate(table.rows)]
+    system = load_prompt("common") + "\n\n" + load_prompt("pdf_spec")
+    seen: set[int] = set()
+
+    for batch in _make_batches(header, rows):
+        user = _format_rows(header, batch)
+        try:
+            answer = llm.extract_json(system, user, SPEC_SCHEMA, SpecAnswer)
+        except LLMUnavailable as error:
+            result.warnings.append(
+                _LLM_UNAVAILABLE_WARNING.format(
+                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, error=error
+                )
+            )
+            return False
+        except (PromptTooLarge, LLMResponseError) as error:
+            result.warnings.append(
+                _LLM_ERROR_WARNING.format(
+                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, error=error
+                )
+            )
+            return False
+        finally:
+            result.llm_calls += 1
+
+        _apply_answer(answer, batch, ctx, result, seen)
+
+    return True
+
+
 def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> TableResult:
     """Разобрать строки таблицы в позиции поставки и демонтажа.
 
@@ -435,19 +773,19 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
     которой заполнено только наименование, задаёт группу и раздел последующих
     позиций, а в таблице без линий продолжает наименование предыдущей позиции.
 
-    Аргумент ``llm`` принимается, но не используется: обращения к LLM появятся
-    отдельным шагом разбора.
+    Таблица, разбор которой уверен (:func:`_is_clean`), обрабатывается только
+    правилами. Неразобранная таблица при заданном ``llm`` отдаётся модели: строки
+    подаются пакетами, ответ проверяется по строкам таблицы, а при ошибке модели
+    таблица разбирается правилами.
 
     Args:
         table: Сырая таблица листа.
         ctx: Контекст таблицы.
-        llm: Клиент LLM; игнорируется.
+        llm: Клиент LLM; используется только для неразобранных таблиц.
 
     Returns:
         :class:`TableResult` с позициями, демонтажем, предупреждениями и счётчиками.
     """
-    del llm  # LLM подключается на следующем шаге разбора.
-
     result = TableResult()
     header = list(table.header)
     name_index = table.roles.get("name")
@@ -533,6 +871,14 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
         )
         result.positions.append(position)
         last = position
+
+    if not _is_clean(table, data_rows) and llm is not None:
+        parsed = TableResult()
+        if _llm_positions(table, ctx, llm, parsed):
+            result.positions = parsed.positions
+            result.warnings.extend(parsed.warnings)
+            result.dropped += parsed.dropped
+            result.llm_calls += parsed.llm_calls
 
     if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title):
         result.dismantled, result.positions = result.positions, []

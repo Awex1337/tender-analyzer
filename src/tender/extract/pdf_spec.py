@@ -643,62 +643,6 @@ def _make_batches(
 
 
 def _fallback_positions(table: RawTable, ctx: TableContext) -> TableResult:
-    """Разобрать таблицу по последним строкам, когда модель не ответила.
-
-    Колонки берутся по ролям, а если ролей нет — по непустым ячейкам строки:
-    первая становится наименованием, вторая — количеством, третья — единицей
-    измерения. Так позиции не теряются, когда заголовки таблицы не распознаны.
-    """
-    result = TableResult()
-    name_index = table.roles.get("name")
-    qty_index = table.roles.get("qty")
-    unit_index = table.roles.get("unit")
-    mark_index = table.roles.get("mark")
-    note_index = table.roles.get("note")
-
-    for offset, row in enumerate(table.rows):
-        if _is_empty_row(row) or _is_number_row(row) or _is_header_row(row, table.header):
-            continue
-        if _is_stamp_row(row):
-            continue
-
-        cells = [index for index, cell in enumerate(row) if cell.strip()]
-        if name_index is None:
-            name_index, qty_index, unit_index = cells[:3]
-            mark_index = note_index = None
-
-        name = _clean_name(_cell(row, name_index))
-        if not name:
-            continue
-
-        quantity, tail = _quantity_of(_cell(row, qty_index))
-        if quantity is None:
-            continue
-
-        unit = _unit_from_note(_cell(row, unit_index)) or _unit_from_tail(tail)
-        mark, gost = _mark_and_gost(_cell(row, mark_index))
-        note = _cell(row, note_index).strip(_NOTE_EDGES) or None
-
-        result.positions.append(
-            _position(
-                name=name,
-                quantity=quantity,
-                unit=unit,
-                mark=mark,
-                gost=gost,
-                note=note,
-                characteristics=None,
-                group=None,
-                section=None,
-                category=None,
-                source=_source_ref(table, ctx, offset + 1, row, ctx.ocr),
-                confidence=_confidence(ctx.ocr, _CONFIDENCE_UNCLEAN),
-            )
-        )
-    return result
-
-
-def _fallback_positions(table: RawTable, ctx: TableContext) -> TableResult:
     """Разобрать таблицу правилами, когда модель не ответила.
 
     Колонки берутся по ролям, а если ролей нет — по непустым ячейкам строки:
@@ -941,6 +885,8 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
     last: Any = None
     data_rows: list[list[str]] = []
     gaps = list(table.row_gaps)
+    # Колонки, взятые по непустым ячейкам строки, когда роли не распознаны.
+    guessed = False
 
     for offset, row in enumerate(table.rows):
         row_no = offset + 1
@@ -952,6 +898,14 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
         if _is_stamp_row(row):
             result.dropped += 1
             continue
+
+        if name_index is None and not guessed:
+            # Роли не распознаны: колонки берутся по непустым ячейкам первой
+            # строки — наименование, количество и единица измерения.
+            filled = [index for index, cell in enumerate(row) if cell.strip()]
+            name_index, qty_index, unit_index = filled[:3]
+            mark_index = note_index = None
+            guessed = True
 
         name = _clean_name(_cell(row, name_index))
         qty_text = _cell(row, qty_index)
@@ -1015,6 +969,13 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
         )
         result.positions.append(position)
         last = position
+
+    if not _is_clean(table, data_rows) and llm is None:
+        # Модель не задана: таблица разбирается правилами по непустым ячейкам.
+        fallback = _fallback_positions(table, ctx)
+        result.positions = fallback.positions
+        result.warnings.extend(fallback.warnings)
+        result.dropped += fallback.dropped
 
     if not _is_clean(table, data_rows) and llm is not None:
         parsed = TableResult()

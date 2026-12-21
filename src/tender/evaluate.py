@@ -38,6 +38,9 @@ _LETTER_O_RE = re.compile(r"(?<=[0-9])[оo]|[оo](?=-?[0-9])", re.IGNORECASE)
 # Марка: слово из букв, в котором две и более заглавных буквы.
 _MARK_WORD_RE = re.compile(r"^(?=.*[А-ЯA-Z]{2})[^\W\d_]+$")
 
+# Цифра, приклеенная к букве: «7б» распадается на «7» и «б».
+_GLUED_DIGIT_RE = re.compile(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)")
+
 # Служебные слова, которые в марке ничего не значат.
 _MARK_STOPWORDS = frozenset({"(а)", "гост", "ост", "ту", "сто", "ухл", "хл"})
 
@@ -128,13 +131,16 @@ def _mark_words(position: Position) -> set[str]:
     слова («(а)», «гост», «ту» и тали) отбрасываются.
     """
     words: set[str] = set()
-    for token in f"{position.name} {position.mark or ''}".split():
-        if not _MARK_WORD_RE.match(token):
-            continue
-        word = token.lower().translate(_HOMOGLYPH_TABLE)
-        if word in _MARK_STOPWORDS:
-            continue
-        words.add(word)
+    for raw in f"{position.name} {position.mark or ''}".split():
+        # Марка — это буквы: токены с цифрами («20-40», «1.234-5») маркой не считаются.
+        # Приклеенная цифра распадается, чтобы «7б» и «7 б» дали один и тот же токен.
+        for token in _GLUED_DIGIT_RE.sub(" ", raw).split():
+            if not _MARK_WORD_RE.match(token):
+                continue
+            word = token.lower().translate(_HOMOGLYPH_TABLE)
+            if word in _MARK_STOPWORDS:
+                continue
+            words.add(word)
     return words
 
 

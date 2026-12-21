@@ -660,19 +660,39 @@ def _cells_of(by_number: dict[int, list[str]], picked: list[int]) -> list[str]:
     return [cell for number in picked for cell in by_number[number]]
 
 
+def _characteristics_of(
+    table: RawTable | None, by_number: dict[int, list[str]], picked: list[int]
+) -> str | None:
+    """Характеристики позиции из первой её строки, где они нашлись.
+
+    Колонки массы и поставщика берутся из строк таблицы по номерам ``picked``;
+    если таблица не передана или ни в одной строке нет таких значений, результат
+    равен ``None``.
+    """
+    if table is None:
+        return None
+    for number in picked:
+        chars = _characteristics(table, by_number[number])
+        if chars:
+            return chars
+    return None
+
+
 def _apply_answer(
     answer: SpecAnswer,
     batch: list[tuple[int, list[str]]],
     ctx: TableContext,
     result: TableResult,
     seen: set[int],
+    table: RawTable | None = None,
 ) -> None:
     """Перенести позиции одного ответа модели в результат разбора таблицы.
 
     Позиция отбрасывается, если её строки не входят в пакет, если наименование
     не встречается в тексте этих строк или если строки уже дали позицию в
     предыдущем пакете. Количество, которого нет в тексте строк, обнуляется и
-    снижает уверенность позиции.
+    снижает уверенность позиции. Колонки массы и поставщика таблицы уходят в
+    характеристики позиции.
     """
     by_number = dict(batch)
 
@@ -730,7 +750,7 @@ def _apply_answer(
                 mark=row.mark.strip() or None if row.mark else None,
                 gost=row.gost.strip() or None if row.gost else None,
                 note=row.note.strip() or None if row.note else None,
-                characteristics=None,
+                characteristics=_characteristics_of(table, by_number, picked),
                 group=None,
                 section=None,
                 category=_CATEGORIES.get((row.category or "").lower()),
@@ -785,7 +805,7 @@ def _llm_positions(
         finally:
             result.llm_calls += 1
 
-        _apply_answer(answer, batch, ctx, result, seen)
+        _apply_answer(answer, batch, ctx, result, seen, table)
 
     return True
 

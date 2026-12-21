@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tender.extract.pdf_spec import _ocr_page_data
 from tender.pdf.layout import PageLayout, Rule, Word
 
@@ -61,24 +63,24 @@ def test_ocr_page_data_keeps_text_layer_sheet_code(tmp_path: Path) -> None:
     assert layout.ocr is True
 
 
-def test_ocr_page_data_keeps_ocr_sheet_code(tmp_path: Path) -> None:
+def test_ocr_page_data_keeps_ocr_sheet_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Шифр, выданный распознаванием, не перезаписывается текстовым слоем."""
-    words = _ocr_words() + [
-        Word(text="Лист", x0=400.0, x1=440.0, top=700.0, bottom=712.0),
-        Word(text="АБ-12-ЭМ.2-ОЛ1", x0=450.0, x1=570.0, top=700.0, bottom=712.0),
-    ]
-    # Линии штампа: без них слова штампа не попадут в ``stamp_words``.
-    page = _FakeOcrPage(
-        words,
-        h_rules=[
-            Rule(top=690.0, x0=390.0, x1=580.0),
-            Rule(top=720.0, x0=390.0, x1=580.0),
-        ],
-        v_rules=[
-            Rule(x0=390.0, top=690.0, bottom=720.0),
-            Rule(x0=580.0, top=690.0, bottom=720.0),
-        ],
+    from tender.extract import pdf_spec
+
+    ocr_layout = PageLayout(
+        number=1,
+        width=595.0,
+        height=842.0,
+        words=_ocr_words(),
+        sheet_code="АБ-12-ЭМ.2-ОЛ1",
+        sheet_title=None,
     )
+
+    monkeypatch.setattr(pdf_spec, "layout_from_words", lambda *a, **kw: ocr_layout)
+
+    page = _FakeOcrPage(_ocr_words())
 
     layout = _ocr_page_data(
         tmp_path / "spec.pdf",

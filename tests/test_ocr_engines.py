@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -43,7 +44,7 @@ def _image(width: int = 100, height: int = 50) -> Image.Image:
 
 def _fake_pytesseract(data: dict[str, list[Any]]) -> SimpleNamespace:
     return SimpleNamespace(
-        image_to_data=lambda *args: data,
+        image_to_data=lambda *args, **kwargs: data,
         Output=SimpleNamespace(DICT="dict"),
     )
 
@@ -163,9 +164,7 @@ def test_tesseract_without_binary_raises_exact_message(
     )
 
 
-def test_vlm_sends_image_and_returns_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_vlm_sends_image_and_returns_text() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -195,9 +194,6 @@ def test_vlm_sends_image_and_returns_text(
     request = seen[0]
     assert request.url.path == "/v1/chat/completions"
 
-    body = httpx._types  # noqa: F841
-    import json
-
     payload = json.loads(request.content)
     assert payload["model"] == "vision-model"
     content = payload["messages"][0]["content"]
@@ -224,8 +220,6 @@ def test_vlm_downscales_large_image_before_request() -> None:
         _settings(engine="vlm", model="vision-model", max_px=100),
         transport=httpx.MockTransport(handler),
     ).recognize(_image(width=400, height=200), scale=1.0)
-
-    import json
 
     payload = json.loads(seen[0].content)
     url = payload["messages"][0]["content"][1]["image_url"]["url"]

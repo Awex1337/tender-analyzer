@@ -69,11 +69,19 @@ def open_progress(data_dir: Path, slug: str = _SLUG) -> AppTest:
 def texts(at: AppTest) -> list[str]:
     """Все текстовые элементы кадра: заголовки, подзаголовки, markdown и подписи."""
     return [
-        *at.header,
-        *at.subheader,
-        *at.markdown,
-        *at.caption,
+        el.value
+        for el in [
+            *at.header,
+            *at.subheader,
+            *at.markdown,
+            *at.caption,
+        ]
     ]
+
+
+def values(elements: object) -> list[str]:
+    """Значения ``.value`` из списка элементов Streamlit."""
+    return [el.value for el in elements]  # type: ignore[union-attr]
 
 
 def test_no_job_shows_hint_and_start_creates_queued(data_dir: Path) -> None:
@@ -81,7 +89,7 @@ def test_no_job_shows_hint_and_start_creates_queued(data_dir: Path) -> None:
     slug = make_tender(data_dir)
     at = open_progress(data_dir, slug)
 
-    assert "Тендер ещё не обрабатывался." in at.info
+    assert "Тендер ещё не обрабатывался." in values(at.info)
     assert latest_status(slug) is None
 
     at.button(key="job-start").click().run()
@@ -101,7 +109,7 @@ def test_running_status_shows_progress_and_stop_button(data_dir: Path) -> None:
 
     at = open_progress(data_dir, slug)
     assert not at.exception
-    assert "Документ 2 из 5" in "".join(texts(at))
+    assert "Документ 2 из 5" in "\n".join(texts(at))
 
     at.button(key="job-stop").click().run()
     assert not at.exception
@@ -115,8 +123,8 @@ def test_error_status_shows_error_and_warning(data_dir: Path) -> None:
 
     at = open_progress(data_dir, slug)
     assert not at.exception
-    assert "сбой" in "".join(texts(at))
-    assert _INCOMPLETE in at.warning
+    assert "сбой" in "\n".join(texts(at))
+    assert _INCOMPLETE in values(at.warning)
 
 
 def test_worker_warning_appears_without_beat(data_dir: Path) -> None:
@@ -125,12 +133,12 @@ def test_worker_warning_appears_without_beat(data_dir: Path) -> None:
     write_status(make_status(slug))
 
     at = open_progress(data_dir, slug)
-    assert _NO_WORKER in at.warning
+    assert _NO_WORKER in values(at.warning)
 
     beat()
     at = open_progress(data_dir, slug)
     assert not at.exception
-    assert _NO_WORKER not in at.warning
+    assert _NO_WORKER not in values(at.warning)
 
 
 def test_elapsed_without_start() -> None:

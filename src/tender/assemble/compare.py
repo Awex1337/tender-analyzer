@@ -46,6 +46,9 @@ _VOLTAGE_RE = re.compile(
 # Разрядность площади/объёма: «мм2», «м3».
 _UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
 
+# Единица, приклеенная к числу: «4500мм» -> «4500 мм».
+_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм|см|м|кг|г|т|шт|мк)")
+
 # Размер: «50х4», «4х2,5х100» (знак умножения может быть латинским).
 _SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:[хx]\d+(?:[.,]\d+)?)+")
 
@@ -137,6 +140,7 @@ def sum_key(p: Position) -> str:
     text = compare_text(p, params=False)
     text = _BRACKETS_RE.sub(" ", text)
     text = _SEPARATOR_RE.sub(" ", text)
+    text = text.replace("-", " ")
     return " ".join(text.split())
 
 
@@ -157,6 +161,7 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
         Множество размеров и счётчик одиночных чисел.
     """
     stripped = _VOLTAGE_RE.sub(r"\1 ", text)
+    stripped = _UNIT_SUFFIX_RE.sub(r" \1", stripped)
     stripped = _UNIT_DIGIT_RE.sub(" ", stripped)
 
     sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
@@ -273,6 +278,11 @@ def _nested(counts: Counter[str], other: Counter[str]) -> bool:
     return all(counts[number] <= amount for number, amount in other.items())
 
 
+def _one_nested(counts_a: Counter[str], counts_b: Counter[str]) -> bool:
+    """True, когда один счётчик чисел является подмножеством другого."""
+    return _nested(counts_a, counts_b) or _nested(counts_b, counts_a)
+
+
 def same_item(a: Position, b: Position) -> str | None:
     """Причина считать позиции одним и тем же предметом или ``None``.
 
@@ -294,7 +304,7 @@ def same_item(a: Position, b: Position) -> str | None:
         and counts_a == counts_b
         and (bool(sizes_a) or bool(sizes_b) or bool(counts_a) or bool(counts_b))
     )
-    nested = _nested(counts_a, counts_b) or _nested(counts_b, counts_a)
+    nested = _one_nested(counts_a, counts_b)
     set_ratio, sort_ratio = similarity(text_a, text_b)
 
     if equal:

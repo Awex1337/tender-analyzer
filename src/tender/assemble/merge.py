@@ -444,13 +444,16 @@ def _base_unit(p: Position) -> str | None:
 
 
 def _conflict_flags(
-    main: Position, members: list[Position]
+    main: Position, members: list[Position], skip: set[int] | None = None
 ) -> tuple[bool, list[str]]:
     """Признак конфликта количества и флаг ``units_differ`` по остальным членам.
 
     Конфликт ставится, когда количество члена расходится с количеством ``main`` и
     базовые единицы совпадают или одна из них неизвестна; при заведомо разных
     единицах вместо конфликта добавляется флаг ``units_differ``.
+
+    Члены из ``skip`` (идентификаторы строк главной группы) не участвуют в
+    сравнении: родственные строки одной группы не противоречат друг другу.
     """
     if main.quantity is None:
         return False, []
@@ -459,6 +462,8 @@ def _conflict_flags(
     base_main = _base_unit(main)
     for member in members:
         if member is main or member.quantity is None:
+            continue
+        if skip is not None and id(member) in skip:
             continue
         if quantities_agree(main, member):
             continue
@@ -549,7 +554,9 @@ def build_positions(item: Item) -> list[Position]:
     group = _first_field(members, "group")
     confidence = _common_confidence(members)
     by_source = _quantity_by_source(members)
-    qty_conflict, conflict_flags = _conflict_flags(main, members)
+    qty_conflict, conflict_flags = _conflict_flags(
+        main, members, {id(row) for row in main_rows}
+    )
 
     common: dict[str, object] = {
         "unit": unit,

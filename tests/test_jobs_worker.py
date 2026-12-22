@@ -19,15 +19,16 @@ from tender.jobs import worker
 
 TENDER_DATA_DIR = "TENDER_DATA_DIR"
 
+# Дочерний процесс игнорирует SIGTERM и записывает свой номер в файл.
 CHILD_CODE = (
     "import os, signal, time\n"
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-    f"open({{pid_file!r}}, 'w').write(str(os.getpid()))\n"
+    "open(os.environ['CHILD_PID_FILE'], 'w').write(str(os.getpid()))\n"
     "time.sleep(60)\n"
 )
 
+# Воркер подменяет run_next своей командой, чтобы задача была заметна тесту.
 WORKER_CODE = """
-import sys
 import tender.jobs.worker as w
 
 child = {child}
@@ -37,9 +38,13 @@ w.run_worker()
 """
 
 
-def _env() -> dict[str, str]:
-    """Окружение с каталогом данных теста."""
-    return {**os.environ, TENDER_DATA_DIR: str(Path(os.environ[TENDER_DATA_DIR]))}
+def _env(pid_file: Path) -> dict[str, str]:
+    """Окружение с каталогом данных теста и файлом для номера дочернего процесса."""
+    return {
+        **os.environ,
+        TENDER_DATA_DIR: str(Path(os.environ[TENDER_DATA_DIR])),
+        "CHILD_PID_FILE": str(pid_file),
+    }
 
 
 def _pid_alive(pid: int) -> bool:
@@ -64,7 +69,7 @@ def _wait_until(predicate: Any, limit: float, step: float = 0.05) -> bool:
 
 
 def test_job_exit_code_becomes_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ненулевой код возврата задачи记: состояние error и этот код."""
+    """Ненулевой код возврата задачи记: состояние error и этот же код."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
     job = queue.submit("test")
 
@@ -143,15 +148,11 @@ def test_signals_kill_job_and_clear_beat(
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
     job = queue.submit("test")
     pid_file = tmp_path / "child.pid"
-    child_code = CHILD_CODE.format(pid_file=str(pid_file))
+    # Команда задачи: процесс, который игнорирует SIGTERM и пишет свой номер.
+    command = [sys.executable, "-c", CHILD_CODE]
+    code = WORKER_CODE.format(child=repr(command))
 
-    def child(job_id: str) -> list[str]:
-        """Команда дочернего процесса, который игнорирует SIGTERM."""
-        return [sys.executable, "-c", child_code]
-
-    code = WORKER_CODE.format(child=repr(child))
-
-    process = subprocess.Popen([sys.executable, "-c", code], env=_env())
+    process = subprocess.Popen([sys.executable, "-c", code], env=_env(pid_file))
     try:
         assert _wait_until(lambda: pid_file.exists() and pid_file.read_text().strip(), 20), (
             "дочерний процесс не стартовал"

@@ -17,6 +17,7 @@ from tender.ingest.inventory import (
     DocumentRecord,
     Inventory,
     load_inventory,
+    save_inventory,
 )
 from tender.ingest.overrides import (
     DocOverride,

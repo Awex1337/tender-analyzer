@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import signal
 import socket
 import subprocess
@@ -33,6 +35,12 @@ _SIGNALS: tuple[int, ...] = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: Запас времени на завершение сервера и воркера, секунды.
 _SERVER_GRACE = 10.0
 _WORKER_GRACE = 15.0
+
+#: Имя файла ярлыка рабочего стола.
+SHORTCUT_NAME = "tender-analyzer.desktop"
+
+#: Префикс переменных окружения, которые ярлык переносит в команду запуска.
+TENDER_ENV_PREFIX = "TENDER_"
 
 
 def streamlit_command(port: int, headless: bool) -> list[str]:
@@ -83,6 +91,74 @@ def already_running(port: int) -> bool:
     except httpx.HTTPError:
         return False
     return response.status_code == 200 and worker_alive()
+
+
+def _quote(value: str) -> str:
+    """Один аргумент команды в кавычках, пригодный для строки ``Exec=``.
+
+    Порядок экранирования важен: сначала обратный слэш перед ``\\``, ``"``,
+    ``$`` и ```` ` ````, затем удвоение всех обратных слэшей (в .desktop-файле
+    слэш сам является символом экранирования), затем удвоение ``%`` и, наконец,
+    кавычки.
+
+    Args:
+        value: Значение аргумента как есть.
+
+    Returns:
+        Аргумент в двойных кавычках.
+    """
+    escaped = re.sub(r'([\\\\"$`])', r'\\\\\\1', value)
+    escaped = escaped.replace("\\\\", "\\\\\\\\")
+    escaped = escaped.replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def _tender_env() -> list[tuple[str, str]]:
+    """Непустые переменные окружения ``TENDER_*``, отсортированные по имени."""
+    return sorted(
+        (name, value)
+        for name, value in os.environ.items()
+        if name.startswith(TENDER_ENV_PREFIX) and value.strip()
+    )
+
+
+def shortcut_text() -> str:
+    """Текст ярлыка рабочего стола для запуска приложения.
+
+    Ярлык не видит переменные из ``.bashrc``, поэтому все непустые переменные
+    ``TENDER_*`` подставляются в команду через ``env``. Путь интерпретатора не
+    разрешается: внутри виртуального окружения должен остаться путь окружения.
+
+    Returns:
+        Готовое содержимое .desktop-файла, заканчивающееся переводом строки.
+    """
+    command = [_quote(sys.executable), "-m", "tender.cli", "ui"]
+    env = _tender_env()
+    if env:
+        command = ["env", *(_quote(f"{name}={value}") for name, value in env), *command]
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Анализ тендеров\n"
+        f"Exec={' '.join(command)}\n"
+        "Terminal=true\n"
+    )
+
+
+def install_shortcut(apps_dir: Path | None = None) -> Path:
+    """Записать ярлык рабочего стола и вернуть путь к файлу.
+
+    Args:
+        apps_dir: Каталог ярлыков; по умолчанию ``~/.local/share/applications``.
+
+    Returns:
+        Путь созданного файла ``tender-analyzer.desktop``.
+    """
+    folder = apps_dir if apps_dir is not None else Path.home() / ".local" / "share" / "applications"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / SHORTCUT_NAME
+    path.write_text(shortcut_text(), encoding="utf-8")
+    return path
 
 
 def _finish(process: subprocess.Popen[Any] | None, timeout: float) -> None:

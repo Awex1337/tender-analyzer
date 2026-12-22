@@ -46,7 +46,13 @@ def _run_job(args: argparse.Namespace) -> int:
 
 def _run_ui(args: argparse.Namespace) -> int:
     """Запустить приложение и воркер очереди одной командой."""
-    from tender.ui.launch import run_ui
+    from tender.ui.launch import install_shortcut, run_ui
+
+    if args.install_shortcut:
+        path = install_shortcut()
+        print(f"Ярлык создан: {path}")
+        print("Изменили настройки TENDER_* — создайте ярлык заново")
+        return 0
 
     return run_ui(port=args.port, open_browser=not args.no_browser)
 
@@ -77,5 +83,10 @@ def add_commands(subcommands: _SubParsersAction) -> None:
         "--no-browser",
         action="store_true",
         help="Не открывать страницу браузера.",
+    )
+    ui.add_argument(
+        "--install-shortcut",
+        action="store_true",
+        help="Создать ярлык рабочего стола и не запускать приложение.",
     )
     ui.set_defaults(handler=_run_ui)

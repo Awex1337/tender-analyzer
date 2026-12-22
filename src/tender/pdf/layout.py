@@ -60,12 +60,17 @@ class Rule(BaseModel):
 
 
 class PageLayout(BaseModel):
-    """Содержимое страницы без штампа и без повёрнутого текста."""
+    """Содержимое страницы без штампа.
+
+    Повёрнутый текст лежит отдельно, в ``rotated_words``: каждая надпись — одно слово.
+    Он нужен только шапкам таблиц, где узкие графы подписывают вертикально.
+    """
 
     number: int
     width: float
     height: float
     words: list[Word] = Field(default_factory=list)
+    rotated_words: list[Word] = Field(default_factory=list)
     h_rules: list[Rule] = Field(default_factory=list)
     v_rules: list[Rule] = Field(default_factory=list)
     stamp_words: list[Word] = Field(default_factory=list)

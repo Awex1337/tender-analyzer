@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pdfplumber
 
-from tender.pdf.clean import compact, layout_from_pdf_page
+from tender.pdf.clean import compact, layout_from_pdf_page, rotated_words
 from tender.pdf.layout import fix_mojibake
 from tender.pdf.row_split import has_quantity
 from tender.pdf.table import RawTable, find_tables
 
-__all__ = ["find_spec_pages", "is_spec_table", "may_have_spec"]
+__all__ = ["find_spec_pages", "is_spec_table", "may_have_spec", "page_may_have_spec"]
 
 #: Слова шапки, без которых таблица не разбирается: «наименование» и «количество».
 _HEADER_STEMS = ("наимен", "кол")
@@ -28,15 +28,19 @@ _SPEC_CAPTION_RE = re.compile(
     r"|ведомост\w*\s+(?:\w+\s+){0,2}?(?:материал|издели|элемент|конструкци|оборудовани|покрыти|стал)"
 )
 
+#: Прямое название спецификации: слова вроде «машинный зал» рядом с ним — место, а не вид таблицы.
+_SPEC_NAME_STEM = "спецификаци"
+
 #: Подпись или название листа похожих таблиц, которые поставкой не являются.
 _OTHER_CAPTION_RE = re.compile(
     r"потребност|машин|механизм|транспорт|инструмент|отход|выброс|загрязн|веществ"
-    r"|персонал|работающ|экспликаци|об[ъь]?[её]м\w*\s+(?:\w+\s+){0,3}?работ"
+    r"|персонал|работающ|экспликаци|строповк|оснастк|грузопод[ъь]?[её]м|об[ъь]?[её]м\w*\s+(?:\w+\s+){0,3}?работ"
 )
 
 #: Компактные куски шапки, которых в спецификации не бывает.
 _OTHER_HEADER_STEMS = (
-    "назначени", "областьприменени", "мощност", "грузопод", "отход", "опасност", "професси", "должност", "загрязн",
+    "назначени", "областьприменени", "мощност", "грузопод", "наименованиегруз", "массагруз",
+    "отход", "опасност", "професси", "должност", "загрязн",
 )
 
 #: Количество не в штуках поставки: «т/год», «чел.», «в смену».
@@ -58,6 +62,20 @@ def may_have_spec(text: str) -> bool:
     return all(stem in value for stem in _HEADER_STEMS)
 
 
+def page_may_have_spec(page: pdfplumber.page.Page, text: str) -> bool:
+    """То же для страницы: графа «Кол.» бывает подписана вертикально и в ``text`` не видна.
+
+    Args:
+        page: Страница pdfplumber.
+        text: Её обычный текст.
+    """
+    if may_have_spec(text):
+        return True
+    if _HEADER_STEMS[0] not in compact(fix_mojibake(text)):
+        return False
+    return may_have_spec(" ".join([text, *(word.text for word in rotated_words(page))]))
+
+
 def _header(table: RawTable, role: str) -> str:
     """Компактная форма ячейки шапки по роли; без роли — пустая строка."""
     index = table.roles.get(role)
@@ -77,13 +95,20 @@ def _has_data(table: RawTable) -> bool:
     )
 
 
+def _is_other(text: str) -> bool:
+    """True, когда название говорит о посторонней таблице: машины, отходы, штат."""
+    return _SPEC_NAME_STEM not in text and bool(_OTHER_CAPTION_RE.search(text))
+
+
 def is_spec_table(table: RawTable) -> bool:
     """True, когда таблица — спецификация или ведомость материалов.
 
     Форма шапки говорит сама за себя, если кроме названия и количества есть масса и
     позиция (обозначение) либо графа «Наименование и техническая характеристика».
     Прочим таблицам нужна подпись «Спецификация …» или «Ведомость материалов …».
-    Машины, отходы, штат и объёмы работ отсеиваются по подписи и шапке.
+    Под прямой подписью «Спецификация …» достаточно графы «Поз.».
+    Машины, отходы, штат и объёмы работ отсеиваются по подписи и шапке. Название листа
+    решает, только если своя подпись таблицы ничего не говорит.
 
     Args:
         table: Таблица листа с ролями колонок.
@@ -92,16 +117,22 @@ def is_spec_table(table: RawTable) -> bool:
     if "name" not in roles or "qty" not in roles:
         return False
 
-    title = f"{table.caption} {table.sheet_title}".lower()
+    caption, sheet_title = table.caption.lower(), (table.sheet_title or "").lower()
+    named = _SPEC_NAME_STEM in caption
     header = "".join(compact(cell) for cell in table.header)
-    if _OTHER_CAPTION_RE.search(title) or any(stem in header for stem in _OTHER_HEADER_STEMS):
+    if _is_other(caption) or (not _SPEC_CAPTION_RE.search(caption) and _is_other(sheet_title)):
+        return False
+    if any(stem in header for stem in _OTHER_HEADER_STEMS):
         return False
     if _OTHER_QTY_RE.search(_header(table, "qty")):
         return False
 
     by_form = "mass" in roles and ("mark" in roles or "pos" in roles)
     by_form = by_form or ("unit" in roles and _EQUIPMENT_NAME_STEM in _header(table, "name"))
-    by_caption = bool(_SPEC_CAPTION_RE.search(title)) and bool({"unit", "mass", "mark"} & set(roles))
+    by_caption = bool(_SPEC_CAPTION_RE.search(f"{caption} {sheet_title}")) and bool(
+        {"unit", "mass", "mark"} & set(roles)
+    )
+    by_caption = by_caption or (named and "pos" in roles)
     return (by_form or by_caption) and _has_data(table)
 
 

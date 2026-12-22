@@ -139,6 +139,15 @@ _ROW_LINE_TOL = 4.0
 #: Высота полосы подписи над заголовком таблицы, в пунктах.
 _CAPTION_BAND = 60.0
 
+#: Высота полосы, где ищется название «Спецификация …», если рядом с таблицей текста нет.
+_FAR_CAPTION_BAND = 150.0
+
+#: Название перечня: только его можно отнести к таблице на расстоянии.
+_FAR_CAPTION_RE = re.compile(r"спецификаци|ведомост")
+
+#: Боковые поля рамки листа: «Подп. и дата», «Взам. инв. №», «Согласовано».
+_SIDE_FIELD_RE = re.compile(r"подп|взам|инв\.?\s*№|согласован")
+
 #: Минимальная высота строки в пунктах: полосы тоньше отбрасываются.
 _MIN_ROW_HEIGHT = 2.0
 
@@ -328,12 +337,23 @@ def _v_rules_crossing(layout: PageLayout, band: tuple[float, float]) -> list[Rul
     ]
 
 
-def _band_words_of(layout: PageLayout, band: tuple[float, float]) -> list[Word]:
-    """Слова, целиком лежащие в полосе заголовка ``(top, bottom)``."""
+def _band_words_of(layout: PageLayout, band: tuple[float, float], turned: bool = True) -> list[Word]:
+    """Слова, целиком лежащие в полосе заголовка ``(top, bottom)``.
+
+    Args:
+        layout: Разметка листа.
+        band: Границы полосы заголовка.
+        turned: Брать ли вертикальные надписи: ими подписывают узкие графы.
+    """
     top, bottom = band
+    words = layout.words
+    if turned:
+        words = words + [
+            word for word in layout.rotated_words if not _SIDE_FIELD_RE.search(word.text.lower())
+        ]
     return [
         word
-        for word in layout.words
+        for word in words
         if word.top >= top - _RULE_EPS and word.bottom <= bottom + _RULE_EPS
     ]
 
@@ -510,7 +530,8 @@ def _band_words(
     Returns:
         Слова полосы заголовка слева направо.
     """
-    words = _band_words_of(layout, band)
+    # Без линий вертикальную надпись не отличить от размеров и подписей чертежа.
+    words = _band_words_of(layout, band, turned=len(v_rules) >= _MIN_V_RULES)
     if v_rules:
         left = min(rule.x0 for rule in v_rules)
         right = max(rule.x1 for rule in v_rules)
@@ -1236,6 +1257,9 @@ def _glue_cells(
 def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> str:
     """Подпись таблицы: слова в полосе :data:`_CAPTION_BAND` над заголовком.
 
+    Если полоса пустая, берётся ближайшая строка выше, но только название перечня
+    («Спецификация …», «Ведомость …») и не дальше :data:`_FAR_CAPTION_BAND`.
+
     Слова чужой таблицы (её область пересекается по x с этой) и слова самого
     заголовка в подпись не берутся.
 
@@ -1258,7 +1282,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         and rule.x1 > x0
     ]
     reference = min(above) if above else header_top
-    top = reference - _CAPTION_BAND
+    top = reference - _FAR_CAPTION_BAND
     words = [
         word
         for word in layout.words
@@ -1285,11 +1309,14 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
                 and word.x0 < other_x1
             )
         ]
+    near = [word for word in words if word.bottom >= reference - _CAPTION_BAND - _RULE_EPS]
     lines = [
         " ".join(word.text for word in sorted(line, key=lambda item: item.x0))
-        for line in group_lines(words, tol=_ROW_LINE_TOL)
+        for line in group_lines(near or words, tol=_ROW_LINE_TOL)
     ]
-    return _join_lines(lines)
+    if near:
+        return _join_lines(lines)
+    return lines[-1] if lines and _FAR_CAPTION_RE.search(lines[-1].lower()) else ""
 
 
 def _row_texts(

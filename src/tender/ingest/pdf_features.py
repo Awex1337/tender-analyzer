@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pdfplumber
 
-from tender.pdf.spec_pages import may_have_spec
+from tender.pdf.spec_pages import page_may_have_spec
 
 __all__ = [
     "CYRILLIC_MIN",
@@ -133,9 +133,12 @@ def analyze_pdf(path: Path) -> PdfFeatures:
         pdfplumber.PDFSyntaxError: Файл не является корректным PDF.
     """
     texts: list[str] = []
+    table_pages: list[int] = []
     with pdfplumber.open(path) as pdf:
-        for page in pdf.pages:
+        for number, page in enumerate(pdf.pages, start=1):
             texts.append(page.extract_text() or "")
+            if page_may_have_spec(page, texts[-1]):
+                table_pages.append(number)
 
     lengths = [sum(1 for char in text if not char.isspace()) for text in texts]
     pages = len(texts)
@@ -159,5 +162,5 @@ def analyze_pdf(path: Path) -> PdfFeatures:
         needs_encoding_fix=ratio is not None and ratio > MOJIBAKE_THRESHOLD,
         head=head,
         broken_text_pages=broken,
-        table_pages=[number for number, text in enumerate(texts, start=1) if may_have_spec(text)],
+        table_pages=table_pages,
     )

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
@@ -509,6 +509,19 @@ def _fix_line_words(line: list[Word]) -> list[Word]:
     return [Word(**{**word.model_dump(), "text": piece}) for word, piece in zip(line, pieces, strict=True)]
 
 
+#: Символы одной вертикальной строки: разница по x не больше, в пунктах.
+_ROTATED_LINE_TOL = 2.0
+
+#: Зазор между символами вертикальной строки, который считается пробелом, в долях кегля.
+_ROTATED_SPACE_SHARE = 0.25
+
+#: Зазор между соседними строками одной вертикальной надписи, в долях кегля.
+_ROTATED_LEADING = 0.8
+
+#: Наибольший наклон вертикального текста: доля от поворота ровно на 90°.
+_ROTATED_SLOPE = 0.05
+
+
 def _words_of(page: pdfplumber.page.Page) -> list[Word]:
     """Слова страницы с размером шрифта.
 
@@ -527,6 +540,119 @@ def _words_of(page: pdfplumber.page.Page) -> list[Word]:
         )
         for item in page.extract_words(extra_attrs=["size"], use_text_flow=True)
     ]
+
+
+def _rotated_lines(chars: list[dict[str, Any]], upwards: bool) -> list[Word]:
+    """Собрать символы, повёрнутые в одну сторону, в вертикальные строки.
+
+    Args:
+        chars: Символы одного направления.
+        upwards: True, когда текст читается снизу вверх.
+    """
+    columns: list[list[dict[str, Any]]] = []
+    for char in sorted(chars, key=lambda item: item["x0"]):
+        if columns and char["x0"] - columns[-1][0]["x0"] <= _ROTATED_LINE_TOL:
+            columns[-1].append(char)
+        else:
+            columns.append([char])
+
+    lines: list[Word] = []
+    for column in columns:
+        column.sort(key=lambda item: -item["bottom"] if upwards else item["top"])
+        runs: list[list[dict[str, Any]]] = []
+        for char in column:
+            previous = runs[-1][-1] if runs else None
+            gap = 0.0
+            if previous is not None:
+                gap = previous["top"] - char["bottom"] if upwards else char["top"] - previous["bottom"]
+            if previous is None or gap > char["size"]:
+                runs.append([char])
+                continue
+            # Пробел не всегда записан символом: заметный зазор тоже разделяет слова.
+            if gap > _ROTATED_SPACE_SHARE * char["size"]:
+                runs[-1].append({**char, "text": f" {char['text']}"})
+            else:
+                runs[-1].append(char)
+        for run in runs:
+            text = " ".join("".join(char["text"] for char in run).split())
+            if any(char.isalpha() for char in text):
+                lines.append(
+                    Word(
+                        text=fix_mojibake(text),
+                        x0=min(char["x0"] for char in run),
+                        x1=max(char["x1"] for char in run),
+                        top=min(char["top"] for char in run),
+                        bottom=max(char["bottom"] for char in run),
+                        size=run[0]["size"],
+                    )
+                )
+    # Строки одной надписи идут слева направо, если текст читается снизу вверх.
+    return sorted(lines, key=lambda word: word.x0 if upwards else -word.x0)
+
+
+def _same_label(first: Word, second: Word, v_rules: list[Rule]) -> bool:
+    """True, когда две вертикальные строки — одна надпись в одной ячейке."""
+    left, right = sorted((first, second), key=lambda word: word.x0)
+    size = max(first.size or 0.0, second.size or 0.0)
+    if right.x0 - left.x1 > _ROTATED_LEADING * size:
+        return False
+    top, bottom = max(first.top, second.top), min(first.bottom, second.bottom)
+    if bottom <= top:
+        return False
+    middle = (left.x0 + left.x1) / 2, (right.x0 + right.x1) / 2
+    return not any(
+        middle[0] < rule.x0 < middle[1] and rule.top < bottom and rule.bottom > top for rule in v_rules
+    )
+
+
+def rotated_words(page: pdfplumber.page.Page, v_rules: list[Rule] | None = None) -> list[Word]:
+    """Надписи страницы, повёрнутые на 90° в любую сторону, в порядке чтения.
+
+    Args:
+        page: Страница pdfplumber.
+        v_rules: Вертикальные линии: через них строки одной надписи не склеиваются.
+
+    Returns:
+        Надписи; многострочная надпись — одно слово с пробелами внутри.
+    """
+    if all(char["upright"] for char in page.chars):
+        return []
+    turned = page.filter(lambda obj: obj["object_type"] == _CHAR_TYPE and not obj["upright"])
+    chars = turned.dedupe_chars(tolerance=1).chars
+    labels: list[Word] = []
+    for upwards in (True, False):
+        # Наклонный текст (надписи вдоль трасс) в шапках не встречается.
+        side = [
+            char
+            for char in chars
+            if abs(char["matrix"][0]) < _ROTATED_SLOPE * abs(char["matrix"][1])
+            and (char["matrix"][1] > 0) is upwards
+        ]
+        merged: list[list[Word]] = []
+        for line in _rotated_lines(side, upwards):
+            for label in merged:
+                if _same_label(label[-1], line, v_rules or []):
+                    label.append(line)
+                    break
+            else:
+                merged.append([line])
+        labels.extend(_label_of(label) for label in merged)
+    return labels
+
+
+def _label_of(lines: list[Word]) -> Word:
+    """Одна надпись из вертикальных строк; перенос слова склеивается."""
+    text = ""
+    for line in lines:
+        text = text[:-1] + line.text if text.endswith("-") else f"{text} {line.text}".strip()
+    return Word(
+        text=text,
+        x0=min(line.x0 for line in lines),
+        x1=max(line.x1 for line in lines),
+        top=min(line.top for line in lines),
+        bottom=max(line.bottom for line in lines),
+        size=lines[0].size,
+    )
 
 
 def _rules_of(page: pdfplumber.page.Page) -> tuple[list[Rule], list[Rule]]:
@@ -553,7 +679,8 @@ def layout_from_pdf_page(
 ) -> PageLayout:
     """Разметка страницы pdfplumber: слова, линии, штамп и шифр листа.
 
-    Повёрнутые символы отбрасываются (боковые поля штампа читаются задом наперёд),
+    Повёрнутые символы в обычные слова не попадают (боковые поля штампа читаются задом
+    наперёд), а собираются отдельно (:func:`rotated_words`) для шапок таблиц;
     дублирующиеся символы объединяются, а текст всегда чинится строками целиком:
     :func:`~tender.pdf.layout.fix_mojibake` не меняет обычный кириллический и
     английский текст, поэтому починка безопасна для любой страницы.
@@ -584,6 +711,7 @@ def layout_from_pdf_page(
         width=page.width,
         height=page.height,
         words=info.content_words,
+        rotated_words=rotated_words(page, v_rules),
         h_rules=h_rules,
         v_rules=v_rules,
         stamp_words=info.stamp_words,

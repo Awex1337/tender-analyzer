@@ -1,0 +1,119 @@
+"""Правила отбора позиций, которые нужно проверить вручную.
+
+Модуль используется и выгрузкой в Excel, и будущим экраном проверки, поэтому
+общие признаки спорности собраны здесь в одном месте.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from tender.schema import Position
+
+__all__ = [
+    "NO_UNIT",
+    "CUSTOMER_NOTE",
+    "IGNORED_CHECK_FLAGS",
+    "CONFIDENCE_LIMIT",
+    "FLAG_TEXTS",
+    "QTY_CONFLICT_TEXT",
+    "NO_QUANTITY_TEXT",
+    "name_with_mark",
+    "unit_or_dash",
+    "note_text",
+    "first_source",
+    "sheet_page",
+    "quantity_variants",
+    "check_reasons",
+    "needs_check",
+]
+
+# Пустая единица измерения показывается длинным тире.
+NO_UNIT = "—"
+_CUSTOMER_NOTE = "оборудование Заказчика"
+
+# Флаги, которые не считаются признаком необходимости ручной проверки.
+IGNORED_CHECK_FLAGS = frozenset({"summed"})
+
+# Порог уверенности, ниже которого позиция попадает на лист «Проверка».
+CONFIDENCE_LIMIT = 0.6
+
+# Русские пояснения к флагам и расхождению количеств.
+FLAG_TEXTS: dict[str, str] = {
+    "node_multiplied": "количество умножено на число узлов",
+    "node_metal": "масса узла по чертежу",
+    "unit_default": "единица подставлена",
+    "category_llm": "категория от модели",
+    "units_differ": "в документах разные единицы",
+    "ocr": "прочитано со скана",
+    "not_in_supply": "возможно, не входит в поставку",
+    "other_sheets": "есть на других листах ВОР",
+}
+QTY_CONFLICT_TEXT = "количества в документах расходятся"
+NO_QUANTITY_TEXT = "количество не указано"
+
+
+def name_with_mark(position: Position) -> str:
+    """Наименование с маркой; марка не дублируется, если уже есть в наименовании."""
+    name = position.name.strip()
+    mark = (position.mark or "").strip()
+    if not mark or mark.lower() in name.lower():
+        return name
+    return f"{name} {mark}".strip()
+
+
+def unit_or_dash(position: Position) -> str:
+    """Единица измерения или длинное тире, если она не определена."""
+    return position.unit or position.unit_raw or NO_UNIT
+
+
+def note_text(position: Position) -> str:
+    """Примечание позиции; для оборудования Заказчика добавляется его пометка."""
+    parts = [position.note.strip()] if position.note and position.note.strip() else []
+    if position.customer_supplied:
+        parts.append(_CUSTOMER_NOTE)
+    return "; ".join(parts)
+
+
+def first_source(position: Position) -> Any:
+    """Первый источник позиции или ``None``, если источников нет."""
+    return position.sources[0] if position.sources else None
+
+
+def sheet_page(source: Any) -> str:
+    """«Лист / страница» источника: лист, страница или оба значения."""
+    if source is None:
+        return ""
+    sheet = source.sheet or ""
+    page = source.page
+    if sheet and page:
+        return f"{sheet} / стр. {page}"
+    return str(sheet or page or "")
+
+
+def quantity_variants(position: Position) -> str:
+    """Количества по источникам в виде ``файл: значение``."""
+    return "; ".join(f"{file}: {value}" for file, value in position.quantity_by_source.items())
+
+
+def check_reasons(position: Position) -> list[str]:
+    """Перечень причин попасть на лист «Проверка» для позиции."""
+    reasons: list[str] = []
+    if position.confidence is not None and position.confidence < CONFIDENCE_LIMIT:
+        reasons.append(f"уверенность {position.confidence:.2f}")
+    if position.qty_conflict:
+        reasons.append(QTY_CONFLICT_TEXT)
+    if position.quantity is None:
+        reasons.append(NO_QUANTITY_TEXT)
+    for flag in position.flags:
+        if flag in IGNORED_CHECK_FLAGS:
+            continue
+        reasons.append(FLAG_TEXTS.get(flag, flag))
+    return reasons
+
+
+def needs_check(position: Position) -> bool:
+    """Позиция требует ручной проверки: слабая уверенность, спор или значимый флаг."""
+    if check_reasons(position):
+        return True
+    return any(flag not in IGNORED_CHECK_FLAGS for flag in position.flags)

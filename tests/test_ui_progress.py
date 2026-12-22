@@ -75,6 +75,8 @@ def texts(at: AppTest) -> list[str]:
             *at.subheader,
             *at.markdown,
             *at.caption,
+            *at.error,
+            *at.progress,
         ]
     ]
 

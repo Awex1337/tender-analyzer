@@ -13,7 +13,7 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel
 
@@ -26,6 +26,8 @@ ALL_STEPS: list[Step] = ["ingest", "extract", "assemble"]
 
 BEAT_NAME = "worker.json"
 BEAT_KEYS = ("pid", "time")
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class Job(BaseModel):
@@ -71,7 +73,7 @@ def _write_json(path: Path, payload: BaseModel | dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def _read_json(path: Path, model: type[T]) -> T:
+def _read_json(path: Path, model: type[ModelT]) -> ModelT:
     """Прочитать JSON-файл и проверить его моделью."""
     return model.model_validate(json.loads(path.read_text(encoding="utf-8")))
 

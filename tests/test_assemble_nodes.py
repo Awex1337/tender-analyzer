@@ -1,0 +1,186 @@
+"""Тесты узловых конструкций: умножение строк, агрегация металла и отклонение заголовков."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tender.assemble.nodes import apply_nodes
+from tender.schema import Category, Position, SourceRef
+
+FILE = "TECH/1.pdf"
+
+
+def make_position(
+    name: str,
+    *,
+    quantity: float | None = 1.0,
+    unit: str | None = "шт",
+    page: int | None = 1,
+    table: int | None = 1,
+    characteristics: str | None = None,
+    **kwargs: object,
+) -> Position:
+    """Позиция перечня с источником на странице PDF."""
+    sources = []
+    if page is not None and table is not None:
+        sources = [SourceRef(file=FILE, page=page, table=table)]
+    return Position(
+        name=name,
+        quantity=quantity,
+        unit=unit,
+        characteristics=characteristics,
+        sources=sources,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def page_one() -> list[Position]:
+    """Страница 1: «Рама Р-1» 8 шт."""
+    return [make_position("Рама Р-1", quantity=8.0)]
+
+
+def page_two(mass: float | None = 50.0) -> list[Position]:
+    """Страница 2: заголовок узла и строки metal/крепёж/итог."""
+    heading = make_position(
+        "Рама Р-1",
+        quantity=None,
+        unit=None,
+        page=2,
+        characteristics=f"Масса кг: {mass:g}" if mass is not None else None,
+    )
+    return [
+        heading,
+        make_position("Лист", quantity=3.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Швеллер", quantity=2.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Болт", quantity=4.0, page=2),
+        make_position("Песок, итого объем", quantity=40.0, unit="м3", page=2),
+    ]
+
+
+def test_node_code_ignores_decimal_suffix() -> None:
+    """«Брус Б-1,6» не даёт код узла, «Рама Р-1» — даёт."""
+    assert apply_nodes([make_position("Брус Б-1,6", quantity=6.0)])[0][0].quantity == 6.0
+
+
+def test_metal_aggregation() -> None:
+    """Строки металла уходят в NodeDetail, заголовок становится «Металл для: …»."""
+    kept, rejected, details = apply_nodes(page_one() + page_two())
+
+    assert [p.name for p in kept] == [
+        "Рама Р-1",
+        "Металл для: Рама Р-1",
+        "Болт",
+        "Песок, итого объем",
+    ]
+
+    metal = kept[1]
+    assert metal.quantity == 400.0
+    assert metal.unit == "кг"
+    assert metal.category == Category.MATERIAL
+    assert "node_metal" in metal.flags
+    assert metal.sources == [SourceRef(file=FILE, page=2, table=1)]
+
+    bolt = kept[2]
+    assert bolt.quantity == 32.0
+    assert "node_multiplied" in bolt.flags
+    assert bolt.note == "на узел р-1: 4 × 8"
+
+    assert kept[3].quantity == 40.0
+
+    assert [d.node for d in details] == ["Рама Р-1", "Рама Р-1"]
+    assert [d.position.name for d in details] == ["Лист", "Швеллер"]
+    assert [d.position.quantity for d in details] == [3.0, 2.0]
+    assert [d.count for d in details] == [8.0, 8.0]
+
+    assert [r.position.name for r in rejected] == []
+
+
+def test_mismatched_mass_keeps_rows_and_rejects_heading() -> None:
+    """Масса заголовка 70 не сходится: строки умножены, заголовок отклонён."""
+    kept, rejected, details = apply_nodes(page_one() + page_two(mass=70.0))
+
+    assert [p.name for p in kept] == [
+        "Рама Р-1",
+        "Лист",
+        "Швеллер",
+        "Болт",
+        "Песок, итого объем",
+    ]
+    assert kept[1].quantity == 24.0
+    assert kept[2].quantity == 16.0
+    assert kept[1].note == "масса узла не сошлась"
+    assert kept[2].note == "масса узла не сошлась"
+    assert kept[3].quantity == 32.0
+    assert kept[4].quantity == 40.0
+
+    assert [r.position.name for r in rejected] == ["Рама Р-1"]
+    assert rejected[0].reason == "заголовок узла"
+    assert details == []
+
+
+def test_page_without_headings_unchanged() -> None:
+    """Страница без заголовков остаётся без изменений."""
+    rows = [
+        make_position("Лист", quantity=3.0, page=1),
+        make_position("Болт", quantity=4.0, page=1),
+    ]
+    kept, rejected, details = apply_nodes(rows)
+
+    assert kept == rows
+    assert rejected == []
+    assert details == []
+
+
+def test_node_continues_in_next_table_of_same_page() -> None:
+    """Заголовок и строки в разных таблицах одной страницы обрабатываются вместе."""
+    rows = [
+        make_position("Рама Р-1", quantity=8.0, page=1, table=1),
+        make_position("Рама Р-1", quantity=None, unit=None, page=2, table=1),
+        make_position("Лист", quantity=3.0, page=2, table=1),
+        make_position("Швеллер", quantity=2.0, page=2, table=2),
+    ]
+    kept, rejected, details = apply_nodes(rows)
+
+    assert [p.name for p in kept] == ["Рама Р-1", "Лист", "Швеллер"]
+    assert kept[1].quantity == 24.0
+    assert kept[2].quantity == 16.0
+    assert [d.position.name for d in details] == []
+    assert [r.position.name for r in rejected] == ["Рама Р-1"]
+
+
+def test_positions_without_sources_are_untouched() -> None:
+    """Позиции без источников и без таблицы не попадают в страницу PDF."""
+    rows = [
+        make_position("Рама Р-1", quantity=8.0, page=None, table=None),
+        make_position("Рама Р-1", quantity=None, unit=None, page=None, table=None),
+        make_position("Лист", quantity=3.0, page=1, table=None),
+    ]
+    kept, rejected, details = apply_nodes(rows)
+
+    assert kept == rows
+    assert rejected == []
+    assert details == []
+
+
+def test_input_positions_are_not_modified() -> None:
+    """Входные позиции не мутируются."""
+    rows = page_one() + page_two()
+    snapshot = [p.model_dump() for p in rows]
+    apply_nodes(rows)
+    assert [p.model_dump() for p in rows] == snapshot
+
+
+def test_quantity_rounding() -> None:
+    """Количество округляется не грубее шести знаков."""
+    rows = [
+        make_position("Рама Р-1", quantity=3.0, page=1),
+        make_position("Лист", quantity=0.0000004, page=2),
+    ]
+    kept, _, _ = apply_nodes(rows)
+    assert kept[1].quantity == 0.000001
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

@@ -131,6 +131,8 @@ class BenchTender:
     ocr_dpi: int = 0
     ocr_psm: int = 0
     error: str = ""
+    #: Предыдущий прогон того же тендера с той же моделью и настройками OCR.
+    previous: BenchRow | None = None
 
 
 @dataclass(slots=True)
@@ -613,21 +615,13 @@ def run_bench(
             print(f"{slug}: ошибка: {item.error}")
 
     rows = [_csv_row(item, date, tag, commit) for item in result.rows]
+    # Предупреждения собираются до записи журнала: иначе предыдущим прогоном
+    # становится только что дописанная строка и прогон сравнивается с собой.
     warnings = []
-    for row, item in zip(rows, result.rows):
-        if item.error:
+    for item in result.rows:
+        if item.error or item.previous is None:
             continue
-        cells = dict(zip(CSV_HEADER, row))
-        previous = bench_history(
-            item.tender,
-            cells["model"],
-            cells["ocr"],
-            int(cells["ocr_dpi"] or 0),
-            int(cells["ocr_psm"] or 0),
-        )
-        if previous is None:
-            continue
-        warning = regression_warning(item.tender, previous, item.report)
+        warning = regression_warning(item.tender, item.previous, item.report)
         if warning:
             warnings.append(warning)
 
@@ -657,7 +651,15 @@ def _run_one(
     log_path = wd / "logs" / LLM_LOG_NAME
     offset = _log_offset(log_path)
     started = time.monotonic()
-    previous = bench_history(slug, item.model, item.ocr, dpi, psm)
+    # Предыдущий прогон ищется по тем же настройкам, что попадут в строку журнала:
+    # без LLM модель пустая, без разбора пакета OCR не используется.
+    item.previous = bench_history(
+        slug,
+        "" if no_llm else item.model,
+        _OCR_OFF if assemble_only else item.ocr,
+        dpi,
+        psm,
+    )
 
     llm: Any = None
     ocr: Any = None

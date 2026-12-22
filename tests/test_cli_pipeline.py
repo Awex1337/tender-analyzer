@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tender.assemble import pipeline
+from tender.cli import main
 from tender.schema import Position, PositionList, SourceRef, load_positions, save_positions
 
 

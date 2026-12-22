@@ -160,7 +160,8 @@ def test_selection_shows_position_name(app: tuple[AppTest, Path]) -> None:
     at.run()
     assert not at.exception
     assert [element.value for element in at.subheader] == [
-        name_with_mark(_positions()[1])
+        "Правка строки",
+        name_with_mark(_positions()[1]),
     ]
 
 

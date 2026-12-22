@@ -229,7 +229,13 @@ def test_existing_note_is_kept() -> None:
     """Заметка строки сохраняется: текст об узле дописывается через «; »."""
     rows = [
         make_position("Рама Р-1", quantity=2.0, page=1),
-        make_position("Рама Р-1", quantity=None, unit=None, page=2),
+        make_position(
+            "Рама Р-1",
+            quantity=None,
+            unit=None,
+            page=2,
+            characteristics="Масса кг: 50",
+        ),
         make_position("Болт", quantity=4.0, page=2, note="оцинк."),
     ]
     kept, _, _ = apply_nodes(rows)

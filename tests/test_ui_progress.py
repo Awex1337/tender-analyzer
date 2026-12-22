@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from tender.config import work_dir
 from tender.jobs.queue import (
     JobStatus,
     beat,
@@ -17,7 +18,6 @@ from tender.jobs.queue import (
     write_status,
 )
 from tender.ui.progress import elapsed, log_tail
-from tender.config import work_dir
 
 # Слаг тендера, который создают тесты.
 _SLUG = "test-tender"
@@ -110,9 +110,9 @@ def test_running_status_shows_progress_and_stop_button(data_dir: Path) -> None:
 
     at = open_progress(data_dir, slug)
     assert not at.exception
-    # У ``st.progress`` подпись лежит в ``text``, а ``value`` — это доля прогресса.
+    # У ``st.progress`` подпись лежит в ``text``, а ``value`` — это проценты (0..100).
     assert at.progress[0].text == "Документ 2 из 5: Документ 2"
-    assert at.progress[0].value == pytest.approx(0.4)
+    assert at.progress[0].value == 40
 
     at.button(key="job-stop").click().run()
     assert not at.exception

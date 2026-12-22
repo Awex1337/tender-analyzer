@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, Field
 
@@ -31,7 +31,7 @@ from tender.schema import Position, PositionList, SourceRef, save_positions
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
 
-__all__ = ["ExtractSummary", "NoInventoryError", "run_extract"]
+__all__ = ["ExtractSummary", "NoInventoryError", "is_supported", "run_extract"]
 
 # Имена файлов результатов в рабочем каталоге тендера.
 INVENTORY_NAME = "inventory.json"
@@ -133,6 +133,19 @@ def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
     if doc_type is DocType.QUESTIONNAIRE and ext in _PDF_EXTS:
         return lambda doc, path, llm: questionnaire.extract(doc, path, llm, ocr=ocr)
     return None
+
+
+def is_supported(doc_type: DocType, ext: str) -> bool:
+    """Разбирается ли документ такого типа с таким расширением.
+
+    Args:
+        doc_type: Тип документа из описи.
+        ext: Расширение пути документа.
+
+    Returns:
+        ``True``, если для пары «тип, расширение» есть экстрактор.
+    """
+    return _extractor(doc_type, ext) is not None
 
 
 def _source_key(source: SourceRef) -> tuple[str, str | None, int | None, int | None, int | None]:
@@ -277,6 +290,7 @@ def run_extract(
     llm: LLMClient | None = None,
     only: str | None = None,
     ocr: Any = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> ExtractSummary:
     """Разобрать все релевантные документы пакета тендера ``slug``.
 
@@ -286,6 +300,8 @@ def run_extract(
         only: Путь документа (как в описи), который нужно разобрать; остальные
             пропускаются.
         ocr: OCR для страниц-сканов (:class:`tender.pdf.ocr.CachedOcr`) или ``None``.
+        on_progress: Вызывается перед разбором каждого документа: номер документа
+            (с 1), общее число разбираемых документов и путь документа.
 
     Returns:
         :class:`ExtractSummary` с перечнем позиций, отчётом и путями файлов.
@@ -302,6 +318,11 @@ def run_extract(
     inventory: Inventory = load_inventory(inventory_path)
     files_dir = wd / "files"
 
+    # Документы, которые действительно разбираются: они и дают знаменатель прогресса.
+    todo = [doc for doc in inventory.documents if doc.relevant and (only is None or doc.path == only)]
+    total = len(todo)
+    done = 0
+
     summary = ExtractSummary()
     positions: list[Position] = []
     works: list[WorkItem] = []
@@ -315,6 +336,12 @@ def run_extract(
             continue
         if not doc.relevant:
             continue
+        if only is not None and doc.path != only:
+            continue
+
+        done += 1
+        if on_progress is not None:
+            on_progress(done, total, doc.path)
 
         ext = _suffix(doc.path)
         extractor = _extractor(doc.doc_type, ext, ocr)

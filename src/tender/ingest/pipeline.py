@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from tender.ingest.classify import RULES_VERSION, classify, is_relevant
 from tender.ingest.convert import ConversionResult, convert_all
 from tender.ingest.dedup import mark_answer_books, mark_duplicates
+from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import (
     DocType,
     DocumentRecord,
@@ -26,6 +27,7 @@ from tender.ingest.inventory import (
     save_inventory,
     sha256_file,
 )
+from tender.ingest.names import is_service_path
 from tender.ingest.overrides import apply_overrides, load_overrides
 from tender.ingest.pdf_features import analyze_pdf
 from tender.ingest.textinfo import extract_head
@@ -125,6 +127,8 @@ def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list
             continue
 
         rel = _relative(files, candidate)
+        if is_service_path(rel):
+            continue
         ext = candidate.suffix.lower()
         record = DocumentRecord(
             path=rel,
@@ -133,6 +137,9 @@ def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list
             sha256=sha256_file(candidate),
         )
 
+        unreadable = unreadable_text(rel)
+        if unreadable is not None:
+            record.warnings.append(unreadable)
         if ext in ARCHIVE_EXTS:
             record.warnings.extend(arch_warn.get(rel, []))
         if ext == ".pdf":
@@ -205,6 +212,9 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         ValueError: ``work_dir`` лежит внутри ``raw_dir``.
         UnpackError: Превышен лимит объёма распаковки архивов.
     """
+    # Импорт внутри функции: пакет ingest не должен зависеть от extract при загрузке.
+    from tender.extract.run import is_supported
+
     raw = Path(raw_dir)
     work = Path(work_dir)
     inv_path = work / _INVENTORY_NAME
@@ -230,8 +240,11 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     _apply_conversions(records, conversions)
 
     found = mark_answer_books(records, files)
-    mark_duplicates(records)
     _classify_records(records, heads)
+    mark_duplicates(
+        records,
+        lambda record: is_relevant(record.doc_type) and is_supported(record.doc_type, record.ext),
+    )
     _mark_relevant(records)
 
     inv = Inventory(

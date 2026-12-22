@@ -14,6 +14,9 @@ from tender.schema import Category, Position, PositionList, SourceRef
 # Worksheet that stores the reference estimate.
 SHEET_NAME = "Мат"
 
+# Имя листа книги сметчика: «Мат», «Мат (2)», «Мат_изм», но не «Материалы».
+_MAT_SHEET_RE = re.compile(r"мат(?![а-яё])")
+
 # Column offsets inside the ``B..I`` slice returned by ``iter_rows``:
 # B=0 number, C=1 name, D=2 unit, E=3 quantity, I=7 price with VAT or note.
 COL_NAME = 1
@@ -40,6 +43,30 @@ def _cell(row: tuple[Any, ...], index: int) -> Any:
     return row[index] if len(row) > index else None
 
 
+def mat_sheets(names: list[str]) -> list[str]:
+    """Листы книги сметчика среди ``names`` в исходном порядке.
+
+    Подходят «Мат» в любом регистре и его варианты с номером или пометкой;
+    «Материалы» — обычный лист ведомости.
+    """
+    return [name for name in names if _MAT_SHEET_RE.match(name.strip().lower())]
+
+
+def _choose_sheet(names: list[str], file_name: str) -> str:
+    """Имя листа с позициями: точный «Мат», иначе единственный похожий."""
+    if SHEET_NAME in names:
+        return SHEET_NAME
+    found = mat_sheets(names)
+    if not found:
+        raise ValueError(f"Лист «{SHEET_NAME}» не найден в книге {file_name}")
+    if len(found) > 1:
+        raise ValueError(
+            f"В книге {file_name} несколько листов «{SHEET_NAME}»: {', '.join(found)}. "
+            f"Оставьте один или назовите нужный «{SHEET_NAME}»"
+        )
+    return found[0]
+
+
 def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
     """Read the reference estimate from the «Мат» sheet of ``xlsx_path``.
 
@@ -50,10 +77,8 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
     source = Path(xlsx_path)
     book = openpyxl.load_workbook(source, data_only=True, read_only=True)
     try:
-        if SHEET_NAME not in book.sheetnames:
-            raise ValueError(f"Лист «{SHEET_NAME}» не найден в книге {source.name}")
-
-        sheet = book[SHEET_NAME]
+        sheet_name = _choose_sheet(book.sheetnames, source.name)
+        sheet = book[sheet_name]
         positions: list[Position] = []
         group: str | None = None
         section: str | None = None
@@ -131,7 +156,7 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
                     sources=[
                         SourceRef(
                             file=source.name,
-                            sheet=SHEET_NAME,
+                            sheet=sheet_name,
                             row=row_number,
                             snippet=text[:300],
                         )

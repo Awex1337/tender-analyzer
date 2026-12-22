@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from rapidfuzz.fuzz import ratio, token_set_ratio
@@ -38,6 +40,14 @@ _LEADING_JUNK_RE = r"^[\d\s.]+"
 
 # Символы, заменяемые на обычный пробел при нормализации.
 _SPACE_LIKE = ("_", "\u00a0")
+
+# Числа, слова и ведущий номер имени: по ним различаются похожие документы.
+_NUMBER_RE = re.compile(r"\d+")
+_WORD_RE = re.compile(r"[a-zа-я]+")
+_LEADING_NUMBER_RE = re.compile(r"[\d\s.]*")
+
+# Проверка «программа разберёт этот документ».
+_Useful = Callable[[DocumentRecord], bool]
 
 
 def norm_name(s: str) -> str:
@@ -101,13 +111,56 @@ def _names_similar(left: str, right: str) -> bool:
     return token_set_ratio(left, right) >= _NAME_TOKEN_SET_MIN
 
 
-def _sort_key(record: DocumentRecord) -> tuple[int, int, str]:
-    """Ключ предпочтительности: формат, затем длина пути, затем путь по алфавиту."""
-    return (format_rank(record), len(record.path), record.path)
+def _numbers(text: str) -> list[int]:
+    """Числа текста по возрастанию; «02» и «2» — одно число."""
+    return sorted(int(number) for number in _NUMBER_RE.findall(text))
 
 
-def _mark_same_hash(records: list[DocumentRecord]) -> None:
-    """Пометить записи с одинаковым хешем: выживает первая по пути."""
+def _leading_numbers(path: str) -> list[int]:
+    """Числа ведущего номера имени: «1.2 План» -> [1, 2]."""
+    match = _LEADING_NUMBER_RE.match(norm_name(PurePosixPath(path).stem))
+    return _numbers(match.group()) if match else []
+
+
+def _both_differ(left: list[int], right: list[int]) -> bool:
+    """True, когда числа есть с обеих сторон и они разные."""
+    return bool(left and right and left != right)
+
+
+def _different_documents(first: str, second: str) -> bool:
+    """True, когда пути с похожими именами ведут к разным документам.
+
+    Разные номера в именах («Чертеж 1» и «Чертеж 2»), разные ведущие номера,
+    разные номера папок («Том 1» и «Том 2») или по своему слову в каждом имени
+    («ТТ» и «ТН»). Номер только с одной стороны у ведущих номеров и папок
+    различием не считается.
+
+    Args:
+        first: Путь первой записи описи.
+        second: Путь второй записи описи.
+
+    Returns:
+        True для разных документов.
+    """
+    left, right = dup_stem(first), dup_stem(second)
+    if _numbers(left) != _numbers(right):
+        return True
+    if _both_differ(_leading_numbers(first), _leading_numbers(second)):
+        return True
+    folders = [_numbers(str(PurePosixPath(path).parent)) for path in (first, second)]
+    if _both_differ(*folders):
+        return True
+    left_words, right_words = set(_WORD_RE.findall(left)), set(_WORD_RE.findall(right))
+    return bool(left_words - right_words and right_words - left_words)
+
+
+def _sort_key(record: DocumentRecord, useful: _Useful) -> tuple[bool, int, int, str]:
+    """Ключ предпочтительности: разбирается ли документ, формат, длина пути, путь."""
+    return (not useful(record), format_rank(record), len(record.path), record.path)
+
+
+def _mark_same_hash(records: list[DocumentRecord], useful: _Useful) -> None:
+    """Пометить записи с одинаковым хешем: выживает разбираемая, затем первая по пути."""
     by_hash: dict[str, list[DocumentRecord]] = {}
     for record in records:
         by_hash.setdefault(record.sha256, []).append(record)
@@ -115,7 +168,7 @@ def _mark_same_hash(records: list[DocumentRecord]) -> None:
     for group in by_hash.values():
         if len(group) < 2:
             continue
-        group.sort(key=lambda record: record.path)
+        group.sort(key=lambda record: (not useful(record), record.path))
         keeper = group[0]
         for record in group[1:]:
             record.duplicate_of = keeper.path
@@ -137,8 +190,8 @@ def _candidates(records: list[DocumentRecord]) -> list[DocumentRecord]:
     return sorted(found, key=lambda record: record.path)
 
 
-def _mark_same_doc_other_format(records: list[DocumentRecord]) -> None:
-    """Пометить один документ в двух форматах: выживает запись лучшего формата."""
+def _mark_same_doc_other_format(records: list[DocumentRecord], useful: _Useful) -> None:
+    """Пометить один документ в двух форматах: выживает разбираемый, затем лучший формат."""
     pending = _candidates(records)
 
     for idx, first in enumerate(pending):
@@ -153,10 +206,10 @@ def _mark_same_doc_other_format(records: list[DocumentRecord]) -> None:
                 continue
             if not _names_similar(first_stem, dup_stem(second.path)):
                 continue
+            if _different_documents(first.path, second.path):
+                continue
 
-            keeper, loser = (
-                (first, second) if _sort_key(first) < _sort_key(second) else (second, first)
-            )
+            keeper, loser = sorted((first, second), key=lambda record: _sort_key(record, useful))
             loser.duplicate_of = keeper.path
             loser.duplicate_reason = "same_doc_other_format"
             loser.relevant = False
@@ -164,21 +217,27 @@ def _mark_same_doc_other_format(records: list[DocumentRecord]) -> None:
                 break
 
 
-def mark_duplicates(records: list[DocumentRecord]) -> None:
+def mark_duplicates(records: list[DocumentRecord], useful: _Useful | None = None) -> None:
     """Пометить дубли в ``records`` на месте: сначала по хешу, затем по формату.
+
+    В обоих проходах сначала выигрывает запись, которую программа разберёт
+    (``useful``): иначе из двух копий осталась бы та, что в перечень не попадёт.
 
     В первом проходе выигрывает запись с минимальным ``path`` среди записей с
     одинаковым ``sha256``. Во втором проходе сравниваются только исходники
     (без ``converted_to``), не архивы и не книги расчёта, с нормализованным
     именем длиной не менее :data:`_MIN_STEM_LEN` символов и разными расширениями;
     выигрывает запись с меньшим :func:`format_rank`, при равенстве — с более
-    коротким ``path``.
+    коротким ``path``. Похожие имена с разными номерами — разные документы.
 
     Args:
         records: Записи описи; меняются на месте.
+        useful: Разберёт ли программа документ; ``None`` — считать все равными.
+            Типы записей к этому времени должны быть определены.
     """
-    _mark_same_hash(records)
-    _mark_same_doc_other_format(records)
+    check: _Useful = useful if useful is not None else (lambda _record: True)
+    _mark_same_hash(records, check)
+    _mark_same_doc_other_format(records, check)
 
 
 def mark_answer_books(records: list[DocumentRecord], files_dir: Path) -> bool:

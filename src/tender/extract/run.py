@@ -24,6 +24,7 @@ from tender.extract.base import ExtractResult, HardCell, MachineItem, WorkItem
 from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.llm_cells import extract_hard_cells, write_unparsed
 from tender.extract.vor_xlsx import extract as extract_vor
+from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, Inventory, load_inventory
 from tender.normalize import norm_text
 from tender.schema import Position, PositionList, SourceRef, save_positions
@@ -96,6 +97,12 @@ def _suffix(doc_path: str) -> str:
     """Расширение пути документа в нижнем регистре, всегда с точкой."""
     suffix = Path(doc_path).suffix.lower()
     return suffix if suffix.startswith(".") else f".{suffix}" if suffix else ""
+
+
+def _with_path(path: str, warning: str) -> str:
+    """Предупреждение с путём документа в начале; повторно путь не добавляется."""
+    prefix = f"{path}: "
+    return warning if warning.startswith(prefix) else prefix + warning
 
 
 def _merge_results(first: ExtractResult, second: ExtractResult) -> ExtractResult:
@@ -331,6 +338,12 @@ def run_extract(
     dismantled: list[Position] = []
     report_rows: list[list[str]] = []
 
+    if only is None:
+        for doc in inventory.documents:
+            unreadable = unreadable_text(doc.path)
+            if unreadable is not None:
+                summary.warnings.append(_with_path(doc.path, unreadable))
+
     for doc in inventory.documents:
         if only is not None and doc.path != only:
             continue
@@ -347,6 +360,10 @@ def run_extract(
         extractor = _extractor(doc.doc_type, ext, ocr)
         if extractor is None:
             summary.report.append(f"{doc.path}: {_UNSUPPORTED}")
+            if unreadable_text(doc.path) is None:
+                summary.warnings.append(
+                    f"{doc.path}: участвует, но не разбирается: {doc.doc_type.value}, {ext}"
+                )
             continue
 
         doc_started = time.perf_counter()
@@ -356,12 +373,12 @@ def run_extract(
             summary.warnings.append(f"{doc.path}: ошибка извлечения: {error}")
             continue
 
-        summary.warnings.extend(result.warnings)
+        summary.warnings.extend(_with_path(doc.path, text) for text in result.warnings)
         summary.hard_cells += len(result.hard_cells)
 
         cells = extract_hard_cells(result.hard_cells, llm)
         summary.llm_calls += cells.calls
-        summary.warnings.extend(cells.warnings)
+        summary.warnings.extend(_with_path(doc.path, text) for text in cells.warnings)
         unparsed.extend(cells.unparsed)
 
         doc_positions = _dedup([*result.positions, *cells.positions])

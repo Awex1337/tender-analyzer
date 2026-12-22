@@ -13,13 +13,12 @@ import openpyxl
 import pdfplumber
 from docx import Document
 
+from tender.gold import mat_sheets
+
 __all__ = ["extract_head", "is_answer_book", "xlsx_sheet_names"]
 
 # Расширения книг расчёта: лист «Мат» ищется только в них.
 _BOOK_EXTS = frozenset({".xlsx", ".xlsm"})
-
-# Префиксы листа эталонной сметы; регистр важен, поэтому варианты перечислены явно.
-_MAT_PREFIXES = ("Мат", "мат")
 
 # Сколько строк каждого листа книги читать при извлечении головы.
 _MAX_ROWS = 40
@@ -60,14 +59,12 @@ def is_answer_book(path: Path) -> bool:
         path: Путь к любому файлу пакета тендера.
 
     Returns:
-        True при расширении книги и листе с именем, начинающимся с «Мат».
+        True при расширении книги и листе «Мат» (правило :func:`tender.gold.mat_sheets`).
     """
     target = Path(path)
     if target.suffix.lower() not in _BOOK_EXTS:
         return False
-    return any(
-        name.startswith(_MAT_PREFIXES) for name in xlsx_sheet_names(target)
-    )
+    return bool(mat_sheets(xlsx_sheet_names(target)))
 
 
 def _docx_head(path: Path) -> str:

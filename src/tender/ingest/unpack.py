@@ -1,9 +1,10 @@
 """Распаковка архивов пакета тендера в рабочую папку ``files/``.
 
-Модуль работает только на стандартной библиотеке: ``zipfile`` для ZIP-архивов и
+Модуль работает на стандартной библиотеке: ``zipfile`` для ZIP-архивов и
 внешние утилиты ``unar``/``7z`` (через :mod:`subprocess`) для RAR и 7Z. Имена
-файлов внутри ZIP починяются (cp866, ``#UXXXX``), небезопасные пути и служебные
-файлы Office отбрасываются, суммарный объём распаковки ограничен.
+файлов внутри ZIP починяются (UTF-8, cp866, ``#UXXXX``) и сокращаются до предела
+Linux, небезопасные пути и служебные файлы отбрасываются, суммарный объём
+распаковки ограничен. Повреждённый или зашифрованный файл не мешает остальным.
 """
 
 from __future__ import annotations
@@ -12,7 +13,10 @@ import re
 import shutil
 import subprocess
 import zipfile
+import zlib
 from pathlib import Path
+
+from tender.ingest.names import decode_zip_name, is_service_path, shorten_name
 
 __all__ = [
     "ARCHIVE_EXTS",
@@ -33,8 +37,13 @@ UNPACKED_SUFFIX = "__unpacked"
 # Таймаут внешней утилиты распаковки, секунд.
 _EXTERNAL_TIMEOUT = 600
 
-# Суффиксы, по которым определяется папка внутри ZIP-архива.
-_DIR_SUFFIXES = ("/", "\\")
+# Отметки записи ZIP: имя в UTF-8 и шифрование паролем.
+_UTF8_FLAG = 0x800
+_ENCRYPTED_FLAG = 0x1
+
+# Ошибки одного файла архива: они не мешают распаковать остальные.
+_DAMAGED_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError)
+_ENTRY_ERRORS = (*_DAMAGED_ERRORS, RuntimeError, NotImplementedError, OSError)
 
 # Служебные файлы Office: временные файлы и файлы блокировок LibreOffice.
 _OFFICE_TEMP_PREFIXES = ("~$", ".~lock")
@@ -139,6 +148,23 @@ def _dir_size(target: Path) -> int:
     )
 
 
+def _entry_name(info: zipfile.ZipInfo) -> str:
+    """Имя записи ZIP с верной кодировкой и прямыми слэшами."""
+    utf8 = bool(info.flag_bits & _UTF8_FLAG)
+    # Без отметки UTF-8 zipfile читает имя как cp437: обратная запись даёт исходные байты.
+    raw = info.orig_filename.encode("utf-8" if utf8 else "cp437")
+    return fix_zip_name(decode_zip_name(raw, utf8, info.extra), _UTF8_FLAG)
+
+
+def _entry_error(info: zipfile.ZipInfo, error: Exception) -> str:
+    """Понятная причина, по которой файл архива не распакован."""
+    if info.flag_bits & _ENCRYPTED_FLAG:
+        return "нужен пароль"
+    if isinstance(error, _DAMAGED_ERRORS):
+        return "файл повреждён"
+    return str(error)
+
+
 def _unpack_zip(
     archive: Path, target: Path, total: int, max_total_bytes: int
 ) -> tuple[int, list[str]]:
@@ -151,22 +177,33 @@ def _unpack_zip(
 
     with stream:
         for info in stream.infolist():
-            name = fix_zip_name(info.filename, info.flag_bits)
-
-            if name.endswith(_DIR_SUFFIXES):
-                (target / name).mkdir(parents=True, exist_ok=True)
-                continue
+            name = _entry_name(info)
+            # Проверка стоит до создания папок: запись «../../x/» создала бы их снаружи.
             if is_unsafe_path(name):
                 warnings.append(f"пропущен небезопасный путь: {name}")
                 continue
-            if is_office_temp(name):
+            if is_office_temp(name) or is_service_path(name):
                 continue
 
-            total = _add_bytes(total, info.file_size, max_total_bytes)
-            member = target / name
-            member.parent.mkdir(parents=True, exist_ok=True)
-            with stream.open(info) as source, member.open("wb") as sink:
-                shutil.copyfileobj(source, sink)
+            short = "/".join(shorten_name(part) for part in name.split("/"))
+            if short != name:
+                warnings.append(f"имя сокращено: {name}")
+            member = target / short
+            is_folder = name.endswith("/")
+            if not is_folder:
+                total = _add_bytes(total, info.file_size, max_total_bytes)
+
+            try:
+                if is_folder:
+                    member.mkdir(parents=True, exist_ok=True)
+                    continue
+                member.parent.mkdir(parents=True, exist_ok=True)
+                with stream.open(info) as source, member.open("wb") as sink:
+                    shutil.copyfileobj(source, sink)
+            except _ENTRY_ERRORS as error:
+                warnings.append(f"не распакован: {name}: {_entry_error(info, error)}")
+                if member.is_file():
+                    member.unlink()
 
     return total, warnings
 

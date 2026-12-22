@@ -23,6 +23,7 @@ from tender.config import data_dir, gold_dir, work_dir
 from tender.gold import load_gold
 from tender.jobs.queue import JobStatus, latest_status
 from tender.schema import save_positions
+from tender.upload_paths import upload_paths
 
 # Максимальная длина слага и запас для суффикса «-2», «-3» и т. п.
 _SLUG_LIMIT = 60
@@ -212,30 +213,6 @@ def _unique_slug(slug: str) -> str:
     raise ValueError(f"не удалось подобрать имя каталога для «{slug}»")
 
 
-def _file_stem(name: str) -> tuple[str, str]:
-    """Разделить имя файла на основу и расширение вместе с точкой."""
-    stem, dot, suffix = name.rpartition(".")
-    if not dot or not stem:
-        return name, ""
-    return stem, dot + suffix
-
-
-def _unique_name(used: set[str], name: str) -> str:
-    """Имя файла без коллизий: ``а.pdf``, ``а (2).pdf``, ``а (3).pdf``."""
-    if name not in used:
-        used.add(name)
-        return name
-
-    stem, suffix = _file_stem(name)
-    number = 2
-    while True:
-        candidate = f"{stem} ({number}){suffix}"
-        if candidate not in used:
-            used.add(candidate)
-            return candidate
-        number += 1
-
-
 def _save_file(target: Path, stream: IO[bytes]) -> None:
     """Скопировать бинарный поток в файл ``target``, начиная с первого байта."""
     stream.seek(0)
@@ -259,13 +236,18 @@ def create_tender(
     """Создать каталог тендера и вернуть его слаг.
 
     ``files`` — пары «имя файла, бинарный поток», ``book`` — такая же пара
-    для книги результата. Всё пишется во временный каталог и только потом
+    для книги результата. Подпапки из имён файлов сохраняются внутри ``raw``,
+    служебные файлы пропускаются. Всё пишется во временный каталог и только потом
     переименовывается; при любой ошибке временный каталог удаляется.
     """
     name = title.strip()
     if not name:
         raise ValueError("Введите название тендера")
     if not files:
+        raise ValueError("Добавьте файлы тендера")
+
+    paths = upload_paths([file_name for file_name, _ in files])
+    if not any(paths):
         raise ValueError("Добавьте файлы тендера")
 
     slug = _unique_slug(slugify(name))
@@ -276,9 +258,12 @@ def create_tender(
         raw = tmp / _RAW_NAME
         raw.mkdir(parents=True)
 
-        used: set[str] = set()
-        for file_name, stream in files:
-            _save_file(raw / _unique_name(used, _base_name(file_name)), stream)
+        for path, (_, stream) in zip(paths, files, strict=True):
+            if path is None:
+                continue
+            target = raw / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _save_file(target, stream)
 
         if book is not None:
             book_name, book_stream = book

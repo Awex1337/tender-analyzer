@@ -44,6 +44,17 @@ def _buttons(at: AppTest, key: str) -> list:
     return [button for button in at.button if button.key == key]
 
 
+def _prepare(at: AppTest) -> None:
+    """Нажать «Подготовить xlsx» без дополнительного прогона приложения.
+
+    ``_prepare`` вызывает ``bump()``, поэтому обычный ``click().run()``
+    пересоздаёт ключи виджетов и не даёт проверить кнопку в том же рендере.
+    """
+    button = at.button(key="prepare-xlsx")
+    button._set_on_click()
+    assert not at.exception
+
+
 def _screen(data_dir: Path) -> AppTest:
     """Приложение на экране «Перечень» с выбранным тендером ``SLUG``."""
     at = AppTest.from_file(
@@ -61,7 +72,7 @@ def test_hint_follows_download_button(data_dir: Path) -> None:
     """Подпись книги видна только вместе с кнопкой скачивания."""
     at = _screen(data_dir)
 
-    at.button(key="prepare-xlsx").click().run()
+    _prepare(at)
     assert not at.exception
     assert not at.error
     assert len(_buttons(at, "download-xlsx")) == 1

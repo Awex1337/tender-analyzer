@@ -122,6 +122,10 @@ _ROLE_ORDER: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("code", (_CODE_PREFIX,), ()),
 )
 
+#: Графа массы: «Масса ед., кг», «Масса единицы, кг», «Вес, кг», «Ед. вес», «Ед., кг».
+#: Проверяется раньше остальных: слова «единица» и «ед.» в ней — не единица измерения.
+_MASS_HEADER_RE = re.compile(r"(?:ед[а-я]*[.,]*)?(?:масс|вес)|ед[а-я]*[.,]*кг")
+
 #: Символ переноса, снимаемый при склейке ячеек заголовка.
 _HYPHEN = "-"
 
@@ -212,6 +216,8 @@ def _role_of(value: str) -> str | None:
     """
     if not value:
         return None
+    if _MASS_HEADER_RE.match(value):
+        return "mass"
     # Роль «unit» по префиксу «ед» только у коротких форм: «Ед. изм.», но не
     # «Единственный параметр изделия».
     if value.startswith(_UNIT_PREFIX) and len(value) <= _UNIT_PREFIX_MAX_LEN:

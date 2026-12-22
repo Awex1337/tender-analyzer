@@ -20,10 +20,29 @@ _REASON_EXISTING = "существующее оборудование"
 _REASON_STUCK = "слипшиеся строки таблицы"
 _REASON_NORM = "норматив или документ"
 _REASON_NO_QTY = "в тексте без количества"
+_REASON_TOTAL = "итоговая строка"
+_REASON_NOTE = "примечание"
+_REASON_HEADING = "заголовок раздела"
 
 # Строка-группа: только название раздела поставки, без чего-либо ещё.
 _GROUP_RE = re.compile(
     r"(?:оборудование|материалы?|изделия)(?: и (?:оборудование|материалы|изделия))?"
+)
+
+# Итоговая строка: слово итога стоит в начале («Итого», «Всего бетона», «Общая масса»).
+_TOTAL_RE = re.compile(r"^(?:итого|всего|общ(?:ая|ий|ее)\s+(?:масса|вес|длина|объ?ем|количество))(?![а-я])")
+
+# Примечание к таблице вместо позиции.
+_NOTE_RE = re.compile(r"^примечани[ея](?![а-я])")
+
+# Заголовок раздела спецификации: «Стандартные изделия», «Сборные железобетонные конструкции».
+_HEADING_WORDS = (
+    r"(?:оборудование|материалы|изделия|конструкции|детали|узлы|элементы|комплекты|документация"
+    r"|сборочные единицы|(?:кабельная )?продукция)"
+)
+_HEADING_RE = re.compile(
+    rf"(?:[а-я-]+(?:ые|ие|ое|ая) ){{0,3}}{_HEADING_WORDS}(?: и (?:[а-я-]+(?:ые|ие|ое|ая) ){{0,2}}{_HEADING_WORDS})?"
+    r"|(?:раздел|часть|глава|таблица)\s*№?\s*\d.*"
 )
 
 # Работы и услуги: глагольное отглагольное название в именительном падеже.
@@ -98,6 +117,15 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
     # 2. Строка-группа: название раздела поставки целиком.
     if _GROUP_RE.fullmatch(n):
         return _REASON_GROUP
+
+    # 2а. Итоги, примечания и заголовки разделов спецификации.
+    if _TOTAL_RE.match(n):
+        return _REASON_TOTAL
+    if quantity is None and _NOTE_RE.match(n):
+        return _REASON_NOTE
+    is_bare = quantity is None and not position.mark and not position.gost
+    if is_bare and QTY_MIXED not in position.flags and _HEADING_RE.fullmatch(n.rstrip(" :.")):
+        return _REASON_HEADING
 
     # 3. Работа или услуга: отглагольное название либо цена вместо единицы.
     if _WORK_RE.match(n) or (unit is not None and _PRICE_UNIT_RE.match(norm_text(unit))):

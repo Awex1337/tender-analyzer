@@ -113,6 +113,24 @@ _UNIT_KEYS: dict[str, str] = {
     "м²": "м2",
 }
 
+#: Написания единиц, которым можно верить в графе единиц: справочник и редкие единицы ведомостей.
+#: Всё прочее («чертеже», «0,1») — обрывок соседнего текста, а не единица.
+_UNIT_NAMES = (
+    r"шт|компл|к-т|п\.?\s*м|м\.?\s*п|м[23²³]?|кв\.?\s*м|куб\.?\s*м|м\.?\s*кв|м\.?\s*куб|пог\.?\s*м|км|см|мм|га"
+    r"|кг|г|т\.?\s*н|тн|т|мл|л|пар[аы]?|рул(?:он)?|уп(?:ак)?(?:овка)?|набор|лист|бухт[аы]?|бут(?:ылка)?|банк[аи]"
+    r"|бал(?:лон)?|катушк[аи]|секц(?:ия)?|систем[аы]?|точ(?:ка|ек)|цеп[ьи]|канал|жил[аы]?|мест[оа]?|меш(?:ок)?|ящ(?:ик)?"
+)
+_KNOWN_UNIT_RE = re.compile(rf"(?:тыс\.?\s*|\d+\s*)?(?:{_UNIT_NAMES})\.?")
+
+#: Единица среди другого текста строки.
+_UNIT_WORD_RE = re.compile(rf"(?<![а-яёa-z.])(?:{_UNIT_NAMES})(?![а-яёa-z\d])")
+
+#: Единица в конце наименования: «Кабель силовой, м».
+_NAME_UNIT_RE = re.compile(rf",\s*({_UNIT_NAMES})\.?\s*$")
+
+#: Единицы массы: рядом с графой массы они относятся к ней, а не к количеству.
+_MASS_UNITS = frozenset({"кг", "т"})
+
 #: Префиксы категорий по компактной форме строки-группы.
 _EQUIPMENT_PREFIXES = ("оборудован",)
 _MATERIAL_PREFIXES = ("материал", "издели", "кабел")
@@ -426,6 +444,62 @@ def _unit_from_note(text: str) -> str | None:
     if not _UNIT_ONLY_RE.match(text):
         return None
     return fix_unit(text)
+
+
+def _unit_of_cell(text: str) -> str | None:
+    """Единица из графы единиц или ``None``, если там что-то другое."""
+    written = " ".join(_unit_text(word) for word in text.split())
+    unit = fix_unit(written)
+    return unit if _KNOWN_UNIT_RE.fullmatch(written) or _KNOWN_UNIT_RE.fullmatch(unit or "") else None
+
+
+def _unit_of_header(table: RawTable) -> str | None:
+    """Единица, указанная в шапке графы количества: «Кол., шт», «Количество, м»."""
+    index = table.roles.get("qty")
+    if index is None or not 0 <= index < len(table.header):
+        return None
+    _, comma, tail = table.header[index].partition(",")
+    return _unit_of_cell(tail) if comma else None
+
+
+def _is_mass_note(table: RawTable, row: list[str], note: str) -> bool:
+    """True, когда «кг» в примечании поясняет графу массы той же строки."""
+    return bool(_cell(row, table.roles.get("mass"))) and _unit_from_note(note) in _MASS_UNITS
+
+
+def _units_in_rows(table: RawTable, rows: list[list[str]]) -> set[str]:
+    """Единицы, которые написаны в строках таблицы или в шапке графы количества.
+
+    Графа массы не учитывается: «кг» в ней — масса изделия, а не единица количества.
+    В наименовании единицей считается только его конец.
+    """
+    name, mass, note = (table.roles.get(role) for role in ("name", "mass", "note"))
+    found: set[str | None] = {_unit_of_header(table)}
+    for row in rows:
+        for index, cell in enumerate(row):
+            text = cell.lower().strip()
+            if index == mass or (index == note and _is_mass_note(table, row, text)):
+                continue
+            if index == name:
+                tail = _NAME_UNIT_RE.search(text)
+                found.add(fix_unit(tail.group(1)) if tail else None)
+                continue
+            found.add(_unit_of_cell(text))
+            found.update(fix_unit(match.group()) for match in _UNIT_WORD_RE.finditer(text))
+    return {unit for unit in found if unit}
+
+
+def _is_parent_row(table: RawTable, offset: int) -> bool:
+    """True для заголовка с номером: в строке только «1» и название, а ниже идёт «1.1»."""
+    pos_index, name_index = table.roles.get("pos"), table.roles.get("name")
+    row = table.rows[offset]
+    number = _cell(row, pos_index).rstrip(".")
+    if not number or any(
+        cell.strip() for index, cell in enumerate(row) if index not in (pos_index, name_index)
+    ):
+        return False
+    below = next((_cell(item, pos_index) for item in table.rows[offset + 1 :] if _cell(item, pos_index)), "")
+    return below.startswith(f"{number}.") and below.rstrip(".") != number
 
 
 def _mark_and_gost(text: str) -> tuple[str | None, str | None]:
@@ -766,10 +840,15 @@ def _apply_answer(
             notes = [*cells, *(note for note in notes if note not in cells)]
             result.warnings.extend(_mixed_warning(ctx, number) for number in mixed)
 
+        unit = fix_unit(row.unit)
+        if table is not None and unit not in _units_in_rows(table, [by_number[n] for n in picked]):
+            # Модель любит переносить «кг» из шапки «Масса ед., кг» во все строки.
+            unit = None
+
         position = _position(
             name=row.name.strip(),
             quantity=quantity,
-            unit=fix_unit(row.unit),
+            unit=unit,
             mark=row.mark.strip() or None if row.mark else None,
             gost=row.gost.strip() or None if row.gost else None,
             note=_CHAR_SEP.join(notes) or None,
@@ -864,6 +943,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
     group: str | None = None
     group_category: str | None = None
+    parent: str | None = None  # номер раздела, подпункты которого идут сейчас
     last: Any = None
     data_rows = 0
     numeric = 0
@@ -893,11 +973,21 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             continue
 
         others = [cell for index, cell in enumerate(row) if index != name_index and cell.strip()]
+        number = _cell(row, roles.get("pos"))
+        if parent is not None and number and not number.startswith(f"{parent}."):
+            # Подпункты кончились, вместе с ними кончился и раздел.
+            parent, group, group_category = None, None, None
+        if qty_index is not None and _is_parent_row(table, offset):
+            parent = number.rstrip(".")
+            group = name.strip(_GROUP_EDGES) or None
+            group_category = _group_category(name)
+            continue
         if qty_index is not None and not others:
             # Только наименование: продолжение предыдущей позиции или строка-группа.
             if last is not None and _is_continuation(table, gap):
                 last.name = f"{last.name}{_NAME_SEP}{name}"
                 continue
+            parent = None
             group = name.strip(_GROUP_EDGES) or None
             group_category = _group_category(name)
             continue
@@ -924,14 +1014,18 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
         unit_cell = _cell(row, unit_index)
         if unit_cell:
-            unit = fix_unit(_unit_text(unit_cell))
-            if mixed and _unit_from_note(unit or "") is None:
-                # Разные единицы слитых позиций («шт м») единицей не считаются.
+            cell_unit = _unit_of_cell(unit_cell)
+            if cell_unit is None:
+                # Обрывок соседнего текста или разные единицы слитых позиций («шт м»).
                 notes.append(unit_cell)
-                unit = None
+            else:
+                unit = cell_unit
+        if unit is None and quantity is not None:
+            unit = _unit_of_header(table)
         note_cell = _cell(row, note_index).strip(_NOTE_EDGES)
-        if unit is None and note_cell and _unit_from_note(note_cell):
-            unit = _unit_from_note(note_cell)
+        note_unit = _unit_from_note(note_cell) if note_cell else None
+        if unit is None and note_unit and not _is_mass_note(table, row, note_cell):
+            unit = note_unit
         elif note_cell:
             notes.append(note_cell)
 

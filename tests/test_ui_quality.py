@@ -35,7 +35,11 @@ def _make_tender(data_dir: Path, *, gold: bool = True) -> None:
         PositionList(
             tender=_SLUG,
             origin="pipeline",
-            positions=[_position("Кабель ВВГнг 3х2,5", 100.0), _position("Лампа 100Вт", 10.0)],
+            positions=[
+                _position("Кабель ВВГнг 3х2,5", 100.0),
+                _position("Лампа 100Вт", 10.0),
+                _position("Автомат 32А", 4.0),
+            ],
         ),
     )
 
@@ -49,6 +53,7 @@ def _make_tender(data_dir: Path, *, gold: bool = True) -> None:
                     _position("Кабель ВВГнг 3х2,5", 100.0),
                     _position("Лампа 100Вт", 10.0),
                     _position("Автомат 32А", 4.0),
+                    _position("Гильза 1х16", 12.0),
                 ],
             ),
         )
@@ -114,7 +119,7 @@ def test_run_shows_metrics(data_dir: Path) -> None:
     assert not at.exception
 
     values = [metric.value for metric in at.metric]
-    assert values[0] == "66.7 %"
+    assert values[0] == "75.0 %"
     assert values[1] == "100.0 %"
     assert any("Пропущено: 1" in str(item.value) for item in at.markdown)
     assert any("Лишнее: 0" in str(item.value) for item in at.markdown)
@@ -153,7 +158,7 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     at = _open_quality(_app())
     at.button(key="quality-run").click().run()
     assert not at.exception
-    assert at.metric[0].value == "66.7 %"
+    assert at.metric[0].value == "75.0 %"
 
     work = data_dir / "work" / _SLUG
     positions = load_positions(work / "result.json").positions
@@ -166,7 +171,7 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
                 after=Position(name="Другое наименование", quantity=1.0),
             )
         ],
-        added=[_position("Автомат 32А", 4.0)],
+        added=[_position("Гильза 1х16", 12.0)],
     )
     save_edits(work / "edits.json", edits)
 
@@ -177,7 +182,7 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     at.button(key="quality-run").click().run()
     assert not at.exception
     assert at.metric[0].value == "100.0 %"
-    assert at.metric[0].delta == "+33.3 п.п."
+    assert at.metric[0].delta == "+25.0 п.п."
 
 
 def test_feedback_export(data_dir: Path) -> None:

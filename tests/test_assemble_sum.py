@@ -135,7 +135,8 @@ def test_other_sheet_note_uses_vor_total_only() -> None:
     assert len(items) == 2
     assert items[0].members[0].note == "также на листе «Лист 2»: 10 м"
     assert "other_sheets" in items[0].members[0].flags
-    assert items[1].members[0].note is None
+    assert items[1].members[0].note == "также на листе «Лист 1»: 6 м"
+    assert "other_sheets" in items[1].members[0].flags
 
 
 def test_docx_same_table_is_summed() -> None:

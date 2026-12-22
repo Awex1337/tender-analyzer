@@ -16,7 +16,6 @@ from tender.export.result_xlsx import (
     export_result_xlsx,
 )
 from tender.extract.base import MachineItem, WorkItem
-from tender.export.result_xlsx import export_result_xlsx
 from tender.gold import _is_empty, load_gold
 from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
 

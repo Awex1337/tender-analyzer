@@ -104,22 +104,21 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
                 else None
             )
             unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
-            # Длинное тире — заполнитель пустой единицы в книге результата.
-            if unit_text == "—":
-                unit_text = ""
             note: str | None = (
                 note_cell.strip()
                 if isinstance(note_cell, str) and note_cell.strip()
                 else None
             )
 
+            # Длинное тире — заполнитель пустой единицы в книге результата.
+            has_unit = unit_text != "—"
             positions.append(
                 Position(
                     name=name,
                     mark=mark,
                     quantity=quantity,
-                    unit_raw=unit_text or None,
-                    unit=norm_unit(unit_text or None),
+                    unit_raw=unit_text or None if has_unit else None,
+                    unit=norm_unit(unit_text or None) if has_unit else None,
                     category=(
                         Category.EQUIPMENT
                         if group is not None and group.startswith(_EQUIPMENT_PREFIX)

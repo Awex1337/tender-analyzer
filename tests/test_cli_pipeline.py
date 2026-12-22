@@ -15,6 +15,8 @@ from tender.schema import Position, PositionList, SourceRef, load_positions, sav
 def _positions() -> PositionList:
     """Два одинаковых наименования с разными количествами: конфликт количеств."""
     return PositionList(
+        tender="t",
+        origin="extract",
         positions=[
             Position(
                 name="Кабель ВВГнг 4х2,5",

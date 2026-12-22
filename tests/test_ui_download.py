@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def test_prepare_then_download(data_dir: Path) -> None:
 
     signature, payload = at.session_state["xlsx"]
     assert signature[0] == _SLUG
-    book = openpyxl.load_workbook(Path(payload) if isinstance(payload, str) else payload)
+    book = openpyxl.load_workbook(io.BytesIO(payload))
     assert "Мат" in book.sheetnames
 
     edits_path = wd / "edits.json"
@@ -115,8 +116,8 @@ def test_stale_shows_transfer(data_dir: Path) -> None:
     _write_result(wd, [positions[0]])
 
     at = _app(data_dir)
-    assert len(at.button(key="transfer-edits")) == 1
-    assert len(at.button(key="prepare-xlsx")) == 0
+    assert at.button(key="transfer-edits") is not None
+    assert at.button(key="prepare-xlsx") is None
 
     at.button(key="transfer-edits").click().run()
     assert not at.exception

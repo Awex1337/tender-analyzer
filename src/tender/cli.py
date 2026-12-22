@@ -32,6 +32,7 @@ from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
+from tender.jobs.commands import add_commands
 from tender.legacy_io import load_legacy_xlsx
 from tender.llm.client import LLMClient, LLMError
 from tender.pdf.ocr import OcrUnavailable, make_ocr
@@ -382,6 +383,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Напечатать строки журнала bench.csv и не запускать замер.",
     )
     bench.set_defaults(handler=_run_bench)
+
+    add_commands(subcommands)
 
     return parser
 

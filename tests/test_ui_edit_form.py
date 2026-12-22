@@ -228,6 +228,25 @@ def test_checked_row_keeps_original_flags(data_dir: Path) -> None:
     assert row["after"]["confidence"] == 0.4
 
 
+def test_edit_added_row_saves_new_name(data_dir: Path) -> None:
+    """Добавленную строку можно править: «Сохранить» обновляет ``edits.added``."""
+    at = open_positions(data_dir)
+    at.text_input(key="add-name-0").set_value("Допор").run()
+    assert not at.exception
+    at.text_input(key="add-unit-0").set_value("шт").run()
+    at.text_input(key="add-quantity-0").set_value("3").run()
+    at.button(key="add-save-0").click().run()
+    assert not at.exception
+
+    at = select_row(at, 3)
+    at.text_input(key=f"edit-name-{table_no(at)}-a0").set_value("Допор новый").run()
+    assert not at.exception
+    at.button(key=f"edit-save-{table_no(at)}-a0").click().run()
+
+    assert not at.exception
+    assert read_edits(data_dir)["added"][0]["name"] == "Допор новый"
+
+
 def test_add_then_delete_row(data_dir: Path) -> None:
     """Добавленная строка появляется в ``edits.added`` и убирается кнопкой «Удалить»."""
     at = open_positions(data_dir)

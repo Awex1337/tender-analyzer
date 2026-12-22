@@ -97,19 +97,29 @@ def _current(positions: list[Position], edits: Edits, index: int) -> Position:
 
 
 def _save_row(slug: str, bump: Callable[[], None], row: Row, table_no: int) -> None:
-    """Записать изменённые поля строки перечня в правки."""
+    """Записать изменённые поля строки перечня в правки.
+
+    Строка из ``result.json`` правится через ``set_row``, добавленная позиция —
+    заменой своей записи в ``edits.added``.
+    """
     row_id = _row_id(row, table_no)
 
     def change(positions: list[Position], edits: Edits) -> Edits:
-        assert row.index is not None
         values = _values(row_id)
-        current = _current(positions, edits, row.index)
-        return set_row(
-            edits,
-            row.index,
-            positions[row.index],
-            after=current.model_copy(update=values),
-        )
+        if row.index is not None:
+            current = _current(positions, edits, row.index)
+            return set_row(
+                edits,
+                row.index,
+                positions[row.index],
+                after=current.model_copy(update=values),
+            )
+        assert row.added_no is not None
+        added_no = row.added_no
+        result = edits.model_copy(deep=True)
+        if 0 <= added_no < len(result.added):
+            result.added[added_no] = result.added[added_no].model_copy(update=values)
+        return result
 
     _store(slug, bump, change)
 
@@ -158,14 +168,16 @@ def _reset_row(slug: str, bump: Callable[[], None], row: Row) -> None:
     _store(slug, bump, change)
 
 
-def _buttons(row: Row, row_id: str, slug: str, bump: Callable[[], None]) -> None:
+def _buttons(
+    row: Row, row_id: str, slug: str, table_no: int, bump: Callable[[], None]
+) -> None:
     """Кнопки действий над строкой в одну горизонтальную колонку."""
     with st.container(horizontal=True):
         st.button(
             "Сохранить",
             key=f"edit-save-{row_id}",
             on_click=_save_row,
-            args=(slug, bump, row, row_id.rsplit("-", 1)[0]),
+            args=(slug, bump, row, table_no),
         )
         if row.index is not None:
             st.button(
@@ -228,7 +240,7 @@ def render_form(slug: str, row: Row, table_no: int, bump: Callable[[], None]) ->
             + "; ".join(f"{file}: {value}" for file, value in position.quantity_by_source.items())
         )
 
-    _buttons(row, row_id, slug, bump)
+    _buttons(row, row_id, slug, table_no, bump)
 
 
 def render_add(slug: str, table_no: int, bump: Callable[[], None]) -> None:

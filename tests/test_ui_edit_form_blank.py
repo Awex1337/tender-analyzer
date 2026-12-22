@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import tender.ui
 from tender.edits import open_edits
 from tender.schema import Category, Position, PositionList, save_positions
 
@@ -45,8 +46,7 @@ def _work(tmp_path: Path) -> Path:
 def _open(tmp_path: Path) -> AppTest:
     """Запустить приложение на экране перечня с выбранным тендером."""
     at = AppTest.from_file(
-        Path(__import__("tender.ui").__file__).with_name("app.py"),
-        default_timeout=30,
+        Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
     at.radio(key="screen").set_value(_SCREEN).run()

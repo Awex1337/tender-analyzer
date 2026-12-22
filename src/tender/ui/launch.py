@@ -107,8 +107,8 @@ def _quote(value: str) -> str:
     Returns:
         Аргумент в двойных кавычках.
     """
-    escaped = re.sub(r'([\\\\"$`])', r'\\\\\\1', value)
-    escaped = escaped.replace("\\\\", "\\\\\\\\")
+    escaped = re.sub(r'([\\"$`])', r'\\\1', value)
+    escaped = escaped.replace("\\", "\\\\")
     escaped = escaped.replace("%", "%%")
     return f'"{escaped}"'
 

@@ -167,9 +167,15 @@ def test_delete_removes_row(data_dir: Path) -> None:
 
 def test_reset_restores_original_row(data_dir: Path) -> None:
     """«Вернуть как было» убирает правку, галочку и удаление."""
-    at = select_row(open_positions(data_dir), 1)
-    at.button(key="edit-delete-0-1").click().run()
+    at = select_row(open_positions(data_dir), 0)
+    at.text_input(key="edit-name-0-0").set_value("Балка новая").run()
     assert not at.exception
+    at.button(key="edit-save-0-0").click().run()
+    assert not at.exception
+    assert read_edits(data_dir)["rows"][0]["after"]["name"] == "Балка новая"
+
+    # Сброс проверяется на строке, которая осталась видимой: удалённые строки
+    # из таблицы не попадают, и их номер в перечне сдвигается.
     at = select_row(at, 1)
     at.button(key=f"edit-reset-{table_no(at)}-1").click().run()
 

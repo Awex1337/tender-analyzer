@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from tender.assemble.store import read_json_list
@@ -23,6 +24,13 @@ _MACHINES_FILE = "machines.json"
 _DISMANTLED_FILE = "dismantled.json"
 _EDITS_FILE = "edits.json"
 _RESULT_FILE = "result.json"
+
+# Заголовки колонок вкладок экрана.
+_REJECTED_COLUMNS = ["Наименование", "Ед.", "Кол-во", "Причина", "Источник"]
+_NODE_COLUMNS = ["Узел", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
+_WORK_COLUMNS = ["Работа", "Ед.", "Кол-во", "Раздел", "Файл"]
+_MACHINE_COLUMNS = ["Машина", "Марка", "Кол-во", "Назначение", "Файл"]
+_POSITION_COLUMNS = ["Наименование", "Ед.", "Кол-во", "Источник"]
 
 
 def rejected_rows(wd: str | Path) -> list[tuple[str, int, RejectedPosition]]:
@@ -170,14 +178,13 @@ def _rejected_tab(slug: str, rows: list[tuple[str, int, RejectedPosition]]) -> N
         st.info("Отброшенных строк нет.")
         return
 
-    table = _rejected_table(rows)
+    frame = pd.DataFrame(_rejected_table(rows), columns=_REJECTED_COLUMNS)
     selection = st.dataframe(
-        table,
+        frame,
         key=f"rejected-{st.session_state.get('rejected-no', 0)}",
         hide_index=True,
         on_select="rerun",
         selection_mode="single-row",
-        columns=["Наименование", "Ед.", "Кол-во", "Причина", "Источник"],
     )
     selected = selection.selection.rows
     if not selected:
@@ -214,9 +221,8 @@ def render(slug: str | None) -> None:
             st.info("Узлов нет.")
         else:
             st.dataframe(
-                _node_table(details),
+                pd.DataFrame(_node_table(details), columns=_NODE_COLUMNS),
                 hide_index=True,
-                columns=["Узел", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"],
             )
 
     with tab_works:
@@ -225,9 +231,8 @@ def render(slug: str | None) -> None:
             st.info("Работ нет.")
         else:
             st.dataframe(
-                _work_table(works),
+                pd.DataFrame(_work_table(works), columns=_WORK_COLUMNS),
                 hide_index=True,
-                columns=["Работа", "Ед.", "Кол-во", "Раздел", "Файл"],
             )
 
     with tab_machines:
@@ -236,9 +241,8 @@ def render(slug: str | None) -> None:
             st.info("Машин нет.")
         else:
             st.dataframe(
-                _machine_table(machines),
+                pd.DataFrame(_machine_table(machines), columns=_MACHINE_COLUMNS),
                 hide_index=True,
-                columns=["Машина", "Марка", "Кол-во", "Назначение", "Файл"],
             )
 
     with tab_dismantled:
@@ -247,7 +251,6 @@ def render(slug: str | None) -> None:
             st.info("Демонтажа нет.")
         else:
             st.dataframe(
-                _position_rows(dismantled),
+                pd.DataFrame(_position_rows(dismantled), columns=_POSITION_COLUMNS),
                 hide_index=True,
-                columns=["Наименование", "Ед.", "Кол-во", "Источник"],
             )

@@ -591,9 +591,8 @@ def build_positions(item: Item) -> list[Position]:
 
     result: list[Position] = []
     for row in main_rows:
-        row_conflict, row_flags = _conflict_flags(row, members)
         flags = [*main.flags]
-        for flag in [*row_flags, *conflict_flags]:
+        for flag in conflict_flags:
             if flag not in flags:
                 flags.append(flag)
         sources = _collect_sources([row, *other_rows])
@@ -605,7 +604,6 @@ def build_positions(item: Item) -> list[Position]:
                     **common,
                     "quantity": row.quantity if row.quantity is not None else quantity,
                     "note": _merge_note(row.note, main.note),
-                    "qty_conflict": row_conflict or qty_conflict,
                     "flags": flags,
                     "sources": sources,
                 }

@@ -350,13 +350,19 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
     return best
 
 
-def _ordered_members(item: Item) -> list[Position]:
-    """Члены предмета в порядке источника: сначала ``main``, затем по рангу."""
-    members = item.members
-    if not members:
-        return []
-    rest = sorted(members[1:], key=source_rank)
-    return [members[0], *rest]
+def _ranked(item: Item) -> Item:
+    """Предмет с членами и строками в порядке возрастания ранга источника.
+
+    Пары ``members[k]`` / ``rows[k]`` не расходятся: если число строк не совпадает
+    с числом членов, порядок остаётся исходным. Входной предмет не изменяется.
+    """
+    if len(item.rows) != len(item.members):
+        return item
+    order = sorted(range(len(item.members)), key=lambda k: source_rank(item.members[k]))
+    return Item(
+        members=[item.members[k] for k in order],
+        rows=[item.rows[k] for k in order],
+    )
 
 
 def _main_rows(item: Item) -> list[Position]:
@@ -525,7 +531,7 @@ def build_positions(item: Item) -> list[Position]:
     """Собрать итоговые позиции перечня из одного предмета.
 
     Члены предмета упорядочиваются по :func:`source_rank` (устойчиво), главной
-    считается первая member, её строки — ``item.rows[0]``. Количества разных
+    считается member с наименьшим рангом, её строки — ``item.rows[0]``. Количества разных
     документов не складываются: для строк ВОР берётся уже суммарное количество
     главной позиции, для остальных строк возвращается по позиции на каждую строку
     с её собственным источником.
@@ -537,7 +543,8 @@ def build_positions(item: Item) -> list[Position]:
     Returns:
         Список итоговых позиций; входные объекты не изменяются.
     """
-    members = _ordered_members(item)
+    item = _ranked(item)
+    members = item.members
     if not members:
         return []
 

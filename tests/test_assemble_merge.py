@@ -68,7 +68,10 @@ def test_two_docx_rows_keep_separate_positions() -> None:
     first = _docx_row("Лист стальной 08пс", 24.0, "шт")
     second = _docx_row("Лист стальной 08пс", 9.0, "шт")
     vor = _vor_row("Лист стальной 08пс", 33.0, "шт")
-    item = Item(members=[first, second, vor], rows=[[first, second], [vor]])
+    item = Item(
+        members=[first.model_copy(update={"quantity": 33.0}), vor],
+        rows=[[first, second], [vor]],
+    )
 
     result = build_positions(item)
 
@@ -86,7 +89,7 @@ def test_vor_rows_are_summed() -> None:
         _vor_row("Канат стальной", 2905.0),
         _vor_row("Канат стальной", 35.0),
     ]
-    item = Item(members=rows, rows=[rows])
+    item = Item(members=[rows[0].model_copy(update={"quantity": 3540.0})], rows=[rows])
 
     result = build_positions(item)
 
@@ -176,6 +179,38 @@ def test_position_without_sources() -> None:
     assert result[0].name == "Заглушка"
     assert result[0].quantity == 2.0
     assert result[0].sources == []
+
+
+def test_main_member_has_best_rank() -> None:
+    """Чертёж с рангом 2 главнее строки ВОР: имя и количество берутся от чертежа."""
+    vor = _vor_row("Щебень фракции 20-40", 10.0, "м3")
+    pdf = _docx_row("Щебень гранитный", 12.0, "м3", table=1, file="spec.pdf")
+    pdf.sources[0].page = 3
+    item = Item(members=[vor, pdf], rows=[[vor], [pdf]])
+
+    result = build_positions(item)
+
+    assert len(result) == 1
+    assert result[0].name == "Щебень гранитный"
+    assert result[0].quantity == 12.0
+    assert result[0].qty_conflict is True
+    assert result[0].sources[0].file == "spec.pdf"
+    assert {src.file for src in result[0].sources} == {"spec.pdf", "vor.xlsx"}
+    assert item.members[0] is vor
+
+
+def test_equal_rank_keeps_order() -> None:
+    """Одинаковый ранг сохраняет порядок: главная остаётся первой."""
+    first = _docx_row("Профиль стальной", 4.0, "м", file="a.docx")
+    second = _docx_row("Профиль стальной", 6.0, "м", file="b.docx")
+    item = Item(members=[first, second], rows=[[first], [second]])
+
+    result = build_positions(item)
+
+    assert len(result) == 1
+    assert result[0].name == "Профиль стальной"
+    assert result[0].quantity == 4.0
+    assert result[0].sources[0].file == "a.docx"
 
 
 def test_input_item_is_unchanged() -> None:

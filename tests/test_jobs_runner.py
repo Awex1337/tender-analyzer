@@ -16,9 +16,14 @@ from tender.llm.client import LLMUnavailable
 
 
 def use_tmp_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Направить каталоги воркера во временный каталог теста."""
-    monkeypatch.setattr(runner, "data_dir", lambda: tmp_path)
-    monkeypatch.setattr(runner, "work_dir", lambda slug: tmp_path / "work" / slug)
+    """Направить каталоги воркера во временный каталог теста.
+
+    Подменяем ``data_dir`` в ``tender.config``: и ``runner``, и ``assemble``
+    выводят свои пути (``work/<slug>``) из него.
+    """
+    monkeypatch.setattr("tender.config.data_dir", lambda: tmp_path)
+    assert runner.data_dir() == tmp_path
+    assert runner.work_dir("t") == tmp_path / "work" / "t"
 
 
 def make_tender_doc(raw_dir: Path) -> Path:

@@ -90,22 +90,35 @@ def styled(frame: pd.DataFrame, rows: list) -> pd.Styler:
 
 
 def _filters(slug: str, positions: list[Position]) -> tuple[bool, object | None, object | None, str]:
-    """Виджеты отбора и их текущие значения."""
-    only_check: bool = bool(st.toggle("Только требующие проверки", key="filter-check"))
-    category: object | None = st.selectbox(
-        "Категория",
-        [None, Category.EQUIPMENT, Category.MATERIAL],
-        key="filter-category",
-        format_func=lambda value: "все" if value is None else CATEGORY_LABELS[value],
-    )
-    groups = sorted({position.group for position in positions if position.group})
-    group: object | None = st.selectbox(
-        "Группа",
-        [None, *groups],
-        key=f"filter-group-{slug}",
-        format_func=lambda value: "все" if value is None else value,
-    )
-    text: str = str(st.text_input("Поиск", key="filter-text"))
+    """Виджеты отбора в четыре колонки и их текущие значения.
+
+    Каждый виджет сбрасывает номер таблицы через ``bump``, поэтому выбор
+    строки не остаётся от прошлых условий отбора.
+    """
+    cols = st.columns(4)
+    with cols[0]:
+        only_check: bool = bool(
+            st.toggle("Только требующие проверки", key="filter-check", on_change=bump)
+        )
+    with cols[1]:
+        category: object | None = st.selectbox(
+            "Категория",
+            [None, Category.EQUIPMENT, Category.MATERIAL],
+            key="filter-category",
+            format_func=lambda value: "все" if value is None else CATEGORY_LABELS[value],
+            on_change=bump,
+        )
+    with cols[2]:
+        groups = sorted({position.group for position in positions if position.group})
+        group: object | None = st.selectbox(
+            "Группа",
+            [None, *groups],
+            key=f"filter-group-{slug}",
+            format_func=lambda value: "все" if value is None else value,
+            on_change=bump,
+        )
+    with cols[3]:
+        text: str = str(st.text_input("Поиск", key="filter-text", on_change=bump))
     return only_check, category, group, text
 
 

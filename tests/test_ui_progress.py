@@ -76,7 +76,6 @@ def texts(at: AppTest) -> list[str]:
             *at.markdown,
             *at.caption,
             *at.error,
-            *at.progress,
         ]
     ]
 
@@ -111,7 +110,9 @@ def test_running_status_shows_progress_and_stop_button(data_dir: Path) -> None:
 
     at = open_progress(data_dir, slug)
     assert not at.exception
-    assert "Документ 2 из 5" in "\n".join(texts(at))
+    # У ``st.progress`` подпись лежит в ``text``, а ``value`` — это доля прогресса.
+    assert at.progress[0].text == "Документ 2 из 5: Документ 2"
+    assert at.progress[0].value == pytest.approx(0.4)
 
     at.button(key="job-stop").click().run()
     assert not at.exception

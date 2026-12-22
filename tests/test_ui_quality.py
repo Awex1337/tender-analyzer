@@ -101,6 +101,7 @@ def test_no_result_shows_info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_no_gold_shows_info(data_dir: Path) -> None:
     """Без эталонного листа экран сообщает, что книги «Расчет» нет."""
     _make_tender(data_dir, gold=False)
+    (data_dir / "gold" / f"{_SLUG}.json").unlink()
 
     at = _open_quality(_app())
     assert [info.value for info in at.info] == [_NO_GOLD]
@@ -176,7 +177,7 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     at.button(key="quality-run").click().run()
     assert not at.exception
     assert at.metric[0].value == "100.0 %"
-    assert any("+50.0 п.п." in str(item.value) for item in at.markdown)
+    assert at.metric[0].delta == "+50.0 п.п."
 
 
 def test_feedback_export(data_dir: Path) -> None:

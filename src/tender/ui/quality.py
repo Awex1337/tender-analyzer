@@ -124,7 +124,7 @@ def _export(slug: str) -> None:
     st.session_state["feedback-path"] = str(path)
 
 
-def _report(before: EvalReport, after: EvalReport) -> None:
+def _report(before: EvalReport, after: EvalReport, slug: str) -> None:
     """Показать метрики, таблицы расхождений и последние замеры тендера."""
     metrics = (
         ("Полнота", before.recall, after.recall),
@@ -153,7 +153,7 @@ def _report(before: EvalReport, after: EvalReport) -> None:
         st.table(_mismatch_table(after))
 
     st.subheader("Последние замеры")
-    st.table(_bench_table(after.tender))
+    st.table(_bench_table(slug))
 
 
 def render(slug: str | None) -> None:
@@ -189,4 +189,4 @@ def render(slug: str | None) -> None:
     stored: tuple[Any, ...] | None = st.session_state.get("quality")
     if stored is None or stored[0] != signature:
         return
-    _report(stored[1], stored[2])
+    _report(stored[1], stored[2], slug)

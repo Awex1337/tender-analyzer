@@ -30,17 +30,9 @@ _QTY_HEADER_PREFIX = "кол"
 _EQUIPMENT_PREFIX = "ОБОРУДОВАНИЕ"
 _CUSTOMER_HINT = "заказчик"
 
-# Заполнители пустых ячеек: длинное и обычное тире, минус.
-_EMPTY_PLACEHOLDERS = frozenset({"—", "–", "-"})
-
-
 def _is_empty(value: object) -> bool:
-    """Return ``True`` when a cell holds no value (``None``, an empty string or a dash)."""
-    if value is None:
-        return True
-    if isinstance(value, str):
-        return value.strip() in _EMPTY_PLACEHOLDERS
-    return False
+    """Return ``True`` when a cell holds no value (``None`` or an empty string)."""
+    return value is None or value == ""
 
 
 def _cell(row: tuple[Any, ...], index: int) -> Any:
@@ -112,6 +104,9 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
                 else None
             )
             unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
+            # Длинное тире — заполнитель пустой единицы в книге результата.
+            if unit_text == "—":
+                unit_text = ""
             note: str | None = (
                 note_cell.strip()
                 if isinstance(note_cell, str) and note_cell.strip()

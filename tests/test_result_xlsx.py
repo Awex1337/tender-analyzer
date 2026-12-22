@@ -16,7 +16,8 @@ from tender.export.result_xlsx import (
     export_result_xlsx,
 )
 from tender.extract.base import MachineItem, WorkItem
-from tender.gold import load_gold
+from tender.export.result_xlsx import export_result_xlsx
+from tender.gold import _is_empty, load_gold
 from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
 
 
@@ -190,6 +191,37 @@ def test_gold_skips_quantity_header_row(tmp_path: Path) -> None:
     loaded = load_gold(path, tender="тест")
 
     assert [position.name for position in loaded.positions] == ["Кабель ВВГнг"]
+
+
+def test_round_trip_keeps_positions_without_unit_and_quantity(tmp_path: Path) -> None:
+    """Позиции без единицы и без количества переживают экспорт и загрузку «Мат»."""
+    positions = [
+        make_position("Эмаль желтая", unit=None, quantity=None),
+        make_position("Заглушка", unit=None, quantity=1.0),
+    ]
+    path = export_result_xlsx(
+        positions=positions,
+        rejected=[],
+        details=[],
+        works=[],
+        machines=[],
+        dismantled=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    loaded = load_gold(path, tender="тест")
+
+    assert [(p.name, p.unit, p.unit_raw, p.quantity) for p in loaded.positions] == [
+        ("Эмаль желтая", None, None, None),
+        ("Заглушка", None, None, 1.0),
+    ]
+
+
+def test_is_empty_treats_only_none_and_empty_string_as_empty() -> None:
+    """Пустая ячейка — ``None`` или пустая строка; тире — не пустая ячейка."""
+    assert _is_empty(None) is True
+    assert _is_empty("") is True
+    assert _is_empty("—") is False
 
 
 @pytest.mark.parametrize("mark", [None, "3х2,5"])

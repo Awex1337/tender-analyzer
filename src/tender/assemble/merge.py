@@ -175,24 +175,30 @@ def _vor_groups(items: list[Item]) -> dict[tuple, list[Item]]:
 
 
 def _other_sheet_note(item: Item, others: list[Item]) -> tuple[str, list[str]]:
-    """Текст «также на листе …» и флаги для предмета с несколькими листами."""
+    """Текст «также на листе …» и флаги для предмета с несколькими листами.
+
+    В примечание попадают только те предметы группы, которые лежат на другом
+    листе и имеют известное суммарное количество.
+    """
     first = item.members[0]
+    own_sheet = _sheet(first)
     parts: list[str] = []
-    flags: list[str] = list(first.flags)
     for other in others:
         if other is item:
+            continue
+        if _sheet(other.members[0]) == own_sheet:
             continue
         total = _total(other.members)
         if total is None:
             continue
-        sheet = _sheet(other.members[0])
         unit = other.members[0].unit or ""
-        parts.append(f"также на листе «{sheet}»: {total:g} {unit}".strip())
-        if "other_sheets" not in flags:
-            flags.append("other_sheets")
+        parts.append(f"также на листе «{_sheet(other.members[0])}»: {total:g} {unit}".strip())
     if not parts:
-        return "", flags
+        return "", list(first.flags)
     note = "; ".join([*([first.note] if first.note else []), *parts])
+    flags = [*first.flags]
+    if "other_sheets" not in flags:
+        flags.append("other_sheets")
     return note, flags
 
 
@@ -233,15 +239,16 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
     for key in order:
         members = groups[key]
         first = members[0].model_copy(update={"quantity": _total(members)})
+        item_members: list[Position] = [first]
         rows: list[list[Position]] = [list(members)]
-        if _kind(first) == "vor":
+        if key[0] == "vor":
             for index, row_index in links.items():
                 if row_index != key[1]:
                     continue
                 linked = positions[index]
-                members.append(linked)
+                item_members.append(linked.model_copy())
                 rows.append([linked])
-        items.append(Item(members=[first], rows=rows))
+        items.append(Item(members=item_members, rows=rows))
 
     for group in _vor_groups(items).values():
         sheets = {_sheet(item.members[0]) for item in group}
@@ -253,4 +260,6 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
             if note:
                 update["note"] = note
             item.members[0] = item.members[0].model_copy(update=update)
+
+    return items
 

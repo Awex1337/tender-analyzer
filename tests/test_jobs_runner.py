@@ -22,6 +22,16 @@ def use_tmp_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     выводят свои пути (``work/<slug>``) из него.
     """
     monkeypatch.setattr("tender.config.data_dir", lambda: tmp_path)
+    for mod in (
+        "tender.jobs.runner",
+        "tender.ingest.pipeline",
+        "tender.extract.run",
+        "tender.assemble.pipeline",
+    ):
+        monkeypatch.setattr(f"{mod}.data_dir", lambda: tmp_path, raising=False)
+        monkeypatch.setattr(
+            f"{mod}.work_dir", lambda slug: tmp_path / "work" / slug, raising=False
+        )
     assert runner.data_dir() == tmp_path
     assert runner.work_dir("t") == tmp_path / "work" / "t"
 

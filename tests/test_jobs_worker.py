@@ -29,9 +29,12 @@ CHILD_CODE = (
 
 # Воркер подменяет run_next своей командой, чтобы задача была заметна тесту.
 WORKER_CODE = """
+import sys
 import tender.jobs.worker as w
 
-child = {child}
+def child(job_id):
+    return [sys.executable, '-c', {child_code}]
+
 original = w.run_next
 w.run_next = lambda poll=0.5: original(command=child, poll=poll)
 w.run_worker()
@@ -149,8 +152,7 @@ def test_signals_kill_job_and_clear_beat(
     job = queue.submit("test")
     pid_file = tmp_path / "child.pid"
     # Команда задачи: процесс, который игнорирует SIGTERM и пишет свой номер.
-    command = [sys.executable, "-c", CHILD_CODE]
-    code = WORKER_CODE.format(child=repr(command))
+    code = WORKER_CODE.format(child_code=repr(CHILD_CODE))
 
     process = subprocess.Popen([sys.executable, "-c", code], env=_env(pid_file))
     try:

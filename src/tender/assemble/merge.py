@@ -319,6 +319,11 @@ def _vor_files(item: Item) -> set[str]:
     }
 
 
+def _files(item: Item) -> set[str]:
+    """Файлы-источники всех членов предмета."""
+    return {p.sources[0].file for p in item.members if p.sources and p.sources[0].file}
+
+
 def _shares_area(item: Item, group: Item) -> bool:
     """Пересекаются ли области суммирования предмета и группы."""
     areas = {_area(p) for p in group.members}
@@ -340,6 +345,7 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
         if not _can_merge(item, group):
             continue
         same_file = _same_file(item, group)
+        vor_files = _vor_files(item) & _vor_files(group)
         score: tuple[bool, tuple[float, float]] | None = None
         for a in group.members:
             for b in item.members:
@@ -347,7 +353,8 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
                 if pair is None:
                     continue
                 agree = quantities_agree(a, b)
-                if same_file and not agree and _vor_files(item) & _vor_files(group):
+                shared = {a.sources[0].file, b.sources[0].file} & _files(item) & _files(group)
+                if same_file and not agree and (vor_files or shared):
                     continue
                 candidate = (agree, pair)
                 if score is None or candidate > score:

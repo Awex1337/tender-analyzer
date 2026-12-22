@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -29,6 +30,7 @@ WORKER_CODE = """
 import sys
 import tender.jobs.worker as w
 
+child = {child}
 original = w.run_next
 w.run_next = lambda poll=0.5: original(command=child, poll=poll)
 w.run_worker()
@@ -62,7 +64,7 @@ def _wait_until(predicate: Any, limit: float, step: float = 0.05) -> bool:
 
 
 def test_job_exit_code_becomes_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ненулевой код возврата задачи记 как ошибка с этим кодом."""
+    """Ненулевой код возврата задачи记: состояние error и этот код."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
     job = queue.submit("test")
 
@@ -126,9 +128,9 @@ def test_run_worker_refuses_second_start(
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
     queue.beat()
     path = queue.queue_dir() / queue.BEAT_NAME
-    data = __import__("json").loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["pid"] = os.getppid()
-    path.write_text(__import__("json").dumps(data), encoding="utf-8")
+    path.write_text(json.dumps(data), encoding="utf-8")
 
     with pytest.raises(ValueError, match="обработчик уже запущен"):
         worker.run_worker(once=True)
@@ -142,7 +144,11 @@ def test_signals_kill_job_and_clear_beat(
     job = queue.submit("test")
     pid_file = tmp_path / "child.pid"
     child_code = CHILD_CODE.format(pid_file=str(pid_file))
-    child = lambda job_id: [sys.executable, "-c", child_code]  # noqa: E731
+
+    def child(job_id: str) -> list[str]:
+        """Команда дочернего процесса, который игнорирует SIGTERM."""
+        return [sys.executable, "-c", child_code]
+
     code = WORKER_CODE.format(child=repr(child))
 
     process = subprocess.Popen([sys.executable, "-c", code], env=_env())

@@ -160,7 +160,6 @@ def _prepare(slug: str, signature: str) -> None:
         set_error(error)
         return
     st.session_state["xlsx"] = (signature, data)
-    bump()
 
 
 def _lost_warning(slug: str) -> None:

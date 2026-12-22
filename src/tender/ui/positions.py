@@ -255,6 +255,11 @@ def render(slug: str | None) -> None:
     only_check, category, group, text = _filters(slug, positions)
     visible = filter_rows(rows, only_check, category, group, text)
 
+    if not visible:
+        st.info("Нет строк по этим условиям.")
+    else:
+        _table(slug, visible, stale)
+
     if not stale:
         render_add(slug, st.session_state.get("table-no", 0), bump)
         signature = (slug, edits.base, edits.model_dump_json())
@@ -265,8 +270,3 @@ def render(slug: str | None) -> None:
             args=(slug, signature),
         )
         _download(slug, signature)
-
-    if not visible:
-        st.info("Нет строк по этим условиям.")
-    else:
-        _table(slug, visible, stale)

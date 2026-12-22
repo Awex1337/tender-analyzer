@@ -21,6 +21,7 @@ from tender.review import (
     source_place,
     unit_or_dash,
 )
+from tender.ui.edit_form import render_add, render_form
 from tender.ui.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
 from tender.schema import Category, Position
 
@@ -122,9 +123,16 @@ def _filters(slug: str, positions: list[Position]) -> tuple[bool, object | None,
     return only_check, category, group, text
 
 
-def _render_details(slug: str, selected: object, stale: bool) -> None:
-    """Карточка выбранной строки: пока только наименование позиции."""
-    st.subheader(name_with_mark(selected.position))
+def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> None:
+    """Карточка выбранной строки: слева форма правки, справа наименование позиции."""
+    left, right = st.columns(2)
+    with left:
+        if stale:
+            st.info("Сначала перенесите правки.")
+        else:
+            render_form(slug, selected, table_no, bump)
+    with right:
+        st.subheader(name_with_mark(selected.position))
 
 
 def render(slug: str | None) -> None:
@@ -169,5 +177,8 @@ def render(slug: str | None) -> None:
             break
     if selected is None:
         st.caption("Выберите строку, чтобы увидеть источник и исправить её.")
-        return
-    _render_details(slug, selected, stale)
+    else:
+        _render_details(slug, selected, st.session_state.get("table-no", 0), stale)
+
+    if not stale:
+        render_add(slug, st.session_state.get("table-no", 0), bump)

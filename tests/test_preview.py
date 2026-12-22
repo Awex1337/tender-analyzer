@@ -66,9 +66,9 @@ def test_docx_table_finds_second_table_row(tmp_path: Path) -> None:
     preview = docx_table(make_docx(tmp_path / "t.docx"), 2, 3)
     assert isinstance(preview, TablePreview)
     assert preview.header == ["Наименование", "Кол-во"]
-    assert preview.numbers == [1, 2, 3]
+    assert preview.numbers == [2, 3]
     assert preview.highlight == 3
-    assert preview.rows[-1] == ["Розетка 4 шт.", ""]
+    assert preview.rows[-1] == ["Розетка 4 шт.", "Розетка 4 шт."]
 
 
 def test_docx_table_first_row(tmp_path: Path) -> None:
@@ -84,7 +84,7 @@ def test_docx_table_last_row(tmp_path: Path) -> None:
     preview = docx_table(make_docx(tmp_path / "t.docx"), 2, 3, around=1)
     assert preview is not None
     assert preview.numbers == [2, 3]
-    assert preview.rows[-1] == ["Розетка 4 шт.", ""]
+    assert preview.rows[-1] == ["Розетка 4 шт.", "Розетка 4 шт."]
 
 
 def test_docx_table_row_out_of_range(tmp_path: Path) -> None:

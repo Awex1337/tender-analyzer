@@ -145,7 +145,7 @@ def test_sum_key_drops_separators() -> None:
 def test_numbers_splits_sizes_and_counts() -> None:
     """Размер отделяется от одиночных чисел, напряжение и разрядность отбрасываются."""
     sizes, counts = numbers(compare_text(pos("Кабель ВВГнг(А)-LS 5х16-660 0,38 кВ", quantity=1, unit="м")))
-    assert sizes == {"5х16"}
+    assert sizes == {"5x16"}
     assert counts == Counter({"0,38"})
 
     sizes, counts = numbers(compare_text(pos("Труба стальная 100 мм", quantity=1, unit="м")))

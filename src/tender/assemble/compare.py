@@ -40,14 +40,17 @@ _STANDARD_RE = re.compile(r"(?<![а-я])(?:гост|ост|ту|сто)\s*р?\s*
 
 # Напряжение после «-»: «-660», «-0,66 кВ», «-1000(1)».
 _VOLTAGE_RE = re.compile(
-    r"(х\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
+    r"([хx]\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
 )
 
 # Разрядность площади/объёма: «мм2», «м3».
 _UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
 
-# Размер: «50х4», «4х2,5х100».
-_SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:х\d+(?:[.,]\d+)?)+")
+# Размер: «50х4», «4х2,5х100» (знак умножения может быть латинским).
+_SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:[хx]\d+(?:[.,]\d+)?)+")
+
+# Единица, приклеенная к числу: «4500мм» -> «4500 мм».
+_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм|мм2|мм3|см|м2|м3|м|кг|г|т|шт|мк)")
 
 # Одиночное число.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
@@ -156,8 +159,9 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
     Returns:
         Множество размеров и счётчик одиночных чисел.
     """
-    stripped = _VOLTAGE_RE.sub(r"\1 ", text)
-    stripped = _UNIT_DIGIT_RE.sub(" ", stripped)
+    stripped = _UNIT_DIGIT_RE.sub(" ", text)
+    stripped = _UNIT_SUFFIX_RE.sub(r" \1", stripped)
+    stripped = _VOLTAGE_RE.sub(r"\1 ", stripped)
 
     sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
     rest = _SIZE_RE.sub(" ", stripped)
@@ -256,7 +260,13 @@ def _sizes_differ(sizes_a: set[str], sizes_b: set[str]) -> bool:
 
 
 def _nested(counts: Counter[str], other: Counter[str]) -> bool:
-    """True, когда ``counts`` не превышает ``other`` ни по одному числу."""
+    """True, когда ``counts`` не превышает ``other`` ни по одному числу.
+
+    Пустой счётчик вложенным не считается: иначе любое число из другой позиции
+    выглядело бы «покрытым» и правило количества срабатывало бы ложно.
+    """
+    if not counts or not other:
+        return False
     return all(counts[number] <= amount for number, amount in other.items())
 
 

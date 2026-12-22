@@ -13,7 +13,7 @@ from tender.schema import Position
 
 def test_check_reasons_reports_low_confidence() -> None:
     """Уверенность ниже порога попадает в причины проверки."""
-    position = Position(name="Кабель", confidence=0.59)
+    position = Position(name="Кабель", confidence=0.59, quantity=1)
 
     assert check_reasons(position) == ["уверенность 0.59"]
 

@@ -8,7 +8,7 @@ import pytest
 import tender.ui
 from streamlit.testing.v1 import AppTest
 
-from tender.edits import Edits, RowEdit, save_edits
+from tender.edits import Edits, result_version, save_edits
 from tender.schema import Category, Position, PositionList, load_positions, save_positions
 
 _SLUG = "kachestvo"
@@ -116,8 +116,9 @@ def test_run_shows_metrics(data_dir: Path) -> None:
     assert not at.exception
 
     values = [metric.value for metric in at.metric]
+    # Полнота: 1 из 2; точность: 1 из 2 (одна позиция пропущена, одна лишняя).
     assert values[0] == "50.0 %"
-    assert values[1] == "100.0 %"
+    assert values[1] == "50.0 %"
     assert any("Пропущено: 1" in str(item.value) for item in at.markdown)
     assert any("Лишнее: 1" in str(item.value) for item in at.markdown)
 
@@ -158,9 +159,10 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     assert at.metric[0].value == "50.0 %"
 
     work = data_dir / "work" / _SLUG
-    positions = load_positions(work / "result.json").positions
+    # ``base`` обязан совпадать с хешем ``result.json``, иначе правки считаются
+    # устаревшими и ``compare`` вернёт тот же отчёт, что и до них.
     edits = Edits(
-        base="нет",
+        base=result_version(work / "result.json"),
         added=[_position("Лампа 100Вт", 10.0)],
     )
     save_edits(work / "edits.json", edits)

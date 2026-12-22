@@ -9,14 +9,22 @@ from tender.assemble.compare import (
     compare_text,
     numbers,
     quantities_agree,
+    quantity_variants,
     same_item,
     similarity,
     sum_key,
 )
 from tender.normalize import norm_text
-from tender.schema import Position
+from tender.schema import Position, SourceRef
 
-__all__ = ["Item", "source_rank", "link_by_code", "sum_within", "merge_documents"]
+__all__ = [
+    "Item",
+    "source_rank",
+    "link_by_code",
+    "sum_within",
+    "merge_documents",
+    "build_positions",
+]
 
 # Ранги источников: чертёж, таблица PDF, строка ВОР, опросный лист, текст.
 _RANK_BY_KIND: dict[str, int] = {"docx": 1, "pdf": 2, "vor": 3, "quest": 4, "text": 5}
@@ -32,6 +40,12 @@ _PREFIX_LEN = 3
 
 # Точность округления суммарного количества.
 _QTY_PRECISION = 6
+
+# Надбавка за каждый дополнительный файл к доверенности предмета.
+_CONFIDENCE_PER_FILE = 0.05
+
+# Максимальная доверенность итоговой позиции.
+_CONFIDENCE_MAX = 0.99
 
 
 @dataclass
@@ -334,6 +348,247 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
             best = group
             best_score = score
     return best
+
+
+def _ordered_members(item: Item) -> list[Position]:
+    """Члены предмета в порядке источника: сначала ``main``, затем по рангу."""
+    members = item.members
+    if not members:
+        return []
+    rest = sorted(members[1:], key=source_rank)
+    return [members[0], *rest]
+
+
+def _main_rows(item: Item) -> list[Position]:
+    """Строки главной группы предмета: первая строка ``rows`` или сам ``main``."""
+    if item.rows and item.rows[0]:
+        return list(item.rows[0])
+    return [item.members[0]] if item.members else []
+
+
+def _other_rows(item: Item) -> list[Position]:
+    """Все строки предмета кроме строк главной группы."""
+    head = {id(position) for position in _main_rows(item)}
+    rows: list[Position] = []
+    for row in item.rows:
+        for position in row:
+            if id(position) not in head:
+                rows.append(position)
+    return rows
+
+
+def _first_known_quantity(members: list[Position]) -> float | None:
+    """Первое известное количество среди членов предмета в заданном порядке."""
+    for member in members:
+        if member.quantity is not None:
+            return member.quantity
+    return None
+
+
+def _common_unit(main: Position, members: list[Position]) -> str | None:
+    """Единица предмета: единица ``main`` или единица agreeing-члена."""
+    if main.unit:
+        return main.unit
+    for member in members:
+        if member is main or not member.unit:
+            continue
+        if quantities_agree(main, member):
+            return member.unit
+    return None
+
+
+def _first_field(
+    members: list[Position], field: str
+) -> str | None:
+    """Первое непустое значение поля ``field`` среди членов предмета."""
+    for member in members:
+        value = getattr(member, field)
+        if value:
+            return value
+    return None
+
+
+def _common_confidence(members: list[Position]) -> float | None:
+    """Максимальная доверенность с надбавкой за разные файлы, не выше 0.99."""
+    known = [m.confidence for m in members if m.confidence is not None]
+    if not known:
+        return None
+    files = {
+        src.file
+        for member in members
+        for src in member.sources
+        if src.file
+    }
+    bonus = _CONFIDENCE_PER_FILE * (max(len(files), 1) - 1)
+    return min(max(known) + bonus, _CONFIDENCE_MAX)
+
+
+def _quantity_by_source(members: list[Position]) -> dict[str, str]:
+    """«файл: количество с единицей» по первому члену каждого файла."""
+    result: dict[str, str] = {}
+    for member in members:
+        if member.quantity is None or not member.sources:
+            continue
+        file = member.sources[0].file
+        if not file or file in result:
+            continue
+        unit = member.unit or ""
+        result[file] = f"{member.quantity:g} {unit}".strip()
+    return result
+
+
+def _conflict_flags(
+    main: Position, members: list[Position]
+) -> tuple[bool, list[str]]:
+    """Признак конфликта количества и флаг ``units_differ`` по остальным членам."""
+    if main.quantity is None:
+        return False, []
+    conflict = False
+    units_differ = False
+    for member in members:
+        if member is main or member.quantity is None:
+            continue
+        if quantities_agree(main, member):
+            continue
+        conflict = True
+        base_main = quantity_variants(main)[0][1]
+        base_other = quantity_variants(member)[0][1]
+        if base_main != base_other and base_main is not None and base_other is not None:
+            units_differ = True
+    return conflict, ["units_differ"] if units_differ else []
+
+
+def _collect_sources(positions: list[Position]) -> list[SourceRef]:
+    """Источники строк в порядке следования, без повторов."""
+    result: list[SourceRef] = []
+    seen: set[tuple] = set()
+    for position in positions:
+        for src in position.sources:
+            key = (
+                src.file,
+                src.sheet,
+                src.page,
+                src.row,
+                src.table,
+                src.snippet,
+                src.sheet_code,
+                src.sheet_title,
+                src.ocr,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(src)
+    return result
+
+
+def _merge_note(base: str | None, extra: str | None) -> str | None:
+    """Дописать ``extra`` к ``base`` через «; »."""
+    parts = [part for part in (base, extra) if part]
+    return "; ".join(parts) if parts else None
+
+
+def _summed_note(rows: list[Position]) -> str | None:
+    """Текст «сложено: 600 + 2905 + 35» по известным количествам строк."""
+    known = [row.quantity for row in rows if row.quantity is not None]
+    if len(known) < 2:
+        return None
+    return "сложено: " + " + ".join(f"{qty:g}" for qty in known)
+
+
+def build_positions(item: Item) -> list[Position]:
+    """Собрать итоговые позиции перечня из одного предмета.
+
+    Члены предмета упорядочиваются по :func:`source_rank` (устойчиво), главной
+    считается первая member, её строки — ``item.rows[0]``. Количества разных
+    документов не складываются: для строк ВОР берётся уже суммарное количество
+    главной позиции, для остальных строк возвращается по позиции на каждую строку
+    с её собственным источником.
+
+    Args:
+        item: Предмет, например результат :func:`sum_within` или
+            :func:`merge_documents`.
+
+    Returns:
+        Список итоговых позиций; входные объекты не изменяются.
+    """
+    members = _ordered_members(item)
+    if not members:
+        return []
+
+    main = members[0]
+    main_rows = _main_rows(item)
+    other_rows = _other_rows(item)
+
+    quantity = main.quantity if main.quantity is not None else _first_known_quantity(members)
+    unit = _common_unit(main, members)
+    gost = _first_field(members, "gost")
+    characteristics = _first_field(members, "characteristics")
+    category = _first_field(members, "category")
+    section = _first_field(members, "section")
+    group = _first_field(members, "group")
+    confidence = _common_confidence(members)
+    by_source = _quantity_by_source(members)
+    qty_conflict, conflict_flags = _conflict_flags(main, members)
+
+    common: dict[str, object] = {
+        "unit": unit,
+        "gost": gost,
+        "characteristics": characteristics,
+        "category": category,
+        "section": section,
+        "group": group,
+        "confidence": confidence,
+        "quantity_by_source": by_source,
+        "qty_conflict": qty_conflict,
+    }
+
+    if _kind(main) == "vor":
+        flags = [*main.flags]
+        note = main.note
+        if len(main_rows) > 1:
+            if "summed" not in flags:
+                flags.append("summed")
+            note = _merge_note(note, _summed_note(main_rows))
+        sources = _collect_sources([*main_rows, *other_rows])
+        if any(src.ocr for src in sources) and "ocr" not in flags:
+            flags.append("ocr")
+        for flag in conflict_flags:
+            if flag not in flags:
+                flags.append(flag)
+        return [
+            main.model_copy(
+                update={
+                    **common,
+                    "quantity": quantity,
+                    "note": note,
+                    "flags": flags,
+                    "sources": sources,
+                }
+            )
+        ]
+
+    result: list[Position] = []
+    for row in main_rows:
+        flags = [*main.flags]
+        for flag in conflict_flags:
+            if flag not in flags:
+                flags.append(flag)
+        sources = _collect_sources([row, *other_rows])
+        if any(src.ocr for src in sources) and "ocr" not in flags:
+            flags.append("ocr")
+        result.append(
+            row.model_copy(
+                update={
+                    **common,
+                    "quantity": row.quantity if row.quantity is not None else quantity,
+                    "note": _merge_note(row.note, main.note),
+                    "flags": flags,
+                    "sources": sources,
+                }
+            )
+        )
+    return result
 
 
 def merge_documents(items: list[Item]) -> list[Item]:

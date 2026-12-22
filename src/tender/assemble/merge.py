@@ -254,9 +254,3 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
                 update["note"] = note
             item.members[0] = item.members[0].model_copy(update=update)
 
-    return items
-```
-
-tests/test_assemble_sum.py
-```python
-<<<<<<< SEARCH

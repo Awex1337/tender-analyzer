@@ -39,6 +39,11 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def _buttons(at: AppTest, key: str) -> list:
+    """Кнопки приложения с ключом ``key``; пустой список, если их нет."""
+    return [button for button in at.button if button.key == key]
+
+
 def _screen(data_dir: Path) -> AppTest:
     """Приложение на экране «Перечень» с выбранным тендером ``SLUG``."""
     at = AppTest.from_file(
@@ -58,14 +63,16 @@ def test_hint_follows_download_button(data_dir: Path) -> None:
 
     at.button(key="prepare-xlsx").click().run()
     assert not at.exception
-    assert len(at.button(key="download-xlsx")) == 1
-    assert PREPARE_HINT in at.caption.value
+    assert not at.error
+    assert len(_buttons(at, "download-xlsx")) == 1
+    assert PREPARE_HINT in at.caption.values
 
     at.text_input(key="add-name-0").set_value("Новая")
     at.button(key="add-save-0").click().run()
     assert not at.exception
-    assert len(at.button(key="download-xlsx")) == 0
-    assert PREPARE_HINT not in at.caption.value
+    assert not at.error
+    assert _buttons(at, "download-xlsx") == []
+    assert PREPARE_HINT not in at.caption.values
 
 
 def test_add_and_prepare_without_visible_rows(data_dir: Path) -> None:
@@ -74,6 +81,6 @@ def test_add_and_prepare_without_visible_rows(data_dir: Path) -> None:
 
     at.text_input(key="filter-text").set_value("ййййй").run()
     assert not at.exception
-    assert NO_ROWS_TEXT in at.info.value
-    assert len(at.button(key="prepare-xlsx")) == 1
+    assert NO_ROWS_TEXT in at.info.values
+    assert len(_buttons(at, "prepare-xlsx")) == 1
     assert [button for button in at.button if button.key.startswith("add-save-")]

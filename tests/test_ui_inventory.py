@@ -174,4 +174,3 @@ def test_no_inventory_shows_hint(data_dir: Path) -> None:
     make_tender(data_dir)
     at = open_inventory(data_dir)
     assert any("Описи ещё нет" in str(info.value) for info in at.info)
-</file>

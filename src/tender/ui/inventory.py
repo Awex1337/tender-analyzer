@@ -243,4 +243,3 @@ def render(slug: str | None) -> None:
         on_click=_save,
         args=(slug, rows, True),
     )
-</file>

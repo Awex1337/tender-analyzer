@@ -43,11 +43,10 @@ _VOLTAGE_RE = re.compile(
     r"([хx]\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
 )
 
-# Разрядность площади/объёма: «мм2», «м3».
-_UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
-
 # Единица, приклеенная к числу: «4500мм» -> «4500 мм».
-_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм|см|м|кг|г|т|шт|мк)")
+# Суффиксы перечислены от длинных к коротким, а после единицы не может идти
+# ещё одна буква — иначе «мм» в «50х4 мм» съедалось бы как «м» + «м».
+_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм2|мм3|мм|см|мк|кг|шт|см|м|г|т)(?![а-яa-zё])")
 
 # Размер: «50х4», «4х2,5х100» (знак умножения может быть латинским).
 _SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:[хx]\d+(?:[.,]\d+)?)+")
@@ -63,7 +62,7 @@ _BRACKETS_RE = re.compile(r"[()\[\]{}«»\"'„“”]")
 
 # Масса в килограммах из характеристики.
 _MASS_RE = re.compile(
-    r"(?i)масс[^:;]*кг[^:;]*:\s*(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)",
+    r"(?i)масс[^:;]*кг[^:;]*:?\s*(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)",
 )
 
 # Латинские двойники кириллицы внутри марок.
@@ -162,7 +161,8 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
     """
     stripped = _VOLTAGE_RE.sub(r"\1 ", text)
     stripped = _UNIT_SUFFIX_RE.sub(r" \1", stripped)
-    stripped = _UNIT_DIGIT_RE.sub(" ", stripped)
+    # Разрядность площади/объёма отбрасывается: «мм2» -> «мм», «м3» -> «м».
+    stripped = re.sub(r"(?<=[а-яё])[23](?!\d)", " ", stripped)
 
     sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
     rest = _SIZE_RE.sub(" ", stripped)
@@ -269,18 +269,15 @@ def _sizes_differ(sizes_a: set[str], sizes_b: set[str]) -> bool:
     return bool(sizes_a) and bool(sizes_b) and sizes_a != sizes_b
 
 
-def _nested(counts: Counter[str], other: Counter[str]) -> bool:
-    """True, когда ``counts`` не превышает ``other`` ни по одному числу.
+def _nested(counts_a: Counter[str], counts_b: Counter[str]) -> bool:
+    """True, когда счётчики чисел вложены: один является подмножеством другого.
 
-    Пустой счётчик является подмножеством любого: ``all(...)`` по пустому
-    iterable возвращает ``True``.
+    Пустой счётчик — подмножество любого, поэтому позиция без чисел ничего не
+    противоречит. Разные непустые числа не вложены: «120-2» против «120-3».
     """
-    return all(counts[number] <= amount for number, amount in other.items())
-
-
-def _one_nested(counts_a: Counter[str], counts_b: Counter[str]) -> bool:
-    """True, когда один счётчик чисел является подмножеством другого."""
-    return _nested(counts_a, counts_b) or _nested(counts_b, counts_a)
+    return all(
+        counts_a[number] <= amount for number, amount in counts_b.items()
+    ) or all(counts_b[number] <= amount for number, amount in counts_a.items())
 
 
 def same_item(a: Position, b: Position) -> str | None:
@@ -304,7 +301,7 @@ def same_item(a: Position, b: Position) -> str | None:
         and counts_a == counts_b
         and (bool(sizes_a) or bool(sizes_b) or bool(counts_a) or bool(counts_b))
     )
-    nested = _one_nested(counts_a, counts_b)
+    nested = _nested(counts_a, counts_b)
     set_ratio, sort_ratio = similarity(text_a, text_b)
 
     if equal:

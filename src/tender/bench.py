@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tender.assemble.run import run_assemble
-from tender.config import data_dir, gold_dir, ocr_settings, work_dir
+from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, ocr_settings, work_dir
 from tender.evaluate import EvalReport, evaluate
 from tender.extract.run import run_extract
 from tender.ingest.classify import RULES_VERSION
@@ -78,6 +78,10 @@ _NO_POSITIONS = "нет позиций"
 # Признак OCR в колонке ``ocr``.
 _OCR_ON = "да"
 _OCR_OFF = "нет"
+
+# Настройки OCR, записываемые в журнал, когда они не переданы вызывающим кодом.
+_DEFAULT_OCR_DPI = DEFAULT_OCR_DPI
+_DEFAULT_OCR_PSM = DEFAULT_OCR_PSM
 
 # Пустая ячейка числовой колонки.
 _BLANK = ""
@@ -562,6 +566,8 @@ def run_bench(
     no_llm: bool = False,
     assemble_only: bool = False,
     tag: str = "",
+    ocr_dpi: int = _DEFAULT_OCR_DPI,
+    ocr_psm: int = _DEFAULT_OCR_PSM,
 ) -> BenchResult:
     """Замерить качество пайплайна по списку тендеров.
 
@@ -578,6 +584,8 @@ def run_bench(
         no_llm: LLM не используется.
         assemble_only: Разбор пакета не запускается, только сборка и сверка.
         tag: Метка прогона, попадает в колонку ``tag`` журнала.
+        ocr_dpi: Разрешение рендера страницы для OCR; берётся из ``ocr_info``, если оно передано.
+        ocr_psm: Режим разметки страницы Tesseract; берётся из ``ocr_info``, если оно передано.
 
     Returns:
         :class:`BenchResult` с итогами, путями журнала и каталога отчётов.
@@ -590,8 +598,9 @@ def run_bench(
     commit = _git_commit()
 
     names = list(tenders) if tenders else _default_tenders()
-    dpi = int(getattr(ocr_info, "dpi", 0) or 0)
-    psm = int(getattr(ocr_info, "psm", 0) or 0)
+    # Без ``ocr_info`` в журнал попадают настройки по умолчанию: те же, что и в CLI.
+    dpi = int(getattr(ocr_info, "dpi", 0) or ocr_dpi)
+    psm = int(getattr(ocr_info, "psm", 0) or ocr_psm)
 
     result = BenchResult(date=date, report_dir=report_dir, csv_path=csv_path)
     if not names:
@@ -651,18 +660,20 @@ def _run_one(
     log_path = wd / "logs" / LLM_LOG_NAME
     offset = _log_offset(log_path)
     started = time.monotonic()
-    # Клиент создаётся один раз: его имя попадает и в строку журнала, и в ключ поиска
-    # предыдущего прогона, иначе строки журнала никогда не совпадают.
-    llm: Any = None if no_llm else (make_llm(slug) if make_llm else None)
-    item.model = _model_name(llm)
-    # Признак OCR берётся до прогона: он же записывается в строку журнала.
-    ocr: Any = None if no_llm or assemble_only else (make_ocr() if make_ocr else None)
-    item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
-
-    # Предыдущий прогон ищется по тем же настройкам, что попадут в строку журнала.
-    item.previous = bench_history(slug, item.model, item.ocr, dpi, psm, path=None)
-
+    llm: Any = None
+    ocr: Any = None
     try:
+        # Клиент создаётся один раз: его имя попадает и в строку журнала, и в ключ поиска
+        # предыдущего прогона, иначе строки журнала никогда не совпадают.
+        llm = None if no_llm else (make_llm(slug) if make_llm else None)
+        item.model = _model_name(llm)
+        # Признак OCR берётся до прогона: он же записывается в строку журнала.
+        ocr = None if no_llm or assemble_only else (make_ocr() if make_ocr else None)
+        item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
+
+        # Предыдущий прогон ищется по тем же значениям, что и в строку журнала.
+        item.previous = bench_history(slug, item.model, item.ocr, item.ocr_dpi, item.ocr_psm)
+
         gold = load_positions(gold_dir() / f"{slug}.json")
         item.gold = len(gold.positions)
 

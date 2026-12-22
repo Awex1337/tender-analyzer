@@ -62,10 +62,23 @@ def _csv_values(
     dpi: str = "300",
     psm: str = "6",
 ) -> list[str]:
-    """Ячейки строки ``bench.csv`` с заданными метаданными и полнотой."""
-    cells = dict(zip(CSV_HEADER, (*date, "", "abc1234", tender, model, ocr, dpi, psm)))
-    cells["recall"] = recall
-    return [cells[column] for column in CSV_HEADER]
+    """Ячейки строки ``bench.csv`` с заданными метаданными и полнотой.
+
+    Остальные колонки журнала остаются пустыми: сравнение прогонов опирается
+    только на тендер, модель, настройки OCR и полноту.
+    """
+    known = {
+        "date": date,
+        "tag": "",
+        "commit": "abc1234",
+        "tender": tender,
+        "model": model,
+        "ocr": ocr,
+        "ocr_dpi": dpi,
+        "ocr_psm": psm,
+        "recall": recall,
+    }
+    return [known.get(column, "") for column in CSV_HEADER]
 
 
 def _write_bench_csv(data_dir: Path, rows: list[list[str]]) -> Path:

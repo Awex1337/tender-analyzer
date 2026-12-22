@@ -9,7 +9,6 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import tender.ui
-from tender.review import name_with_mark
 from tender.schema import Category, Position, PositionList, save_positions
 
 _SLUG = "test"
@@ -151,8 +150,8 @@ def test_text_search_narrows_table(app: tuple[AppTest, Path]) -> None:
     assert frame["Наименование"].tolist() == ["Кабель"]
 
 
-def test_selection_shows_position_name(app: tuple[AppTest, Path]) -> None:
-    """Выбор строки показывает её наименование с маркой."""
+def test_selection_shows_source_panel(app: tuple[AppTest, Path]) -> None:
+    """Выбор строки показывает форму правки и панель источника."""
     at, _ = app
     at.session_state["positions-0"] = {
         "selection": {"rows": [1], "columns": [], "cells": []}
@@ -161,8 +160,9 @@ def test_selection_shows_position_name(app: tuple[AppTest, Path]) -> None:
     assert not at.exception
     assert [element.value for element in at.subheader] == [
         "Правка строки",
-        name_with_mark(_positions()[1]),
+        "Откуда взято",
     ]
+    assert any("Источника нет" in element.value for element in at.info)
 
 
 def test_without_result_shows_info(

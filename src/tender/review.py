@@ -103,12 +103,13 @@ def check_reasons(position: Position) -> list[str]:
         reasons.append(f"уверенность {position.confidence:.2f}")
     if position.qty_conflict:
         reasons.append(QTY_CONFLICT_TEXT)
-    if position.quantity is None:
-        reasons.append(NO_QUANTITY_TEXT)
     for flag in position.flags:
         if flag in IGNORED_CHECK_FLAGS:
             continue
         reasons.append(FLAG_TEXTS.get(flag, flag))
+    # Отсутствие количества — самостоятельная причина, а не фон для остальных.
+    if not reasons and position.quantity is None:
+        reasons.append(NO_QUANTITY_TEXT)
     return reasons
 
 

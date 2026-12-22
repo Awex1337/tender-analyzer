@@ -554,9 +554,12 @@ def build_positions(item: Item) -> list[Position]:
     group = _first_field(members, "group")
     confidence = _common_confidence(members)
     by_source = _quantity_by_source(members)
-    qty_conflict, conflict_flags = _conflict_flags(
-        main, members, {id(row) for row in main_rows}
-    )
+    conflict_members = [
+        member
+        for member in members
+        if id(member) not in {id(row) for row in main_rows}
+    ]
+    qty_conflict, conflict_flags = _conflict_flags(main, conflict_members)
 
     common: dict[str, object] = {
         "unit": unit,

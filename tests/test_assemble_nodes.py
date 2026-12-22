@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from tender.assemble.nodes import apply_nodes
@@ -123,8 +121,8 @@ def test_mismatched_mass_keeps_rows_and_rejects_heading() -> None:
 def test_page_without_headings_unchanged() -> None:
     """Страница без заголовков остаётся без изменений."""
     rows = [
-        make_position("Лист", quantity=3.0, page=1),
-        make_position("Болт", quantity=4.0, page=1),
+        make_position("Лист стальной", quantity=3.0, page=1),
+        make_position("Болт М12", quantity=4.0, page=1),
     ]
     kept, rejected, details = apply_nodes(rows)
 
@@ -176,10 +174,11 @@ def test_quantity_rounding() -> None:
     """Количество округляется не грубее шести знаков."""
     rows = [
         make_position("Рама Р-1", quantity=3.0, page=1),
+        make_position("Рама Р-1", quantity=None, unit=None, page=2),
         make_position("Лист", quantity=0.0000004, page=2),
     ]
     kept, _, _ = apply_nodes(rows)
-    assert kept[1].quantity == 0.000001
+    assert kept[2].quantity == 0.000001
 
 
 if __name__ == "__main__":

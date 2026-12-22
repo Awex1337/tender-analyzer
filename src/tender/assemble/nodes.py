@@ -33,6 +33,9 @@ _MASS_TOLERANCE = 0.01
 # Точность округления количеств.
 _QTY_DECIMALS = 6
 
+# Минимальный ненулевой округлённый результат: ниже него количество не опускается.
+_MIN_QTY = 10.0**-6
+
 # Причина отклонения заголовка узла.
 _HEADING_REASON = "заголовок узла"
 
@@ -41,8 +44,14 @@ _MASS_NOTE = "масса узла не сошлась"
 
 
 def _round_qty(value: float) -> float:
-    """Округлить количество не грубее шести знаков после запятой."""
-    return round(value, _QTY_DECIMALS)
+    """Округлить количество не грубее шести знаков после запятой.
+
+    Ненулевое количество не должно округляться в ноль: «0,0000004 × 3» -> ``0,000001``.
+    """
+    rounded = round(value, _QTY_DECIMALS)
+    if rounded == 0.0 and value != 0.0:
+        return _MIN_QTY if value > 0.0 else -_MIN_QTY
+    return rounded
 
 
 def _node_code(position: Position) -> str | None:
@@ -265,26 +274,21 @@ def apply_nodes(
     pages = _group_pages(positions)
     counts = _node_counts(pages)
 
-    kept: list[Position] = []
     rejected: list[RejectedPosition] = []
     details: list[NodeDetail] = []
-
-    for position in positions:
-        key = _page_key(position)
-        if key is None or not _has_table(position):
-            kept.append(position)
 
     processed: set[tuple[str, int]] = set()
     result: list[Position] = []
     for position in positions:
         key = _page_key(position)
-        if key is None or not _has_table(position) or key in processed:
+        if key is None or not _has_table(position):
             result.append(position)
             continue
+        if key in processed:
+            continue
         processed.add(key)
-        page_rows = pages[key]
         page_kept: list[Position] = []
-        _process_page(page_rows, counts[key], page_kept, rejected, details)
+        _process_page(pages[key], counts[key], page_kept, rejected, details)
         result.extend(page_kept)
 
     return result, rejected, details

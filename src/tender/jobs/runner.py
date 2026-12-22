@@ -34,7 +34,6 @@ def _ensure_llm(
     job: Job,
     make_llm: Callable[[str], Any],
     cache: dict[str, Any],
-    warned: list[bool],
 ) -> Any:
     """Создать клиент модели один раз на задачу; при недоступности — ``None``."""
     if job.no_llm:
@@ -46,9 +45,6 @@ def _ensure_llm(
                 llm.ping()
             except LLMUnavailable:
                 llm = None
-        if llm is None and not warned[0]:
-            warned[0] = True
-            status = read_status(read_job(slug).id) if False else None  # placeholder
         cache["llm"] = llm
     return cache["llm"]
 

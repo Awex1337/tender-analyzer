@@ -83,19 +83,6 @@ def test_run_ui_starts_worker_first_and_stops_it_after_server() -> None:
     assert server.terminated is False
 
 
-def test_run_ui_does_not_start_second_worker() -> None:
-    """Живой воркер не запускает второй процесс."""
-    popen = FakePopen()
-
-    launch.run_ui(
-        port=8511,
-        open_browser=False,
-        popen=popen,
-    )
-
-    assert popen.commands == [launch.streamlit_command(8511, True)]
-
-
 def test_run_ui_skips_worker_when_alive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

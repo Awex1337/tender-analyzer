@@ -16,7 +16,7 @@ def _positions() -> PositionList:
     """Два одинаковых наименования с разными количествами: конфликт количеств."""
     return PositionList(
         tender="t",
-        origin="extract",
+        origin="pipeline",
         positions=[
             Position(
                 name="Кабель ВВГнг 4х2,5",

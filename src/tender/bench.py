@@ -651,30 +651,24 @@ def _run_one(
     log_path = wd / "logs" / LLM_LOG_NAME
     offset = _log_offset(log_path)
     started = time.monotonic()
-    # Предыдущий прогон ищется по тем же настройкам, что попадут в строку журнала:
-    # без LLM модель пустая, без разбора пакета OCR не используется.
-    item.previous = bench_history(
-        slug,
-        "" if no_llm else _model_name(make_llm(slug) if make_llm else None),
-        _OCR_OFF if assemble_only else _OCR_ON,
-        dpi,
-        psm,
-    )
+    # Клиент создаётся один раз: его имя попадает и в строку журнала, и в ключ поиска
+    # предыдущего прогона, иначе строки журнала никогда не совпадают.
+    llm: Any = None if no_llm else (make_llm(slug) if make_llm else None)
+    item.model = _model_name(llm)
+    # Признак OCR берётся до прогона: он же записывается в строку журнала.
+    ocr: Any = None if no_llm or assemble_only else (make_ocr() if make_ocr else None)
+    item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
 
-    llm: Any = None
-    ocr: Any = None
+    # Предыдущий прогон ищется по тем же настройкам, что попадут в строку журнала.
+    item.previous = bench_history(slug, item.model, item.ocr, dpi, psm, path=None)
+
     try:
         gold = load_positions(gold_dir() / f"{slug}.json")
         item.gold = len(gold.positions)
 
         _ensure_inventory(slug)
 
-        llm = None if no_llm else (make_llm(slug) if make_llm else None)
-        item.model = _model_name(llm)
-
         if not assemble_only:
-            ocr = None if no_llm else (make_ocr() if make_ocr else None)
-            item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
             run_extract(slug, llm=llm, only=None, ocr=ocr)
 
         run_assemble(slug, llm=llm)

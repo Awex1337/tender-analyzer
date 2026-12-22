@@ -118,12 +118,20 @@ _UNIT_KEYS: dict[str, str] = {
 _UNIT_NAMES = (
     r"шт|компл|к-т|п\.?\s*м|м\.?\s*п|м[23²³]?|кв\.?\s*м|куб\.?\s*м|м\.?\s*кв|м\.?\s*куб|пог\.?\s*м|км|см|мм|га"
     r"|кг|г|т\.?\s*н|тн|т|мл|л|пар[аы]?|рул(?:он)?|уп(?:ак)?(?:овка)?|набор|лист|бухт[аы]?|бут(?:ылка)?|банк[аи]"
-    r"|бал(?:лон)?|катушк[аи]|секц(?:ия)?|систем[аы]?|точ(?:ка|ек)|цеп[ьи]|канал|жил[аы]?|мест[оа]?|меш(?:ок)?|ящ(?:ик)?"
+    r"|бал(?:лон)?|кат(?:ушк[аи])?|сек(?:ц(?:ия)?)?|систем[аы]?|точ(?:ка|ек)|цеп[ьи]|канал|жил[аы]?|мест[оа]?"
+    r"|меш(?:ок)?|ящ(?:ик)?|кор(?:обка)?|пач(?:ка)?|наб|бар(?:абан)?|фл(?:акон)?|туб[аы]?|тюбик|ведр[оа]|блок|модуль"
+    r"|узел|порт|лиц(?:ензия)?|(?:усл\.?\s*)?ед|экз|изд|хлыст|отрезок|метр(?:а|ов)?|дм[23²³]|см[23²³]|гр(?:уппа)?"
 )
 _KNOWN_UNIT_RE = re.compile(rf"(?:тыс\.?\s*|\d+\s*)?(?:{_UNIT_NAMES})\.?")
 
 #: Единица среди другого текста строки.
 _UNIT_WORD_RE = re.compile(rf"(?<![а-яёa-z.])(?:{_UNIT_NAMES})(?![а-яёa-z\d])")
+
+#: Слово «количество» в начале шапки: «Кол.», «Кол-во», «Количество».
+_QTY_TITLE_RE = re.compile(r"кол(?:ич[а-яё]*|\s*-?\s*во)?(?![а-яё])\.?")
+
+#: Единица в начале остатка шапки: «шт», «(м)», «шт на 1 узел».
+_HEADER_UNIT_RE = re.compile(rf"[\s,.:;(\[]*({_UNIT_NAMES})(?![а-яё\d])")
 
 #: Единица в конце наименования: «Кабель силовой, м».
 _NAME_UNIT_RE = re.compile(rf",\s*({_UNIT_NAMES})\.?\s*$")
@@ -454,12 +462,15 @@ def _unit_of_cell(text: str) -> str | None:
 
 
 def _unit_of_header(table: RawTable) -> str | None:
-    """Единица, указанная в шапке графы количества: «Кол., шт», «Количество, м»."""
+    """Единица, указанная в шапке графы количества: «Кол., шт», «Количество (м)», «Кол-во шт»."""
     index = table.roles.get("qty")
     if index is None or not 0 <= index < len(table.header):
         return None
-    _, comma, tail = table.header[index].partition(",")
-    return _unit_of_cell(tail) if comma else None
+    text = " ".join(table.header[index].lower().split())
+    title = _QTY_TITLE_RE.match(text)
+    tail = text[title.end() :] if title else text.partition(",")[2]
+    unit = _HEADER_UNIT_RE.match(tail)
+    return fix_unit(unit.group(1)) if unit else None
 
 
 def _is_mass_note(table: RawTable, row: list[str], note: str) -> bool:

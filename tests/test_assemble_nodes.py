@@ -179,6 +179,65 @@ def test_input_positions_are_not_modified() -> None:
     assert [p.model_dump() for p in rows] == snapshot
 
 
+def test_two_headings_with_workbook_count() -> None:
+    """Число второго узла задано в ВОР: оба узла собраны, коды заметок — свои."""
+    rows = [
+        make_position("Рама Р-1", quantity=2.0, page=1),
+        Position(
+            name="Площадка обслуживания П-1, горячий цинк",
+            quantity=8.0,
+            unit="компл",
+            sources=[SourceRef(file="ВОР.xlsx", sheet="КСР", row=30)],
+        ),
+        make_position(
+            "Рама Р-1",
+            quantity=None,
+            unit=None,
+            page=2,
+            characteristics="Масса кг: 50",
+        ),
+        make_position("Лист", quantity=5.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Болт", quantity=4.0, page=2),
+        make_position(
+            "Площадка П-1",
+            quantity=None,
+            unit=None,
+            page=2,
+            characteristics="Масса кг: 20",
+        ),
+        make_position("Уголок", quantity=2.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Гайка", quantity=6.0, page=2),
+    ]
+    kept, rejected, details = apply_nodes(rows)
+
+    assert [p.name for p in kept] == [
+        "Рама Р-1",
+        "Площадка обслуживания П-1, горячий цинк",
+        "Металл для: Рама Р-1",
+        "Болт",
+        "Металл для: Площадка П-1",
+        "Гайка",
+    ]
+    assert [p.quantity for p in kept] == [2.0, 8.0, 100.0, 8.0, 160.0, 48.0]
+    assert kept[3].note == "на узел р-1: 4 × 2"
+    assert kept[5].note == "на узел п-1: 6 × 8"
+    assert [d.position.name for d in details] == ["Лист", "Уголок"]
+    assert rejected == []
+
+
+def test_existing_note_is_kept() -> None:
+    """Заметка строки сохраняется: текст об узле дописывается через «; »."""
+    rows = [
+        make_position("Рама Р-1", quantity=2.0, page=1),
+        make_position("Рама Р-1", quantity=None, unit=None, page=2),
+        make_position("Болт", quantity=4.0, page=2, note="оцинк."),
+    ]
+    kept, _, _ = apply_nodes(rows)
+
+    assert kept[2].quantity == 8.0
+    assert kept[2].note == "оцинк.; на узел р-1: 4 × 2"
+
+
 def test_quantity_rounding() -> None:
     """Количество округляется не грубее шести знаков."""
     rows = [

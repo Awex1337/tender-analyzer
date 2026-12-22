@@ -5,11 +5,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from tender.assemble.compare import numbers, quantities_agree, sum_key
+from tender.assemble.compare import (
+    compare_text,
+    numbers,
+    quantities_agree,
+    same_item,
+    similarity,
+    sum_key,
+)
 from tender.normalize import norm_text
 from tender.schema import Position
 
-__all__ = ["Item", "source_rank", "link_by_code", "sum_within"]
+__all__ = ["Item", "source_rank", "link_by_code", "sum_within", "merge_documents"]
 
 # Ранги источников: чертёж, таблица PDF, строка ВОР, опросный лист, текст.
 _RANK_BY_KIND: dict[str, int] = {"docx": 1, "pdf": 2, "vor": 3, "quest": 4, "text": 5}
@@ -25,6 +32,9 @@ _PREFIX_LEN = 3
 
 # Точность округления суммарного количества.
 _QTY_PRECISION = 6
+
+# Максимальная длина характеристики, которая участвует в сравнении при слиянии.
+_MERGE_CHARS_LEN = 40
 
 
 @dataclass
@@ -266,4 +276,110 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
             item.members[0] = item.members[0].model_copy(update=update)
 
     return items
+
+
+def _merge_text(p: Position) -> str:
+    """Сравнимый текст позиции для слияния: имя, марка и короткая характеристика."""
+    text = compare_text(p)
+    if p.characteristics:
+        chars = p.characteristics.strip()
+        if len(chars) <= _MERGE_CHARS_LEN:
+            extra = norm_text(chars)
+            if extra and extra not in norm_text(text):
+                text = f"{text} {extra}"
+    return text
+
+
+def _merge_score(a: Position, b: Position) -> tuple[float, float] | None:
+    """Оценка пары при слиянии или ``None``, если позиции — разные предметы."""
+    if same_item(a, b) is None:
+        return None
+    return similarity(_merge_text(a), _merge_text(b))
+
+
+def _same_file(item: Item, group: Item) -> bool:
+    """Есть ли у предмета и группы позиции одного вида из одного файла."""
+    keys = {
+        (_kind(p), p.sources[0].file)
+        for p in group.members
+        if p.sources and p.sources[0].file
+    }
+    return any(
+        p.sources and p.sources[0].file and (_kind(p), p.sources[0].file) in keys
+        for p in item.members
+    )
+
+
+def _vor_files(item: Item) -> set[str]:
+    """Файлы книги ВОР среди членов предмета."""
+    return {
+        p.sources[0].file
+        for p in item.members
+        if _kind(p) == "vor" and p.sources and p.sources[0].file
+    }
+
+
+def _shares_area(item: Item, group: Item) -> bool:
+    """Пересекаются ли области суммирования предмета и группы."""
+    areas = {_area(p) for p in group.members}
+    return any(_area(p) in areas for p in item.members)
+
+
+def _can_merge(item: Item, group: Item) -> bool:
+    """Можно ли добавить предмет в группу: разные области и разные книги ВОР."""
+    if _shares_area(item, group):
+        return False
+    return not (_vor_files(item) & _vor_files(group))
+
+
+def _best_group(item: Item, groups: list[Item]) -> Item | None:
+    """Лучшая группа для предмета по паре «совпадение количества, сходство текста»."""
+    same_file = _same_file(item, groups[0]) if groups else False
+    best: Item | None = None
+    best_score: tuple[bool, tuple[float, float]] | None = None
+    for group in groups:
+        if not _can_merge(item, group):
+            continue
+        score: tuple[bool, tuple[float, float]] | None = None
+        for a in group.members:
+            for b in item.members:
+                pair = _merge_score(a, b)
+                if pair is None:
+                    continue
+                agree = quantities_agree(a, b)
+                if same_file and not agree:
+                    continue
+                candidate = (agree, pair)
+                if score is None or candidate > score:
+                    score = candidate
+        if score is not None and (best_score is None or score > best_score):
+            best = group
+            best_score = score
+    return best
+
+
+def merge_documents(items: list[Item]) -> list[Item]:
+    """Объединить предметы разных документов, описывающие один и тот же предмет.
+
+    Предметы сортируются по рангу источника (надёжные раньше), затем каждый
+    добавляется в лучшую уже собранную группу. Группа пропускается, если области
+    суммирования предмета и группы пересекаются или если у них есть строки ВОР из
+    одной книги. Предметы без подходящей группы остаются отдельными.
+
+    Args:
+        items: Предметы перечня, например результат :func:`sum_within`.
+
+    Returns:
+        Список объединённых предметов; исходные предметы и их списки не меняются.
+    """
+    ordered = sorted(items, key=lambda item: min(source_rank(m) for m in item.members))
+    groups: list[Item] = []
+    for item in ordered:
+        group = _best_group(item, groups)
+        if group is None:
+            groups.append(Item(members=list(item.members), rows=list(item.rows)))
+            continue
+        group.members.extend(item.members)
+        group.rows.extend(list(row) for row in item.rows)
+    return groups
 

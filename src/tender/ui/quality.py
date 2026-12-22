@@ -22,7 +22,7 @@ from tender.schema import Position, PositionList, load_positions
 from tender.ui.rows import format_quantity
 from tender.ui.state import set_error
 
-__all__ = ["render"]
+__all__ = ["compare", "render"]
 
 # Имя файла эталонного листа тендера в каталоге эталонов.
 _GOLD_SUFFIX = ".json"
@@ -88,30 +88,48 @@ def _bench_table(slug: str) -> list[dict[str, str]]:
     ]
 
 
-def _run(slug: str) -> None:
+def compare(slug: str) -> tuple[EvalReport, EvalReport]:
+    """Сверить перечень тендера с эталоном и вернуть отчёты до и после правок.
+
+    Загружает эталонный лист и позиции из ``result.json``, применяет правки
+    пользователя (если они есть и не устарели) и возвращает пару отчётов
+    сверки: ``(до правок, после правок)``. При отсутствии правок или при
+    устаревании второй отчёт совпадает с первым (один и тот же объект).
+
+    Args:
+        slug: Имя тендера.
+
+    Returns:
+        Кортеж ``(before, after)`` — отчёты сверки до и после правок.
+
+    Raises:
+        ValueError: Ошибка разбора данных или устаревшие правки.
+        OSError: Ошибка чтения файлов.
+    """
+    positions, edits, stale = open_edits(work_dir(slug))
+    gold = load_positions(gold_dir() / f"{slug}{_GOLD_SUFFIX}")
+    before = evaluate(
+        gold, PositionList(tender=slug, origin="pipeline", positions=positions)
+    )
+    # Без правок второй расчёт повторил бы первый: экономим секунды.
+    if stale or not (edits.rows or edits.added):
+        after = before
+    else:
+        kept, _ = final_positions(positions, edits)
+        after = evaluate(
+            gold, PositionList(tender=slug, origin="pipeline", positions=kept)
+        )
+    return before, after
+
+
+def _run(slug: str, signature: tuple[str, str, str]) -> None:
     """Сверить перечень с эталоном и запомнить отчёты вместе с подписью данных."""
     try:
-        positions, edits, stale = open_edits(work_dir(slug))
-        gold = load_positions(gold_dir() / f"{slug}{_GOLD_SUFFIX}")
-        before = evaluate(
-            gold, PositionList(tender=slug, origin="pipeline", positions=positions)
-        )
-        # Без правок второй расчёт повторил бы первый: экономим секунды.
-        if stale or not (edits.rows or edits.added):
-            after = before
-        else:
-            kept, _ = final_positions(positions, edits)
-            after = evaluate(
-                gold, PositionList(tender=slug, origin="pipeline", positions=kept)
-            )
+        before, after = compare(slug)
     except (ValueError, OSError) as error:
         set_error(error)
         return
-    st.session_state["quality"] = (
-        (slug, edits.base, edits.model_dump_json()),
-        before,
-        after,
-    )
+    st.session_state["quality"] = (signature, before, after)
 
 
 def _export(slug: str) -> None:
@@ -184,7 +202,7 @@ def render(slug: str | None) -> None:
         return
     signature = (slug, edits.base, edits.model_dump_json())
 
-    st.button("Рассчитать", key="quality-run", on_click=_run, args=(slug,))
+    st.button("Рассчитать", key="quality-run", on_click=_run, args=(slug, signature))
 
     stored: tuple[Any, ...] | None = st.session_state.get("quality")
     if stored is None or stored[0] != signature:

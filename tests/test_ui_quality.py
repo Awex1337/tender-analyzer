@@ -9,7 +9,7 @@ import tender.ui
 from streamlit.testing.v1 import AppTest
 
 from tender.edits import Edits, RowEdit, save_edits
-from tender.schema import Category, Position, PositionList, save_positions
+from tender.schema import Category, Position, PositionList, load_positions, save_positions
 
 _SLUG = "kachestvo"
 _SCREEN = "Качество"
@@ -25,7 +25,7 @@ def _position(name: str, quantity: float) -> Position:
 def _make_tender(data_dir: Path, *, gold: bool = True) -> None:
     """Каталог тендера с ``raw``, рабочим ``result.json`` и, при ``gold``, эталоном."""
     raw = data_dir / "tenders" / _SLUG / "raw"
-    raw.mkdir(parents=True)
+    raw.mkdir(parents=True, exist_ok=True)
     (raw / "spec.pdf").write_bytes(b"%PDF-1.4\n")
 
     work = data_dir / "work" / _SLUG
@@ -64,10 +64,17 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _app() -> AppTest:
-    """Приложение Streamlit с достаточным таймаутом."""
-    return AppTest.from_file(
+    """Приложение Streamlit с достаточным таймаутом, прогнанное один раз.
+
+    Первый ``run()`` строит виджеты боковой панели: без него ``key="screen"``
+    и ``key="slug"`` ещё отсутствуют в дереве элементов.
+    """
+    at = AppTest.from_file(
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     )
+    at.run()
+    assert not at.exception
+    return at
 
 
 def _open_quality(at: AppTest) -> AppTest:
@@ -147,11 +154,6 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     assert at.metric[0].value == "50.0 %"
 
     work = data_dir / "work" / _SLUG
-    positions = PositionList(
-        tender=_SLUG, origin="pipeline", positions=[]
-    ).positions
-    from tender.schema import load_positions
-
     positions = load_positions(work / "result.json").positions
     edits = Edits(
         base="нет",

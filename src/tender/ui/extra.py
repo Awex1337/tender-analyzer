@@ -134,7 +134,7 @@ def _node_table(details: list[NodeDetail]) -> list[tuple[str, str, str, str, str
     return [
         (
             detail.node,
-            str(detail.count),
+            format_quantity(detail.count),
             name_with_mark(detail.position),
             unit_or_dash(detail.position),
             format_quantity(detail.position.quantity),
@@ -191,6 +191,11 @@ def _rejected_tab(slug: str, rows: list[tuple[str, int, RejectedPosition]]) -> N
         st.caption("Выберите строку, чтобы вернуть её в перечень.")
         return
 
+    selected = [number for number in selection.selection.rows if number < len(rows)]
+    if not selected:
+        st.caption("Выберите строку, чтобы вернуть её в перечень.")
+        return
+
     kind, number, _ = rows[selected[0]]
     st.button(
         "Вернуть в перечень",
@@ -208,6 +213,10 @@ def render(slug: str | None) -> None:
         return
 
     work = work_dir(slug)
+    if st.session_state.get("rejected-slug") not in (None, slug):
+        st.session_state["rejected-no"] = st.session_state.get("rejected-no", 0) + 1
+    st.session_state["rejected-slug"] = slug
+
     tab_rejected, tab_nodes, tab_works, tab_machines, tab_dismantled = st.tabs(
         ["Отброшено", "Состав узлов", "Работы", "Машины", "Демонтаж"]
     )

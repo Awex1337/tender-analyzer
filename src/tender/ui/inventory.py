@@ -149,13 +149,12 @@ def _save(slug: str, rows: list[tuple[str, DocType, bool]], again: bool) -> None
         save_overrides(wd / _OVERRIDES_NAME, overrides)
         save_inventory(apply_overrides(inv, overrides), wd / _INVENTORY_NAME)
         st.session_state[_VERSION_KEY] = st.session_state.get(_VERSION_KEY, 0) + 1
+        if again:
+            submit(slug)
+            go("Ход обработки", slug)
     except (ValueError, OSError) as error:
         set_error(error)
         return
-
-    if again:
-        submit(slug)
-        go("Ход обработки", slug)
 
 
 def _frame(inv: Inventory) -> pd.DataFrame:

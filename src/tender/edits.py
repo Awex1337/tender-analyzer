@@ -240,14 +240,19 @@ def transfer_saved(wd: str | Path) -> list[RowEdit]:
     save_edits(work / "edits.json", transferred)
 
     lost_path = work / "edits_lost.json"
-    lost_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = lost_path.with_name(lost_path.name + ".tmp")
-    tmp.write_text(
-        json.dumps([row.model_dump(mode="json") for row in lost], ensure_ascii=False, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
-    os.replace(tmp, lost_path)
+    if lost:
+        lost_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = lost_path.with_name(lost_path.name + ".tmp")
+        tmp.write_text(
+            json.dumps(
+                [row.model_dump(mode="json") for row in lost], ensure_ascii=False, indent=2
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, lost_path)
+    elif lost_path.exists():
+        lost_path.unlink()
     return lost
 
 

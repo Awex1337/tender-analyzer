@@ -558,12 +558,13 @@ def build_positions(item: Item) -> list[Position]:
     conflict_members = [
         member for member in members if id(member) not in main_rows_ids
     ]
+    # Для сравнения берётся суммарное количество главной группы: родственные
+    # строки одной группы не противоречат друг другу и не дают конфликта.
     main_for_compare = main
     if len(main_rows) > 1:
         total = _vor_quantity(main_rows)
         if total is not None:
             main_for_compare = main.model_copy(update={"quantity": total})
-    main_for_compare = main_for_compare.model_copy(update={"quantity": quantity})
     qty_conflict, conflict_flags = _conflict_flags(main_for_compare, conflict_members)
 
     common: dict[str, object] = {

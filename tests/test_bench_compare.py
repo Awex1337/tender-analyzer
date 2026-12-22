@@ -155,7 +155,7 @@ def test_print_metrics_writes_tab_separated_rows(
     data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``--print-metrics`` печатает строки журнала с разделителями-табуляциями."""
-    _write_bench_csv(data, [_csv_values("20250101-100000", "100.0%")])
+    _write_bench_csv(data, [_csv_values("20250101-100000", "1.000")])
 
     print_metrics()
 
@@ -187,7 +187,7 @@ def test_run_bench_prints_regression_warning(
     _write_run_report(data, "20250101-100000", "t1", _EARLIER_MISSED)
     # Прогон идёт без LLM и без разбора пакета, поэтому и в журнале те же настройки.
     _write_bench_csv(
-        data, [_csv_values("20250101-100000", "100.0%", model="", ocr="нет")]
+        data, [_csv_values("20250101-100000", "1.000", model="", ocr="нет")]
     )
 
     wd = data / "work" / "t1"

@@ -8,11 +8,15 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import tender
 import tender.edits as edits_mod
 import tender.ui.extra as extra_mod
 from tender.edits import DELETED_REASON, open_edits, save_edits, set_row
 from tender.edited_export import STALE_TEXT
 from tender.schema import NodeDetail, Position, RejectedPosition, SourceRef
+
+# Скрипт Streamlit лежит рядом с пакетом ``tender.ui``.
+_APP_FILE = Path(tender.ui.__file__).with_name("app.py")
 
 _SLUG = "test-extra"
 _SCREEN = "Отброшено и узлы"
@@ -109,9 +113,7 @@ def _fill_lists(work: Path) -> None:
 
 def _open_screen(data_dir: Path, slug: str | None = _SLUG) -> AppTest:
     """Запустить приложение и переключиться на экран «Отброшено и узлы»."""
-    at = AppTest.from_file(
-        Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
-    ).run()
+    at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
     assert not at.exception
     at.radio(key="screen").set_value(_SCREEN).run()
     assert not at.exception
@@ -279,9 +281,7 @@ def test_restore_with_stale_edits_sets_error(data_dir: Path) -> None:
 
 def _errors(data_dir: Path) -> list:
     """Ошибки, показанные при следующем запуске приложения."""
-    at = AppTest.from_file(
-        Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
-    ).run()
+    at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
     assert not at.exception
     return at.error
 

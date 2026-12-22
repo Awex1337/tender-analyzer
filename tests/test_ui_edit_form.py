@@ -108,8 +108,12 @@ def result_text(data_dir: Path) -> str:
 
 
 def table_no(at: AppTest) -> int:
-    """Текущий номер таблицы: он меняется после каждой записанной правки."""
-    return int(at.session_state["table-no"])
+    """Текущий номер таблицы: он меняется после каждой записанной правки.
+
+    До первой правки ключ в ``session_state`` не создан, поэтому берётся
+    значение по умолчанию, такое же как в ``tender.ui.positions``.
+    """
+    return int(at.session_state.get("table-no", 0))
 
 
 def test_bad_quantity_reports_error_and_saves_nothing(data_dir: Path) -> None:

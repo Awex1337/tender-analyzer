@@ -85,8 +85,10 @@ def test_shows_tenders_and_state(
 
     at = run_app()
 
-    assert "Тендер А" in at.markdown[0].value
-    assert "не обработан" in " ".join(item.value for item in at.markdown)
+    shown = " ".join(item.value for item in at.markdown)
+    assert "Тендер А" in shown
+    assert "Тендер Б" in shown
+    assert "не обработан" in shown
 
 
 def test_shows_ready_for_result(

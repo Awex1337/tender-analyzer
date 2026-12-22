@@ -35,6 +35,7 @@ from tender.pdf.table import (
     find_tables,
     markdown_tables,
 )
+from tender.pdf.spec_pages import is_spec_table
 from tender.schema import QTY_MIXED
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
@@ -1192,7 +1193,13 @@ def iter_pages(
     counters = stats if stats is not None else {}
     scans = set(doc.scan_pages)
 
+    # Документ, нужный только из-за спецификаций внутри: прочие страницы не читаются,
+    # а сканы читаются — что на них, до распознавания неизвестно.
+    chosen = scans | set(doc.spec_pages) if doc.spec_pages else None
+
     for number in range(1, max(doc.pages or 0, 0) + 1):
+        if chosen is not None and number not in chosen:
+            continue
         if number in scans:
             if ocr is None:
                 notes.append(
@@ -1259,6 +1266,8 @@ def extract(
     Страницы перебираются :func:`iter_pages`, на каждой странице ищутся таблицы
     :func:`tender.pdf.table.find_tables`, а их строки разбираются
     :func:`table_positions`. Номер таблицы — сквозной по документу, начиная с 1.
+    Если документ нужен только из-за спецификаций внутри (``spec_pages`` описи),
+    читаются эти страницы и сканы, а прочие таблицы на них пропускаются.
     Страницы, пришедшие из распознавания без разметки, разбираются по таблицам
     Markdown из текста распознавания.
 
@@ -1279,6 +1288,8 @@ def extract(
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
         for table in page_tables(page):
+            if doc.spec_pages and not is_spec_table(table):
+                continue
             table_no += 1
             parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
             result.positions.extend(parsed.positions)

@@ -31,6 +31,7 @@ from tender.ingest.names import is_service_path
 from tender.ingest.overrides import apply_overrides, load_overrides
 from tender.ingest.pdf_features import analyze_pdf
 from tender.ingest.textinfo import extract_head
+from tender.pdf.spec_pages import find_spec_pages
 from tender.ingest.unpack import (
     ARCHIVE_EXTS,
     is_office_temp,
@@ -93,10 +94,11 @@ def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
     return ""
 
 
-def _pdf_head(path: Path, record: DocumentRecord) -> str:
+def _pdf_head(path: Path, record: DocumentRecord, table_pages: dict[str, list[int]]) -> str:
     """Признаки и голова текста PDF: один разбор файла на запись описи.
 
-    Признаки пишутся в ``record``, ошибки чтения уходят в его предупреждения.
+    Признаки пишутся в ``record``, ошибки чтения уходят в его предупреждения, а
+    страницы, где может быть спецификация, — в ``table_pages`` по пути записи.
     """
     try:
         features = analyze_pdf(path)
@@ -114,13 +116,17 @@ def _pdf_head(path: Path, record: DocumentRecord) -> str:
         )
     record.mojibake_ratio = features.mojibake_ratio
     record.needs_encoding_fix = features.needs_encoding_fix
+    table_pages[record.path] = features.table_pages
     return features.head
 
 
-def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list[DocumentRecord], dict[str, str]]:
-    """Записи описи по всем файлам ``files`` и головы их текста по posix-пути."""
+def _collect_records(
+    files: Path, arch_warn: dict[str, list[str]]
+) -> tuple[list[DocumentRecord], dict[str, str], dict[str, list[int]]]:
+    """Записи описи по всем файлам ``files``, головы их текста и страницы с таблицами по posix-пути."""
     records: list[DocumentRecord] = []
     heads: dict[str, str] = {}
+    table_pages: dict[str, list[int]] = {}
 
     for candidate in sorted(files.rglob("*")):
         if not candidate.is_file() or is_office_temp(candidate.name):
@@ -143,12 +149,12 @@ def _collect_records(files: Path, arch_warn: dict[str, list[str]]) -> tuple[list
         if ext in ARCHIVE_EXTS:
             record.warnings.extend(arch_warn.get(rel, []))
         if ext == ".pdf":
-            heads[rel] = _pdf_head(candidate, record)
+            heads[rel] = _pdf_head(candidate, record, table_pages)
         else:
             heads[rel] = _read_head(candidate, ext, record)
         records.append(record)
 
-    return records, heads
+    return records, heads, table_pages
 
 
 def _apply_conversions(records: list[DocumentRecord], conversions: list[ConversionResult]) -> None:
@@ -179,6 +185,34 @@ def _classify_records(records: list[DocumentRecord], heads: dict[str, str]) -> N
         )
         record.doc_type = doc_type
         record.doc_type_reason = reason
+
+
+def _find_hidden_specs(
+    records: list[DocumentRecord], files: Path, table_pages: dict[str, list[int]]
+) -> None:
+    """Найти спецификации внутри PDF, тип которых по имени и началу не определился.
+
+    Такой документ становится нужным, но разбираются в нём только найденные страницы.
+    Одинаковые файлы проверяются один раз. Ошибка чтения уходит в предупреждения записи.
+    """
+    known: dict[str, list[int]] = {}
+    for record in records:
+        if record.doc_type is not DocType.UNKNOWN or not table_pages.get(record.path):
+            continue
+        if record.sha256 not in known:
+            try:
+                known[record.sha256] = find_spec_pages(files / record.path, table_pages[record.path])
+            except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
+                record.warnings.append(f"не удалось проверить таблицы: {error}")
+                continue
+        pages = known[record.sha256]
+        if not pages:
+            continue
+        listed = ", ".join(str(number) for number in pages)
+        record.doc_type = DocType.SPEC_DRAWING
+        record.doc_type_reason = "правило 12: спецификация внутри документа"
+        record.spec_pages = list(pages)
+        record.warnings.append(f"разбираются только спецификации: стр. {listed}")
 
 
 def _mark_relevant(records: list[DocumentRecord]) -> None:
@@ -236,11 +270,12 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     arch_warn = unpack_all(files)
     conversions = convert_all(files)
 
-    records, heads = _collect_records(files, arch_warn)
+    records, heads, table_pages = _collect_records(files, arch_warn)
     _apply_conversions(records, conversions)
 
     found = mark_answer_books(records, files)
     _classify_records(records, heads)
+    _find_hidden_specs(records, files, table_pages)
     mark_duplicates(
         records,
         lambda record: is_relevant(record.doc_type) and is_supported(record.doc_type, record.ext),

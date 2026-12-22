@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pdfplumber
 
+from tender.pdf.spec_pages import may_have_spec
+
 __all__ = [
     "CYRILLIC_MIN",
     "HEAD_LIMIT",
@@ -103,6 +105,7 @@ class PdfFeatures:
         head: Текст первых двух страниц, обрезанный до :data:`HEAD_LIMIT`.
         broken_text_pages: Номера страниц (с 1), где текст есть, но без
             кириллицы (см. :data:`CYRILLIC_MIN`) — им нужен OCR, как сканам.
+        table_pages: Номера страниц (с 1), в тексте которых есть слова шапки спецификации.
     """
 
     pages: int
@@ -112,6 +115,7 @@ class PdfFeatures:
     needs_encoding_fix: bool = False
     head: str = ""
     broken_text_pages: list[int] = field(default_factory=list)
+    table_pages: list[int] = field(default_factory=list)
 
 
 def analyze_pdf(path: Path) -> PdfFeatures:
@@ -155,4 +159,5 @@ def analyze_pdf(path: Path) -> PdfFeatures:
         needs_encoding_fix=ratio is not None and ratio > MOJIBAKE_THRESHOLD,
         head=head,
         broken_text_pages=broken,
+        table_pages=[number for number, text in enumerate(texts, start=1) if may_have_spec(text)],
     )

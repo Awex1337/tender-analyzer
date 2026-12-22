@@ -52,6 +52,8 @@ class DocumentRecord(BaseModel):
     scan_pages: list[int] = Field(default_factory=list)
     mojibake_ratio: float | None = None
     needs_encoding_fix: bool = False
+    #: Страницы со спецификациями, если документ признан нужным только по ним: остальные не разбираются.
+    spec_pages: list[int] = Field(default_factory=list)
     doc_type: DocType = DocType.UNKNOWN
     doc_type_reason: str = ""
     relevant: bool = False

@@ -89,10 +89,10 @@ def test_rows_on_different_sheets_get_other_sheets_flag() -> None:
 
 
 def test_linked_vor_rows_join_their_own_items() -> None:
-    """Каждая строка ВОР с привязанным чертежом образует отдельный предмет."""
+    """Одинаковые строки ВОР одного листа с привязанными чертежами не суммируются."""
     positions = [
         _vor("Металлоконструкция МК-1", 1.0, unit="т", sheet="Лист 1"),
-        _vor("Металлоконструкция МК-2", 2.0, unit="т", sheet="Лист 2"),
+        _vor("Металлоконструкция МК-1", 2.0, unit="т", sheet="Лист 1"),
         Position(
             name="Чертёж МК-1",
             quantity=1.0,
@@ -100,10 +100,10 @@ def test_linked_vor_rows_join_their_own_items() -> None:
             sources=[SourceRef(file=_PDF, page=1, table=1, sheet_code="МК-1")],
         ),
         Position(
-            name="Чертёж МК-2",
+            name="Чертёж МК-1",
             quantity=2.0,
             unit="т",
-            sources=[SourceRef(file=_PDF, page=2, table=1, sheet_code="МК-2")],
+            sources=[SourceRef(file=_PDF, page=2, table=1, sheet_code="МК-1")],
         ),
     ]
     links = {2: 0, 3: 1}
@@ -113,6 +113,29 @@ def test_linked_vor_rows_join_their_own_items() -> None:
     assert len(items) == 2
     assert all(len(item.members) == 2 for item in items)
     assert all(len(item.rows) == 2 for item in items)
+    assert _quantities(items) == [1.0, 2.0]
+
+
+def test_other_sheet_note_uses_vor_total_only() -> None:
+    """Примечание о другом листе берёт сумму строки ВОР, а не сумму с чертежом."""
+    positions = [
+        _vor("Кабель ВВГнг 4х2,5", 6.0, sheet="Лист 1"),
+        _vor("Кабель ВВГнг 4х2,5", 10.0, sheet="Лист 2"),
+        Position(
+            name="Чертёж кабеля",
+            quantity=4.0,
+            unit="м",
+            sources=[SourceRef(file=_PDF, page=1, table=1, sheet_code="К1")],
+        ),
+    ]
+    links = {2: 1}
+
+    items = sum_within(positions, links)
+
+    assert len(items) == 2
+    assert items[0].members[0].note == "также на листе «Лист 2»: 10 м"
+    assert "other_sheets" in items[0].members[0].flags
+    assert items[1].members[0].note is None
 
 
 def test_docx_same_table_is_summed() -> None:

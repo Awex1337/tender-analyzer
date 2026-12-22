@@ -178,7 +178,9 @@ def _other_sheet_note(item: Item, others: list[Item]) -> tuple[str, list[str]]:
     """Текст «также на листе …» и флаги для предмета с несколькими листами.
 
     В примечание попадают только те предметы группы, которые лежат на другом
-    листе и имеют известное суммарное количество.
+    листе и имеют известное суммарное количество. Сумма берётся из первой
+    позиции предмета: у предмета с привязанным чертежом в ``members`` есть ещё и
+    чертёж, и его количество суммировать нельзя.
     """
     first = item.members[0]
     own_sheet = _sheet(first)
@@ -188,7 +190,7 @@ def _other_sheet_note(item: Item, others: list[Item]) -> tuple[str, list[str]]:
             continue
         if _sheet(other.members[0]) == own_sheet:
             continue
-        total = _total(other.members)
+        total = other.members[0].quantity
         if total is None:
             continue
         unit = other.members[0].unit or ""
@@ -256,6 +258,8 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
             continue
         for item in group:
             note, flags = _other_sheet_note(item, group)
+            if "other_sheets" not in flags:
+                flags = [*flags, "other_sheets"]
             update: dict[str, object] = {"flags": flags}
             if note:
                 update["note"] = note

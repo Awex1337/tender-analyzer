@@ -86,6 +86,26 @@ def test_long_joined_name_is_not_a_legend() -> None:
     assert [item.position.flags for item in rejected] == [[]]
 
 
+@pytest.mark.parametrize(
+    ("note", "reasons"),
+    [
+        ("30 / 100", []),
+        ("1 / 1 / 1; в запас", []),
+        ("1 / 2 / 1 / 4", ["слипшиеся строки таблицы"]),
+        ("1 шт / 2 шт / 1 шт / 4 шт; по месту", ["слипшиеся строки таблицы"]),
+    ],
+)
+def test_block_of_stuck_rows_is_rejected(note: str, reasons: list[str]) -> None:
+    """Кусок таблицы из многих слипшихся строк уходит в отброшенное с причиной."""
+    position = _position(1, None, mixed=True)
+    position.note = note
+
+    kept, rejected = clean_positions([position])
+
+    assert [item.reason for item in rejected] == reasons
+    assert len(kept) + len(rejected) == 1
+
+
 def test_mixed_row_is_not_a_node_heading() -> None:
     """Строка без одного количества не становится узлом и не умножает соседние строки."""
     count = _position(1, 8.0, name="Рама Р-1", mark=None, unit="шт", file="План.pdf")

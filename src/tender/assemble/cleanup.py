@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from tender.normalize import norm_text
+from tender.pdf.row_split import QTY_LINES_SEP
 from tender.schema import QTY_MIXED, Position, PositionList, RejectedPosition, SourceRef
 
 __all__ = ["clean_positions"]
@@ -48,6 +49,9 @@ _WASTE_LOST_RE = re.compile(r"утративш")
 # Слипшиеся строки таблицы: три и более числа подряд в примечании.
 _STUCK_NOTE_RE = re.compile(r"^\d+(?:[.,]\d+)?(?:\s+\d+(?:[.,]\d+)?){2,}(?=\s*(?:;|$))")
 
+# Сколько количеств в одной ячейке делают строку слипшимся куском таблицы, а не позицией.
+_STUCK_QTY_COUNT = 4
+
 # Норматив или документ: ГОСТ/СП/СНиП/ТУ/СТО целиком с номером.
 _NORM_RE = re.compile(
     r"^(?:гост|сп|снип|ту|сто)(?:\s*р)?\s*[\d.]+(?:\s*-\s*\d+(?:-\d+)?)?(?:\s*[\d.]+)?$"
@@ -66,6 +70,17 @@ def _is_docx_text(source: SourceRef | None) -> bool:
     if source is None:
         return False
     return source.sheet is None and source.page is None and source.table is None
+
+
+def _is_stuck_block(position: Position) -> bool:
+    """True, если в строку слиплось столько количеств, что позицией она быть не может.
+
+    Числа такой строки стоят в начале примечания: «1 / 2 / 1 / 4». При двух-трёх
+    количествах строка остаётся в перечне с пометкой: её легко исправить вручную.
+    """
+    if QTY_MIXED not in position.flags or not position.note:
+        return False
+    return len(position.note.split(";")[0].split(QTY_LINES_SEP)) >= _STUCK_QTY_COUNT
 
 
 def _reject_reason(position: Position, n: str, sec: str) -> str | None:
@@ -102,7 +117,7 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
 
     # 7. Слипшиеся строки таблицы: числа из соседних строк в примечании.
     note = position.note
-    if note is not None and _STUCK_NOTE_RE.match(norm_text(note)):
+    if note is not None and (_STUCK_NOTE_RE.match(norm_text(note)) or _is_stuck_block(position)):
         return _REASON_STUCK
 
     # 8. Норматив или документ вместо позиции.

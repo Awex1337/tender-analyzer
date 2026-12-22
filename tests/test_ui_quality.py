@@ -136,6 +136,7 @@ def test_report_is_not_recalculated(data_dir: Path, monkeypatch: pytest.MonkeyPa
     at = _app()
     at = _open_quality(at)
     assert calls == 0
+    assert at.metric == []
 
     at.button(key="quality-run").click().run()
     assert not at.exception

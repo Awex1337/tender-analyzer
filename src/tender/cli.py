@@ -24,7 +24,7 @@ from tender.config import (
     work_dir,
 )
 from tender.assemble.run import AssembleSummary, NoPositionsError, run_assemble
-from tender.bench import run_bench
+from tender.bench import print_metrics, run_bench
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
@@ -254,6 +254,10 @@ def _run_assemble(args: argparse.Namespace) -> int:
 
 def _run_bench(args: argparse.Namespace) -> int:
     """Замерить качество пайплайна по списку тендеров."""
+    if getattr(args, "print_metrics", False):
+        print_metrics()
+        return _EXIT_OK
+
     tenders = (
         [name.strip() for name in args.tenders.split(",") if name.strip()]
         if args.tenders
@@ -395,6 +399,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Не разбирать пакет, только собрать и сверить перечень.",
     )
     bench.add_argument("--tag", default=None, help="Метка прогона для журнала bench.csv.")
+    bench.add_argument(
+        "--print-metrics",
+        action="store_true",
+        help="Напечатать строки журнала bench.csv и не запускать замер.",
+    )
     bench.set_defaults(handler=_run_bench)
 
     return parser

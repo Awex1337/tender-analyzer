@@ -25,9 +25,18 @@ from tender.extract.run import run_extract
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory
-from tender.schema import load_positions
+from tender.schema import Position, PositionList, load_positions
 
-__all__ = ["BenchResult", "BenchTender", "run_bench"]
+__all__ = [
+    "BenchResult",
+    "BenchRow",
+    "BenchTender",
+    "bench_history",
+    "print_metrics",
+    "read_bench_rows",
+    "regression_warning",
+    "run_bench",
+]
 
 # Имена файлов в рабочем каталоге тендера.
 INVENTORY_NAME = "inventory.json"
@@ -72,6 +81,15 @@ _OCR_OFF = "нет"
 
 # Пустая ячейка числовой колонки.
 _BLANK = ""
+
+# Порог регрессии полноты: доля (3 процентных пункта).
+_RECALL_DROP = 0.03
+
+# Разделитель колонок в выводе ``--print-metrics``.
+_TAB = "\t"
+
+# Имена колонок ``bench.csv``, по которым ищется предыдущий прогон тендера.
+_COMPARE_COLUMNS = ("tender", "model", "ocr", "ocr_dpi", "ocr_psm")
 
 
 @dataclass(slots=True)
@@ -134,6 +152,35 @@ class BenchResult:
     failed: int = 0
 
 
+@dataclass(slots=True)
+class BenchRow:
+    """Одна строка журнала ``bench.csv``, прочитанная с диска.
+
+    Attributes:
+        date: Метка прогона ``YYYYmmdd-HHMMSS``.
+        tag: Метка прогона из колонки ``tag``.
+        commit: Короткий хеш коммита.
+        tender: Имя тендера.
+        model: Имя модели.
+        ocr: Признак использования OCR.
+        ocr_dpi: Разрешение рендера страницы для OCR.
+        ocr_psm: Режим разметки страницы Tesseract.
+        recall: Полнота сверки в долях или ``None``.
+        values: Значения всех колонок строки в порядке заголовка ``bench.csv``.
+    """
+
+    date: str
+    tag: str
+    commit: str
+    tender: str
+    model: str
+    ocr: str
+    ocr_dpi: str
+    ocr_psm: str
+    recall: float | None
+    values: list[str] = field(default_factory=list)
+
+
 def _percent(value: float) -> str:
     """Доля в виде процента: ``0.833`` -> ``83.3%``."""
     return f"{value * 100:.1f}%"
@@ -151,6 +198,168 @@ def _integer(value: int | None) -> str:
     if value is None:
         return _BLANK
     return str(value)
+
+
+def _parse_recall(value: str) -> float | None:
+    """Полнота из колонки ``bench.csv`` (доля) или ``None`` для пустой ячейки."""
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text.rstrip("%")) / 100.0
+    except ValueError:
+        return None
+
+
+def _row_from_values(values: list[str]) -> BenchRow | None:
+    """Строка журнала по её ячейкам; строка короче заголовка отбрасывается."""
+    if len(values) < len(CSV_HEADER):
+        return None
+    cells = dict(zip(CSV_HEADER, values))
+    return BenchRow(
+        date=cells["date"],
+        tag=cells["tag"],
+        commit=cells["commit"],
+        tender=cells["tender"],
+        model=cells["model"],
+        ocr=cells["ocr"],
+        ocr_dpi=cells["ocr_dpi"],
+        ocr_psm=cells["ocr_psm"],
+        recall=_parse_recall(cells["recall"]),
+        values=values,
+    )
+
+
+def read_bench_rows(path: Path | None = None) -> list[BenchRow]:
+    """Прочитать журнал ``bench.csv`` и вернуть его строки в порядке записи.
+
+    Args:
+        path: Путь журнала; по умолчанию ``<data_dir>/bench.csv``.
+
+    Returns:
+        Строки журнала; отсутствующий или пустой файл даёт пустой список.
+    """
+    target = Path(path) if path is not None else data_dir() / BENCH_CSV_NAME
+    if not target.is_file():
+        return []
+    with target.open("r", encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    if not rows:
+        return []
+    return [row for row in (_row_from_values(values) for values in rows[1:]) if row]
+
+
+def print_metrics(path: Path | None = None) -> list[str]:
+    """Напечатать строки журнала ``bench.csv`` с разделителями-табуляциями.
+
+    Ничего не вычисляется: на экран попадают только уже записанные строки.
+
+    Args:
+        path: Путь журнала; по умолчанию ``<data_dir>/bench.csv``.
+
+    Returns:
+        Напечатанные строки без завершающих переводов строк.
+    """
+    target = Path(path) if path is not None else data_dir() / BENCH_CSV_NAME
+    if not target.is_file():
+        print(f"Журнал не найден: {target}")
+        return []
+    with target.open("r", encoding="utf-8", newline="") as stream:
+        lines = [line.rstrip("\r\n") for line in stream if line.strip()]
+    for line in lines:
+        print(line)
+    return lines
+
+
+def _report_payload(path: Path) -> dict[str, Any]:
+    """Содержимое JSON-отчёта прогона или пустой словарь, если файл не читается."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _missed_names(report: Any) -> set[str]:
+    """Наименования позиций из ``missed`` отчёта сверки."""
+    names: set[str] = set()
+    for position in (report or {}).get("missed") or []:
+        if isinstance(position, dict) and position.get("name"):
+            names.add(str(position["name"]))
+    return names
+
+
+def _load_report_missed(path: Path) -> set[str]:
+    """Наименования ненайденных позиций отчёта сверки ``path``."""
+    return _missed_names(_report_payload(path).get("assembled"))
+
+
+def bench_history(
+    tender: str,
+    model: str,
+    ocr: str,
+    ocr_dpi: int,
+    ocr_psm: int,
+    path: Path | None = None,
+) -> BenchRow | None:
+    """Последняя строка журнала того же тендера с той же моделью и настройками OCR.
+
+    Args:
+        tender: Имя тендера.
+        model: Имя модели.
+        ocr: Признак использования OCR.
+        ocr_dpi: Разрешение рендера страницы для OCR.
+        ocr_psm: Режим разметки страницы Tesseract.
+        path: Путь журнала; по умолчанию ``<data_dir>/bench.csv``.
+
+    Returns:
+        Предыдущая строка журнала или ``None``, если такой строки нет.
+    """
+    wanted = (tender, model, ocr, str(ocr_dpi), str(ocr_psm))
+    found: BenchRow | None = None
+    for row in read_bench_rows(path):
+        current = (row.tender, row.model, row.ocr, row.ocr_dpi, row.ocr_psm)
+        if current == wanted:
+            found = row
+    return found
+
+
+def regression_warning(
+    tender: str, previous: BenchRow, current: EvalReport | None
+) -> str | None:
+    """Сообщение о падении полноты тендера или ``None``, если падения нет.
+
+    Падением считается снижение полноты больше чем на :data:`_RECALL_DROP`
+    (3 процентных пункта). К сообщению добавляются наименования позиций, которые
+    в предыдущем прогоне были найдены, а теперь попали в ``missed``: они берутся
+    из отчёта ``<data_dir>/bench/<дата предыдущего прогона>/<тендер>.json``.
+
+    Args:
+        tender: Имя тендера.
+        previous: Строка журнала предыдущего прогона того же тендера.
+        current: Отчёт сверки текущего прогона.
+
+    Returns:
+        Готовый текст предупреждения или ``None``.
+    """
+    if current is None or previous.recall is None:
+        return None
+    drop = previous.recall - current.recall
+    if drop <= _RECALL_DROP:
+        return None
+
+    lines = [
+        f"ВНИМАНИЕ: полнота {tender} упала с {_percent(previous.recall)} "
+        f"до {_percent(current.recall)}"
+    ]
+    earlier = _load_report_missed(
+        data_dir() / BENCH_DIR_NAME / previous.date / f"{tender}.json"
+    )
+    lost = sorted(_missed_names(current.model_dump(mode="json")) - earlier)
+    if lost:
+        lines.append("Ранее найдены и теперь не найдены:")
+        lines.extend(f"  {name}" for name in lost)
+    return "\n".join(lines)
 
 
 def _git_commit() -> str:
@@ -399,10 +608,18 @@ def run_bench(
             result.failed += 1
             print(f"{slug}: ошибка: {item.error}")
 
-    _append_csv(
-        csv_path, [_csv_row(item, date, tag, commit) for item in result.rows]
-    )
+    rows = [_csv_row(item, date, tag, commit) for item in result.rows]
+    _append_csv(csv_path, rows)
     _print_table(result.rows)
+    for row, item in zip(rows, result.rows):
+        if item.error:
+            continue
+        previous = _row_from_values(row)
+        if previous is None:
+            continue
+        warning = regression_warning(item.tender, previous, item.report)
+        if warning:
+            print(warning)
     print(f"Тендеров: {len(result.rows)}, с ошибками: {result.failed}")
     print(f"Журнал: {csv_path}")
     print(f"Отчёты: {report_dir}")
@@ -425,6 +642,7 @@ def _run_one(
     log_path = wd / "logs" / LLM_LOG_NAME
     offset = _log_offset(log_path)
     started = time.monotonic()
+    previous = bench_history(slug, item.model, item.ocr, dpi, psm)
 
     llm: Any = None
     ocr: Any = None
@@ -458,6 +676,10 @@ def _run_one(
         item.pred = item.report.pred_count
         item.extra = item.report.extra
         _write_report_json(report_dir / f"{slug}.json", item.report, item.raw_report)
+
+        warning = regression_warning(slug, previous, item.report) if previous else None
+        if warning:
+            print(warning)
     except Exception as error:  # noqa: BLE001 - сбой одного тендера не роняет замер
         item.error = str(error)
     finally:

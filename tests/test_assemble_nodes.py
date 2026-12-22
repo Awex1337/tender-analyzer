@@ -49,6 +49,7 @@ def page_two(mass: float | None = 50.0) -> list[Position]:
         characteristics=f"Масса кг: {mass:g}" if mass is not None else None,
     )
     return [
+        make_position("Брус", quantity=6.0, page=2),
         heading,
         make_position("Лист", quantity=3.0, page=2, characteristics="Масса кг: 10"),
         make_position("Швеллер", quantity=2.0, page=2, characteristics="Масса кг: 10"),
@@ -68,24 +69,30 @@ def test_metal_aggregation() -> None:
 
     assert [p.name for p in kept] == [
         "Рама Р-1",
+        "Брус",
         "Металл для: Рама Р-1",
         "Болт",
         "Песок, итого объем",
     ]
 
-    metal = kept[1]
+    bрус = kept[1]
+    assert bрус.quantity == 48.0
+    assert "node_multiplied" in bрус.flags
+    assert bрус.note == "на узел р-1: 6 × 8"
+
+    metal = kept[2]
     assert metal.quantity == 400.0
     assert metal.unit == "кг"
     assert metal.category == Category.MATERIAL
     assert "node_metal" in metal.flags
     assert metal.sources == [SourceRef(file=FILE, page=2, table=1)]
 
-    bolt = kept[2]
+    bolt = kept[3]
     assert bolt.quantity == 32.0
     assert "node_multiplied" in bolt.flags
     assert bolt.note == "на узел р-1: 4 × 8"
 
-    assert kept[3].quantity == 40.0
+    assert kept[4].quantity == 40.0
 
     assert [d.node for d in details] == ["Рама Р-1", "Рама Р-1"]
     assert [d.position.name for d in details] == ["Лист", "Швеллер"]
@@ -101,17 +108,20 @@ def test_mismatched_mass_keeps_rows_and_rejects_heading() -> None:
 
     assert [p.name for p in kept] == [
         "Рама Р-1",
+        "Брус",
         "Лист",
         "Швеллер",
         "Болт",
         "Песок, итого объем",
     ]
-    assert kept[1].quantity == 24.0
-    assert kept[2].quantity == 16.0
-    assert kept[1].note == "на узел р-1: 3 × 8; масса узла не сошлась"
-    assert kept[2].note == "на узел р-1: 2 × 8; масса узла не сошлась"
-    assert kept[3].quantity == 32.0
-    assert kept[4].quantity == 40.0
+    assert kept[1].quantity == 48.0
+    assert kept[1].note == "на узел р-1: 6 × 8"
+    assert kept[2].quantity == 24.0
+    assert kept[3].quantity == 16.0
+    assert kept[2].note == "на узел р-1: 3 × 8; масса узла не сошлась"
+    assert kept[3].note == "на узел р-1: 2 × 8; масса узла не сошлась"
+    assert kept[4].quantity == 32.0
+    assert kept[5].quantity == 40.0
 
     assert [r.position.name for r in rejected] == ["Рама Р-1"]
     assert rejected[0].reason == "заголовок узла"

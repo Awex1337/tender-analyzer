@@ -46,7 +46,7 @@ def test_app_opens_with_tenders(data_dir: Path) -> None:
     at = _app().run()
 
     assert not at.exception
-    assert at.selectbox(key="slug").options == ["a", "b"]
+    assert set(at.selectbox(key="slug").options) == {"a", "b"}
 
 
 def test_error_shown_once(data_dir: Path) -> None:

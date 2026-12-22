@@ -12,6 +12,7 @@ import dataclasses
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from tender.config import (
     OCR_ENGINES,
@@ -22,6 +23,7 @@ from tender.config import (
     ocr_settings,
     work_dir,
 )
+from tender.assemble.run import NoPositionsError, run_assemble
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
@@ -45,6 +47,12 @@ _EXIT_ERROR = 1
 
 # Сообщение об отсутствии описи пакета тендера.
 _NO_INVENTORY = "нет описи, сначала выполните tender ingest --tender {slug}"
+
+# Сообщение об отсутствии разобранного перечня позиций.
+_NO_POSITIONS = "нет позиций, сначала выполните tender extract --tender {slug}"
+
+# Число строк отчёта сверки, печатаемых в консоль.
+_CONSOLE_ROWS = 30
 
 
 def _require_file(path: str) -> Path:
@@ -93,6 +101,44 @@ def _run_legacy(args: argparse.Namespace) -> int:
     return _EXIT_OK
 
 
+def _make_llm(args: argparse.Namespace, wd: Path) -> LLMClient | None:
+    """Создать клиент LLM по настройкам командной строки или вернуть ``None``."""
+    if args.no_llm:
+        print("LLM отключён")
+        return None
+
+    settings = llm_settings()
+    llm = LLMClient.from_settings(
+        settings,
+        cache_dir=llm_cache_dir(),
+        log_path=wd / "logs" / "llm.jsonl",
+        use_cache=not args.no_cache,
+    )
+    try:
+        llm.resolve_model()
+        print(f"Модель LLM: {llm.resolved_model}")
+    except LLMError as e:
+        print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
+        return None
+    return llm
+
+
+def _make_ocr(args: argparse.Namespace) -> Any | None:
+    """Создать OCR по настройкам командной строки или вернуть ``None``."""
+    settings = ocr_settings()
+    engine = "none" if args.no_ocr else (args.ocr or settings.engine)
+    if engine == "none":
+        print("OCR отключён")
+        return None
+    try:
+        ocr = make_ocr(dataclasses.replace(settings, engine=engine))
+        print(f"OCR: {engine}")
+    except OcrUnavailable as e:
+        print(f"OCR недоступен ({e}), сканы будут пропущены")
+        return None
+    return ocr
+
+
 def _run_extract(args: argparse.Namespace) -> int:
     """Extract positions from the tender package using the inventory."""
     slug = args.tender
@@ -106,36 +152,8 @@ def _run_extract(args: argparse.Namespace) -> int:
             f"выполните tender ingest --tender {slug}"
         )
 
-    llm = None
-    if args.no_llm:
-        print("LLM отключён")
-    else:
-        settings = llm_settings()
-        llm = LLMClient.from_settings(
-            settings,
-            cache_dir=llm_cache_dir(),
-            log_path=wd / "logs" / "llm.jsonl",
-            use_cache=not args.no_cache,
-        )
-        try:
-            llm.resolve_model()
-            print(f"Модель LLM: {llm.resolved_model}")
-        except LLMError as e:
-            print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
-            llm = None
-
-    settings = ocr_settings()
-    engine = "none" if args.no_ocr else (args.ocr or settings.engine)
-    ocr = None
-    if engine == "none":
-        print("OCR отключён")
-    else:
-        try:
-            ocr = make_ocr(dataclasses.replace(settings, engine=engine))
-            print(f"OCR: {engine}")
-        except OcrUnavailable as e:
-            print(f"OCR недоступен ({e}), сканы будут пропущены")
-            ocr = None
+    llm = _make_llm(args, wd)
+    ocr = _make_ocr(args)
 
     try:
         summary = run_extract(slug, llm, only=args.only, ocr=ocr)
@@ -162,12 +180,31 @@ def _run_extract(args: argparse.Namespace) -> int:
     return _EXIT_OK
 
 
+def _default_pred_path(slug: str, raw: bool) -> Path:
+    """Путь результата по умолчанию: ``result.json``, если он свежее ``positions.json``.
+
+    С флагом ``raw`` всегда возвращается ``positions.json``.
+    """
+    wd = work_dir(slug)
+    positions_path = wd / "positions.json"
+    result_path = wd / "result.json"
+    if raw or not result_path.is_file():
+        return positions_path
+    if result_path.stat().st_mtime > positions_path.stat().st_mtime:
+        return result_path
+    return positions_path
+
+
 def _run_eval(args: argparse.Namespace) -> int:
     """Compare a prediction against the reference estimate."""
     if args.tender:
         slug = args.tender
         gold_path = Path(args.gold) if args.gold else gold_dir() / f"{slug}.json"
-        pred_path = Path(args.pred) if args.pred else work_dir(slug) / "positions.json"
+        pred_path = (
+            Path(args.pred)
+            if args.pred
+            else _default_pred_path(slug, args.raw)
+        )
         report_path = Path(args.report) if args.report else work_dir(slug) / "eval.md"
     elif args.gold and args.pred:
         gold_path = Path(args.gold)
@@ -178,15 +215,39 @@ def _run_eval(args: argparse.Namespace) -> int:
 
     gold = load_positions(_require_file(gold_path))
     pred = load_positions(_require_file(pred_path))
+    print(f"Сверяется: {pred_path}")
 
     report = evaluate(gold, pred, threshold=args.threshold)
-    text = report_markdown(report)
-    print(text, end="")
+    print(report_markdown(report, max_rows=_CONSOLE_ROWS), end="")
 
     if report_path:
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(text, encoding="utf-8")
+        report_path.write_text(report_markdown(report, max_rows=None), encoding="utf-8")
         print(f"Отчёт сохранён: {report_path}")
+    return _EXIT_OK
+
+
+def _run_assemble(args: argparse.Namespace) -> int:
+    """Собрать перечень позиций тендера из разобранного ``positions.json``."""
+    slug = args.tender
+    wd = work_dir(slug)
+    if not (wd / "positions.json").is_file():
+        raise ValueError(_NO_POSITIONS.format(slug=slug))
+
+    llm = _make_llm(args, wd)
+    summary = run_assemble(slug, llm)
+
+    print(f"Позиций в разобранном перечне: {summary.raw}")
+    print(f"Позиций после объединения дубликатов: {summary.cleaned}")
+    print(f"Позиций в результате: {summary.positions}")
+    print(f"Отброшено: {summary.rejected}")
+    print(f"Конфликтов количеств: {summary.conflicts}")
+    print(f"Уточнено моделью: {summary.llm_names}")
+    for warning in summary.warnings:
+        print(f"Предупреждение: {warning}")
+    print("Сохранено:")
+    for path in summary.saved:
+        print(path)
     return _EXIT_OK
 
 
@@ -260,6 +321,12 @@ def _build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--no-ocr", action="store_true", help="Отключить OCR (= --ocr none).")
     extract.set_defaults(handler=_run_extract)
 
+    assemble = subcommands.add_parser("assemble", help="Собрать перечень из разобранного перечня.")
+    assemble.add_argument("--tender", required=True, help="Имя тендера.")
+    assemble.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
+    assemble.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
+    assemble.set_defaults(handler=_run_assemble)
+
     return parser
 
 
@@ -282,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return int(handler(args))
-    except (FileNotFoundError, ValueError, UnpackError) as error:
+    except (FileNotFoundError, ValueError, UnpackError, NoPositionsError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return _EXIT_ERROR
 

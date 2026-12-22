@@ -24,6 +24,7 @@ from tender.config import (
     work_dir,
 )
 from tender.assemble.run import AssembleSummary, NoPositionsError, run_assemble
+from tender.bench import run_bench
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
@@ -33,7 +34,8 @@ from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
 from tender.llm.client import LLMClient, LLMError
-from tender.pdf.ocr import OcrUnavailable, make_ocr
+from tender.pdf.ocr import OcrUnavailable
+from tender.pdf.ocr import make_ocr as make_ocr_engine
 from tender.schema import PositionList, load_positions, save_positions
 
 __all__ = ["main"]
@@ -251,6 +253,49 @@ def _run_assemble(args: argparse.Namespace) -> int:
     return _EXIT_OK
 
 
+def _run_bench(args: argparse.Namespace) -> int:
+    """Замерить качество пайплайна по списку тендеров."""
+    tenders = (
+        [name.strip() for name in args.tenders.split(",") if name.strip()]
+        if args.tenders
+        else None
+    )
+    settings = ocr_settings()
+    engine = "none" if args.no_ocr else (args.ocr or settings.engine)
+
+    def make_llm(slug: str) -> LLMClient | None:
+        """Клиент LLM с кэшем и журналом вызовов этого прогона."""
+        if args.no_llm:
+            return None
+        return LLMClient.from_settings(
+            llm_settings(),
+            cache_dir=llm_cache_dir(),
+            log_path=work_dir(slug) / "logs" / "llm.jsonl",
+            use_cache=not args.no_cache,
+        )
+
+    def make_ocr() -> Any | None:
+        """OCR для сканов или ``None``, когда движок отключён."""
+        if engine == "none":
+            return None
+        try:
+            return make_ocr_engine(dataclasses.replace(settings, engine=engine))
+        except OcrUnavailable as error:
+            print(f"OCR недоступен ({error}), сканы будут пропущены")
+            return None
+
+    result = run_bench(
+        tenders,
+        make_llm,
+        make_ocr,
+        settings,
+        no_llm=args.no_llm,
+        assemble_only=args.assemble_only,
+        tag=args.tag or "",
+    )
+    return _EXIT_OK if not result.failed else _EXIT_ERROR
+
+
 def _run_ingest(args: argparse.Namespace) -> int:
     """Build the tender inventory from the raw folder of the tender."""
     root = data_dir()
@@ -331,6 +376,27 @@ def _build_parser() -> argparse.ArgumentParser:
     assemble.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
     assemble.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
     assemble.set_defaults(handler=_run_assemble)
+
+    bench = subcommands.add_parser("bench", help="Замерить качество по списку тендеров.")
+    bench.add_argument(
+        "--tenders", default=None, help="Имена тендеров через запятую (по умолчанию все)."
+    )
+    bench.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
+    bench.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
+    bench.add_argument(
+        "--ocr",
+        choices=OCR_ENGINES,
+        default=None,
+        help="Движок OCR для сканов (по умолчанию из TENDER_OCR, иначе tesseract).",
+    )
+    bench.add_argument("--no-ocr", action="store_true", help="Отключить OCR (= --ocr none).")
+    bench.add_argument(
+        "--assemble-only",
+        action="store_true",
+        help="Не разбирать пакет, только собрать и сверить перечень.",
+    )
+    bench.add_argument("--tag", default=None, help="Метка прогона для журнала bench.csv.")
+    bench.set_defaults(handler=_run_bench)
 
     return parser
 

@@ -114,7 +114,7 @@ def test_regression_warning_lists_positions_lost_since_previous_run(
     """Падение полноты больше чем на 3 п.п. даёт предупреждение со списком позиций."""
     _write_run_report(data, "20250101-100000", "t1", _EARLIER_MISSED)
     previous = read_bench_rows(
-        _write_bench_csv(data, [_csv_values("20250101-100000", "100.0%")])
+        _write_bench_csv(data, [_csv_values("20250101-100000", "1.000")])
     )[0]
 
     warning = regression_warning("t1", previous, _report(_NOW_MISSED, 0.9))
@@ -129,7 +129,7 @@ def test_regression_warning_lists_positions_lost_since_previous_run(
 def test_regression_warning_is_quiet_for_small_drop(data: Path) -> None:
     """Снижение полноты в пределах допуска предупреждения не даёт."""
     previous = read_bench_rows(
-        _write_bench_csv(data, [_csv_values("20250101-100000", "90.0%")])
+        _write_bench_csv(data, [_csv_values("20250101-100000", "0.900")])
     )[0]
 
     assert regression_warning("t1", previous, _report(_NOW_MISSED, 0.88)) is None

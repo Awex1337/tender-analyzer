@@ -240,6 +240,12 @@ def test_existing_note_is_kept() -> None:
     ]
     kept, _, _ = apply_nodes(rows)
 
+    # «Металл для: Рама Р-1» занимает место заголовка, затем идёт умноженный «Болт».
+    assert [p.name for p in kept] == [
+        "Рама Р-1",
+        "Металл для: Рама Р-1",
+        "Болт",
+    ]
     assert kept[2].quantity == 8.0
     assert kept[2].note == "оцинк.; на узел р-1: 4 × 2"
 

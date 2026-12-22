@@ -1,0 +1,104 @@
+"""Ручные правки описи пакета тендера.
+
+Правки лежат в файле ``<work>/inventory.overrides.json`` — словаре
+``{путь: {doc_type, relevant}}``. Модуль только читает и пишет этот файл и
+применяет правки к копии описи: исходный объект :class:`Inventory` не меняется.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from tender.ingest.classify import is_relevant
+from tender.ingest.inventory import DocType, Inventory
+
+__all__ = ["DocOverride", "apply_overrides", "load_overrides", "save_overrides"]
+
+# Имя файла ручных правок внутри рабочей папки.
+OVERRIDES_NAME = "inventory.overrides.json"
+
+
+class DocOverride(BaseModel):
+    """Ручная правка одной записи описи.
+
+    Attributes:
+        doc_type: Тип документа; ``None`` — тип не правится.
+        relevant: Признак участия в сверке; ``None`` — не правится.
+    """
+
+    doc_type: DocType | None = None
+    relevant: bool | None = None
+
+
+def load_overrides(path: Path) -> dict[str, DocOverride]:
+    """Прочитать правки из ``path``; отсутствующий файл даёт пустой словарь.
+
+    Args:
+        path: Путь к ``inventory.overrides.json``.
+
+    Returns:
+        Словарь «путь -> правка».
+    """
+    target = Path(path)
+    if not target.is_file():
+        return {}
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    return {key: DocOverride.model_validate(value) for key, value in raw.items()}
+
+
+def save_overrides(path: Path, overrides: dict[str, DocOverride]) -> None:
+    """Записать ``overrides`` в ``path`` атомарно: через ``.tmp`` и ``os.replace``.
+
+    Args:
+        path: Путь к ``inventory.overrides.json``.
+        overrides: Правки по путям файлов.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {key: value.model_dump(mode="json") for key, value in overrides.items()}
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    os.replace(tmp, target)
+
+
+def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Inventory:
+    """Вернуть копию ``inv`` с применёнными правками; аргумент не изменяется.
+
+    Правка применяется, только если запись найдена и она пригодна для сверки:
+    нет результата конвертации (``converted_to is None``) и статус ``ok``.
+
+    Args:
+        inv: Опись пакета тендера.
+        overrides: Правки по posix-путям файлов.
+
+    Returns:
+        Копия описи с применёнными правками и предупреждениями о неприменённых.
+    """
+    result = inv.model_copy(deep=True)
+    by_path = {record.path: record for record in result.documents}
+
+    for path, override in overrides.items():
+        record = by_path.get(path)
+        if record is None:
+            result.warnings.append(f"правка описи не применена, файла нет: {path}")
+            continue
+
+        usable = record.converted_to is None and record.status == "ok"
+
+        if override.doc_type is not None:
+            record.doc_type = override.doc_type
+            record.doc_type_reason = "исправлено вручную"
+            record.relevant = is_relevant(record.doc_type) and (
+                record.duplicate_of is None and usable
+            )
+
+        if override.relevant is not None:
+            record.relevant = override.relevant and usable
+
+    return result

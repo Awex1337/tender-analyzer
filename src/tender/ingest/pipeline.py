@@ -26,6 +26,7 @@ from tender.ingest.inventory import (
     save_inventory,
     sha256_file,
 )
+from tender.ingest.overrides import apply_overrides, load_overrides
 from tender.ingest.pdf_features import analyze_pdf
 from tender.ingest.textinfo import extract_head
 from tender.ingest.unpack import (
@@ -241,6 +242,8 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     )
     if found:
         inv.warnings.append("в raw лежит книга расчёта — ей место рядом с raw")
+
+    inv = apply_overrides(inv, load_overrides(work / "inventory.overrides.json"))
 
     save_inventory(inv, inv_path)
     return inv

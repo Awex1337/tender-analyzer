@@ -261,7 +261,7 @@ def render(slug: str | None) -> None:
 
     if not stale:
         render_add(slug, st.session_state.get("table-no", 0), bump)
-        signature = f"{slug}:{edits.base}:{edits.model_dump_json()}"
+        signature = (slug, edits.base, edits.model_dump_json())
         st.button(
             "Подготовить xlsx",
             key="prepare-xlsx",

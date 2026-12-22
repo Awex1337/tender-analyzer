@@ -619,7 +619,7 @@ def build_positions(item: Item) -> list[Position]:
                 update={
                     **common,
                     "quantity": row.quantity if row.quantity is not None else quantity,
-                    "note": _merge_note(row.note, main.note),
+                    "note": row.note,
                     "flags": flags,
                     "sources": sources,
                 }

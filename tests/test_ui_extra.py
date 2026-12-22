@@ -232,7 +232,8 @@ def test_restore_twice_reports_already_restored(data_dir: Path) -> None:
     at.button(key="restore").click().run()
     assert not at.exception
 
-    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    # После возврата счётчик строк увеличен: выбор нужно снять заново.
+    at.session_state["rejected-1"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
     at.run()
     assert not at.exception
     at.button(key="restore").click().run()
@@ -271,19 +272,18 @@ def test_restore_with_stale_edits_sets_error(data_dir: Path) -> None:
     _write_result(work, positions)
     _write(work / "rejected.json", _dump([RejectedPosition(position=positions[0], reason="дубликат")]))
 
-    save_edits(work / "edits.json", edits_mod.Edits(base="устаревшая-версия"))
+    save_edits(work / "edits.json", edits_mod.Edits(base=edits_mod.result_version(work / "result.json")))
+    # Пересборка перечня устаривает сохранённые правки.
+    _write_result(work, [_position("Кабель ВВГ", quantity=2.0)])
 
-    extra_mod.restore(_SLUG, "file", 0)
-
-    assert not extra_mod.rejected_rows(work) or True
-    assert STALE_TEXT in [error.value for error in _errors(data_dir)]
-
-
-def _errors(data_dir: Path) -> list:
-    """Ошибки, показанные при следующем запуске приложения."""
-    at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
+    at = _open_screen(data_dir)
+    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    at.run()
     assert not at.exception
-    return at.error
+    at.button(key="restore").click().run()
+
+    assert not at.exception
+    assert STALE_TEXT in [error.value for error in at.error]
 
 
 def test_quantity_formatting(data_dir: Path) -> None:

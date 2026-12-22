@@ -57,7 +57,9 @@ def wd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _read(path: Path) -> list[dict]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    print(f"DEBUG {path.name}: type={type(payload).__name__} payload={payload!r}")
+    return payload
 
 
 def test_run_assemble_writes_result(wd: Path) -> None:

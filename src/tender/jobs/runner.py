@@ -48,6 +48,7 @@ def _ensure_llm(
                 llm = None
         if llm is None and not warned[0]:
             warned[0] = True
+            status = read_status(read_job(slug).id) if False else None  # placeholder
         cache["llm"] = llm
     return cache["llm"]
 
@@ -65,7 +66,7 @@ def run_job(
     write_status(status)
 
     llm_cache: dict[str, Any] = {}
-    warned: list[bool] = [False]
+    warned = False
 
     try:
         for step in job.steps:
@@ -79,7 +80,10 @@ def run_job(
             if step == "ingest":
                 summary = build_inventory(_raw_dir(job.slug), work_dir(job.slug), job.slug)
             elif step == "extract":
-                llm = _ensure_llm(job.slug, job, make_llm, llm_cache, warned)
+                llm = _ensure_llm(job.slug, job, make_llm, llm_cache)
+                if llm is None and not job.no_llm and not warned:
+                    warned = True
+                    status.warnings.append(NO_LLM_WARNING)
                 ocr = None if job.no_ocr else make_ocr()
 
                 def on_progress(number: int, total: int, path: str) -> None:
@@ -95,7 +99,10 @@ def run_job(
                     job.slug, llm, ocr=ocr, on_progress=on_progress
                 )
             elif step == "assemble":
-                llm = _ensure_llm(job.slug, job, make_llm, llm_cache, warned)
+                llm = _ensure_llm(job.slug, job, make_llm, llm_cache)
+                if llm is None and not job.no_llm and not warned:
+                    warned = True
+                    status.warnings.append(NO_LLM_WARNING)
                 summary = run_assemble(job.slug, llm)
             else:
                 summary = None

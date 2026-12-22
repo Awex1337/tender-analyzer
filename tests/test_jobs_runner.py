@@ -10,8 +10,15 @@ import pytest
 from docx import Document
 
 from tender.jobs.queue import submit
+from tender.jobs import runner
 from tender.jobs.runner import run_job
 from tender.llm.client import LLMUnavailable
+
+
+def use_tmp_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Направить каталоги воркера во временный каталог теста."""
+    monkeypatch.setattr(runner, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(runner, "work_dir", lambda slug: tmp_path / "work" / slug)
 
 
 def make_tender_doc(raw_dir: Path) -> Path:
@@ -39,7 +46,7 @@ def forbidden_factory(*args: Any, **kwargs: Any) -> Any:
 
 def test_run_job_done_and_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Синтетический тендер проходит все три шага."""
-    monkeypatch.setattr("tender.jobs.runner.data_dir", lambda: tmp_path)
+    use_tmp_data(tmp_path, monkeypatch)
     make_tender_doc(tmp_path / "tenders" / "t" / "raw")
 
     job = submit("t", no_llm=True, no_ocr=True)
@@ -59,7 +66,7 @@ def test_run_job_done_and_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 def test_run_job_error_without_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Нет сырой папки — состояние ``error``, а не исключение."""
-    monkeypatch.setattr("tender.jobs.runner.data_dir", lambda: tmp_path)
+    use_tmp_data(tmp_path, monkeypatch)
 
     job = submit("t", no_llm=True, no_ocr=True)
     status = run_job(job.id, forbidden_factory, forbidden_factory)
@@ -75,7 +82,7 @@ def test_run_job_warns_once_when_llm_factory_returns_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Фабрика вернула ``None`` — предупреждение ровно одно."""
-    monkeypatch.setattr("tender.jobs.runner.data_dir", lambda: tmp_path)
+    use_tmp_data(tmp_path, monkeypatch)
     make_tender_doc(tmp_path / "tenders" / "t" / "raw")
 
     job = submit("t", no_llm=False, no_ocr=True)
@@ -90,7 +97,7 @@ def test_run_job_warns_once_when_llm_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``ping()`` бросает ``LLMUnavailable`` — предупреждение ровно одно."""
-    monkeypatch.setattr("tender.jobs.runner.data_dir", lambda: tmp_path)
+    use_tmp_data(tmp_path, monkeypatch)
     make_tender_doc(tmp_path / "tenders" / "t" / "raw")
 
     class DeadLLM:

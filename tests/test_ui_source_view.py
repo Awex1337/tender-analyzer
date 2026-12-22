@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 
@@ -225,5 +226,6 @@ def test_sheet_title_not_shown(data_dir: Path) -> None:
     at = _open_app(data_dir)
     at = _select_row(at, 0)
     assert not at.exception
-    full_text = " ".join(str(el.value) for el in at.markdown + at.caption + at.text)
+    elements = itertools.chain(at.markdown, at.caption, at.text, at.info, at.warning)
+    full_text = " ".join(str(el.value) for el in elements)
     assert "Фамилия" not in full_text

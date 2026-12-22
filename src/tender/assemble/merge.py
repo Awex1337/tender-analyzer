@@ -437,25 +437,45 @@ def _quantity_by_source(members: list[Position]) -> dict[str, str]:
     return result
 
 
+def _base_unit(p: Position) -> str | None:
+    """Базовая единица количества позиции: первое значение из ``quantity_variants``."""
+    variants = quantity_variants(p)
+    return variants[0][1] if variants else None
+
+
 def _conflict_flags(
     main: Position, members: list[Position]
 ) -> tuple[bool, list[str]]:
-    """Признак конфликта количества и флаг ``units_differ`` по остальным членам."""
+    """Признак конфликта количества и флаг ``units_differ`` по остальным членам.
+
+    Конфликт ставится, когда количество члена расходится с количеством ``main`` и
+    базовые единицы совпадают или одна из них неизвестна; при заведомо разных
+    единицах вместо конфликта добавляется флаг ``units_differ``.
+    """
     if main.quantity is None:
         return False, []
     conflict = False
     units_differ = False
+    base_main = _base_unit(main)
     for member in members:
         if member is main or member.quantity is None:
             continue
         if quantities_agree(main, member):
             continue
-        conflict = True
-        base_main = quantity_variants(main)[0][1]
-        base_other = quantity_variants(member)[0][1]
-        if base_main != base_other and base_main is not None and base_other is not None:
+        base_other = _base_unit(member)
+        if base_main is not None and base_other is not None and base_main != base_other:
             units_differ = True
+        else:
+            conflict = True
     return conflict, ["units_differ"] if units_differ else []
+
+
+def _vor_quantity(rows: list[Position]) -> float | None:
+    """Суммарное количество строк ВОР, округлённое до шести знаков."""
+    known = [row.quantity for row in rows if row.quantity is not None]
+    if not known:
+        return None
+    return round(sum(known), _QTY_PRECISION)
 
 
 def _collect_sources(positions: list[Position]) -> list[SourceRef]:
@@ -546,6 +566,7 @@ def build_positions(item: Item) -> list[Position]:
     if _kind(main) == "vor":
         flags = [*main.flags]
         note = main.note
+        total = _vor_quantity(main_rows)
         if len(main_rows) > 1:
             if "summed" not in flags:
                 flags.append("summed")
@@ -560,7 +581,7 @@ def build_positions(item: Item) -> list[Position]:
             main.model_copy(
                 update={
                     **common,
-                    "quantity": quantity,
+                    "quantity": total if total is not None else quantity,
                     "note": note,
                     "flags": flags,
                     "sources": sources,
@@ -570,8 +591,9 @@ def build_positions(item: Item) -> list[Position]:
 
     result: list[Position] = []
     for row in main_rows:
+        row_conflict, row_flags = _conflict_flags(row, members)
         flags = [*main.flags]
-        for flag in conflict_flags:
+        for flag in [*row_flags, *conflict_flags]:
             if flag not in flags:
                 flags.append(flag)
         sources = _collect_sources([row, *other_rows])
@@ -583,6 +605,7 @@ def build_positions(item: Item) -> list[Position]:
                     **common,
                     "quantity": row.quantity if row.quantity is not None else quantity,
                     "note": _merge_note(row.note, main.note),
+                    "qty_conflict": row_conflict or qty_conflict,
                     "flags": flags,
                     "sources": sources,
                 }

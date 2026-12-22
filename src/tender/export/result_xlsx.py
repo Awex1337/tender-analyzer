@@ -22,6 +22,7 @@ from tender.review import (
     name_with_mark,
     needs_check,
     note_text,
+    source_place,
     quantity_variants,
     sheet_page,
     unit_or_dash,
@@ -161,7 +162,7 @@ def _write_rejected_sheet(book: openpyxl.Workbook, rejected: list[RejectedPositi
         sheet.cell(row=row, column=2, value=position.quantity)
         sheet.cell(row=row, column=3, value=unit_or_dash(position))
         sheet.cell(row=row, column=4, value=item.reason)
-        sheet.cell(row=row, column=5, value=sheet_page(source) or None)
+        sheet.cell(row=row, column=5, value=source_place(source) or None)
         row += 1
 
 
@@ -179,7 +180,7 @@ def _write_nodes_sheet(book: openpyxl.Workbook, details: list[NodeDetail]) -> No
         sheet.cell(row=row, column=3, value=name_with_mark(position))
         sheet.cell(row=row, column=4, value=position.quantity)
         sheet.cell(row=row, column=5, value=unit_or_dash(position))
-        sheet.cell(row=row, column=6, value=sheet_page(source) or None)
+        sheet.cell(row=row, column=6, value=source_place(source) or None)
         row += 1
 
 

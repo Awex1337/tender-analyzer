@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tender.schema import Position
+from tender.schema import Position, SourceRef
 
 __all__ = [
     "NO_UNIT",
@@ -23,6 +23,7 @@ __all__ = [
     "note_text",
     "first_source",
     "sheet_page",
+    "source_place",
     "quantity_variants",
     "check_reasons",
     "needs_check",
@@ -89,6 +90,30 @@ def sheet_page(source: Any) -> str:
     if sheet and page:
         return f"{sheet} / стр. {page}"
     return str(sheet or page or "")
+
+
+def source_place(source: SourceRef | None) -> str:
+    """Человекочитаемое место источника: файл, лист, страница, таблица, строка.
+
+    Для ``None`` возвращается пустая строка. Номер строки называется «абзац»,
+    если источник — обычный текст Word (без листа, страницы и таблицы), и
+    «строка» во всех остальных случаях.
+    """
+    if source is None:
+        return ""
+    parts: list[str] = [source.file]
+    if source.sheet:
+        parts.append(f"лист «{source.sheet}»")
+    if source.page is not None:
+        parts.append(f"стр. {source.page}")
+    if source.table is not None:
+        parts.append(f"таблица {source.table}")
+    if source.row is not None:
+        if source.table is None and source.page is None and not source.sheet:
+            parts.append(f"абзац {source.row}")
+        else:
+            parts.append(f"строка {source.row}")
+    return ", ".join(parts)
 
 
 def quantity_variants(position: Position) -> str:

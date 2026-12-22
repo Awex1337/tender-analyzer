@@ -236,10 +236,10 @@ def test_existing_note_is_kept() -> None:
             page=2,
             characteristics="Масса кг: 50",
         ),
-        make_position("Лист", quantity=3.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Лист", quantity=5.0, page=2, characteristics="Масса кг: 10"),
         make_position("Болт", quantity=4.0, page=2, note="оцинк."),
     ]
-    kept, _, _ = apply_nodes(rows)
+    kept, rejected, details = apply_nodes(rows)
 
     # «Металл для: Рама Р-1» занимает место заголовка, «Лист» уходит в детали узлов,
     # затем идёт умноженный «Болт» с сохранённой заметкой.
@@ -250,6 +250,8 @@ def test_existing_note_is_kept() -> None:
     ]
     assert kept[2].quantity == 8.0
     assert kept[2].note == "оцинк.; на узел р-1: 4 × 2"
+    assert [d.position.name for d in details] == ["Лист"]
+    assert rejected == []
 
 
 def test_quantity_rounding() -> None:

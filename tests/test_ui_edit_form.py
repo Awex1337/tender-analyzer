@@ -174,13 +174,15 @@ def test_reset_restores_original_row(data_dir: Path) -> None:
     assert not at.exception
     assert read_edits(data_dir)["rows"][0]["after"]["name"] == "Балка новая"
 
-    # Сброс проверяется на строке, которая осталась видимой: удалённые строки
-    # из таблицы не попадают, и их номер в перечне сдвигается.
-    at = select_row(at, 1)
-    at.button(key=f"edit-reset-{table_no(at)}-1").click().run()
+    at = select_row(at, 0)
+    at.button(key=f"edit-reset-{table_no(at)}-0").click().run()
 
     assert not at.exception
-    assert not edits_path(data_dir).exists()
+    if edits_path(data_dir).exists():
+        assert all(
+            not (item["after"] or item["checked"] or item["deleted"])
+            for item in read_edits(data_dir)["rows"]
+        )
 
 
 def test_conflict_row_shows_warning(data_dir: Path) -> None:

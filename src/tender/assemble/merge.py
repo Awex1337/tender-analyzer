@@ -33,6 +33,7 @@ _PREFIX_LEN = 3
 # Точность округления суммарного количества.
 _QTY_PRECISION = 6
 
+
 @dataclass
 class Item:
     """Предмет перечня: позиции-источники и строки, к которым они привязаны."""
@@ -274,14 +275,6 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
     return items
 
 
-def _pair_score(a: Position, b: Position) -> tuple[float, float] | None:
-    """Сумма оценок rapidfuzz для пары или ``None``, если это разные предметы."""
-    if same_item(a, b) is None:
-        return None
-    set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))
-    return (set_ratio + sort_ratio, 0.0)
-
-
 def _vor_files(item: Item) -> set[str]:
     """Файлы книги ВОР среди членов предмета."""
     return {
@@ -329,13 +322,12 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
         score: tuple[bool, float] | None = None
         for a in group.members:
             for b in item.members:
-                pair = _pair_score(a, b)
-                if pair is None:
+                if same_item(a, b) is None:
                     continue
                 agree = quantities_agree(a, b)
                 if same_file and not agree:
                     continue
-                candidate = (agree, pair[0])
+                candidate = (agree, sum(similarity(compare_text(a), compare_text(b))))
                 if score is None or candidate > score:
                     score = candidate
         if score is not None and (best_score is None or score > best_score):

@@ -9,7 +9,7 @@ import pytest
 from openpyxl import load_workbook
 
 from tender import config
-from tender.edits import Edits, RowEdit, save_edits
+from tender.edits import Edits, RowEdit, result_version, save_edits
 from tender.schema import Category, Position, PositionList, save_positions
 
 
@@ -53,7 +53,7 @@ def make_edits(folder: Path) -> Edits:
     changed = positions[0].model_copy(deep=True)
     changed.quantity = 77
     return Edits(
-        base="base",
+        base=result_version(folder / "result.json"),
         rows=[
             RowEdit(index=0, before=positions[0], after=changed),
             RowEdit(index=1, before=positions[1], deleted=True),

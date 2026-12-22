@@ -66,10 +66,10 @@ def _write_json(path: Path, payload: BaseModel | dict[str, Any]) -> None:
     """Записать JSON во временный файл и атомарно переименовать его."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    text = json.dumps(
-        payload.model_dump(mode="json"), ensure_ascii=False, indent=2
+    data = payload.model_dump(mode="json") if isinstance(payload, BaseModel) else payload
+    tmp.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 

@@ -34,8 +34,7 @@ from tender.ingest.pipeline import build_inventory, format_table
 from tender.ingest.unpack import UnpackError
 from tender.legacy_io import load_legacy_xlsx
 from tender.llm.client import LLMClient, LLMError
-from tender.pdf.ocr import OcrUnavailable
-from tender.pdf.ocr import make_ocr as make_ocr_engine
+from tender.pdf.ocr import OcrUnavailable, make_ocr
 from tender.schema import PositionList, load_positions, save_positions
 
 __all__ = ["main"]
@@ -274,12 +273,12 @@ def _run_bench(args: argparse.Namespace) -> int:
             use_cache=not args.no_cache,
         )
 
-    def make_ocr() -> Any | None:
+    def make_ocr_client() -> Any | None:
         """OCR для сканов или ``None``, когда движок отключён."""
         if engine == "none":
             return None
         try:
-            return make_ocr_engine(dataclasses.replace(settings, engine=engine))
+            return make_ocr(dataclasses.replace(settings, engine=engine))
         except OcrUnavailable as error:
             print(f"OCR недоступен ({error}), сканы будут пропущены")
             return None
@@ -287,7 +286,7 @@ def _run_bench(args: argparse.Namespace) -> int:
     result = run_bench(
         tenders,
         make_llm,
-        make_ocr,
+        make_ocr_client,
         settings,
         no_llm=args.no_llm,
         assemble_only=args.assemble_only,

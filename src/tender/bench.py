@@ -434,23 +434,24 @@ def _run_one(
 
         _ensure_inventory(slug)
 
+        llm = None if no_llm else (make_llm(slug) if make_llm else None)
+        item.model = _model_name(llm)
+
         if not assemble_only:
-            llm = None if no_llm else (make_llm(slug) if make_llm else None)
             ocr = None if no_llm else (make_ocr() if make_ocr else None)
-            item.model = _model_name(llm)
             item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
             run_extract(slug, llm=llm, only=None, ocr=ocr)
 
-        run_assemble(slug, llm=None if no_llm else llm)
+        run_assemble(slug, llm=llm)
 
         positions_path = wd / POSITIONS_NAME
         result_path = wd / RESULT_NAME
         if not positions_path.is_file():
             raise FileNotFoundError(_NO_POSITIONS)
 
-        item.raw_report = evaluate(load_positions(positions_path), gold)
+        item.raw_report = evaluate(gold, load_positions(positions_path))
         if result_path.is_file():
-            item.report = evaluate(load_positions(result_path), gold)
+            item.report = evaluate(gold, load_positions(result_path))
         else:
             item.report = item.raw_report
 

@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from tender.ui import inventory, positions, progress, tenders, upload
+from tender.ui import extra, inventory, positions, progress, tenders, upload
 from tender.ui.state import show_error
 from tender.workspace import list_tenders
 
@@ -17,6 +17,7 @@ SCREENS: dict[str, Callable[[str | None], None]] = {
     "Ход обработки": progress.render,
     "Опись": inventory.render,
     "Перечень": positions.render,
+    "Отброшено и узлы": extra.render,
 }
 
 

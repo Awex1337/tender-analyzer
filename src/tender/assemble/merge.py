@@ -554,12 +554,17 @@ def build_positions(item: Item) -> list[Position]:
     group = _first_field(members, "group")
     confidence = _common_confidence(members)
     by_source = _quantity_by_source(members)
+    main_rows_ids = {id(row) for row in main_rows}
     conflict_members = [
-        member
-        for member in members
-        if id(member) not in {id(row) for row in main_rows}
+        member for member in members if id(member) not in main_rows_ids
     ]
-    qty_conflict, conflict_flags = _conflict_flags(main, conflict_members)
+    main_for_compare = main
+    if len(main_rows) > 1:
+        total = _vor_quantity(main_rows)
+        if total is not None:
+            main_for_compare = main.model_copy(update={"quantity": total})
+    main_for_compare = main_for_compare.model_copy(update={"quantity": quantity})
+    qty_conflict, conflict_flags = _conflict_flags(main_for_compare, conflict_members)
 
     common: dict[str, object] = {
         "unit": unit,

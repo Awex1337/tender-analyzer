@@ -11,7 +11,7 @@ import pytest
 import tender.ui
 from streamlit.testing.v1 import AppTest
 
-from tender.edits import Edits, RowEdit, load_edits, open_edits, save_edits
+from tender.edits import Edits, RowEdit, open_edits, save_edits
 from tender.schema import Position, PositionList, save_positions
 
 _SLUG = "t1"
@@ -81,14 +81,12 @@ def test_prepare_then_download(data_dir: Path) -> None:
     book = openpyxl.load_workbook(io.BytesIO(payload))
     assert "Мат" in book.sheetnames
 
-    edits_path = wd / "edits.json"
-    saved = load_edits(edits_path)
-    assert saved is not None
+    # Правка появляется после любой новой записи: книга устаревает и кнопка исчезает.
+    positions, edits, stale = open_edits(wd)
+    assert stale is False
     save_edits(
-        edits_path,
-        saved.model_copy(
-            update={"added": [*saved.added, Position(name="Доска", quantity=3.0)]}
-        ),
+        wd / "edits.json",
+        Edits(base=edits.base, added=[Position(name="Доска", quantity=3.0)]),
     )
     at.run()
     assert not at.exception
@@ -117,7 +115,7 @@ def test_stale_shows_transfer(data_dir: Path) -> None:
 
     at = _app(data_dir)
     assert at.button(key="transfer-edits") is not None
-    assert at.button(key="prepare-xlsx") is None
+    assert "prepare-xlsx" not in [button.key for button in at.button]
 
     at.button(key="transfer-edits").click().run()
     assert not at.exception

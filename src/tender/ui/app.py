@@ -6,11 +6,12 @@ from collections.abc import Callable
 
 import streamlit as st
 
+from tender.ui import tenders
 from tender.ui.state import show_error
 from tender.workspace import list_tenders
 
 # Экраны приложения: имя экрана — функция отрисовки по слага тендера.
-SCREENS: dict[str, Callable[[str | None], None]] = {}
+SCREENS: dict[str, Callable[[str | None], None]] = {"Тендеры": tenders.render}
 
 
 def main() -> None:
@@ -29,6 +30,9 @@ def main() -> None:
         key="slug",
         format_func=lambda s: titles.get(s, s),
     )
+    if st.session_state.get("screen") not in SCREENS:
+        st.session_state.pop("screen", None)
+
     screen = st.sidebar.radio("Экран", list(SCREENS), key="screen")
 
     show_error()

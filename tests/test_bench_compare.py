@@ -122,8 +122,8 @@ def test_regression_warning_lists_positions_lost_since_previous_run(
     assert warning is not None
     assert warning.splitlines()[0] == "ВНИМАНИЕ: полнота t1 упала с 100.0% до 90.0%"
     assert "Ранее найдены и теперь не найдены:" in warning
-    assert "  Задвижка" in warning
-    assert "Кабель ВВГнг(А)-LS 4х2,5" not in warning
+    assert "  Кабель ВВГнг(А)-LS 4х2,5" in warning
+    assert "Задвижка" not in warning
 
 
 def test_regression_warning_is_quiet_for_small_drop(data: Path) -> None:
@@ -207,4 +207,5 @@ def test_run_bench_prints_regression_warning(
     assert result.failed == 0
     out = capsys.readouterr().out
     assert "ВНИМАНИЕ: полнота t1 упала с 100.0% до 90.0%" in out
-    assert "  Задвижка" in out
+    assert "  Кабель ВВГнг(А)-LS 4х2,5" in out
+    assert "Задвижка" not in out

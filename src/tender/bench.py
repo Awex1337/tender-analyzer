@@ -613,17 +613,28 @@ def run_bench(
             print(f"{slug}: ошибка: {item.error}")
 
     rows = [_csv_row(item, date, tag, commit) for item in result.rows]
-    _append_csv(csv_path, rows)
-    _print_table(result.rows)
+    warnings = []
     for row, item in zip(rows, result.rows):
         if item.error:
             continue
-        previous = _row_from_values(row)
+        cells = dict(zip(CSV_HEADER, row))
+        previous = bench_history(
+            item.tender,
+            cells["model"],
+            cells["ocr"],
+            int(cells["ocr_dpi"] or 0),
+            int(cells["ocr_psm"] or 0),
+        )
         if previous is None:
             continue
         warning = regression_warning(item.tender, previous, item.report)
         if warning:
-            print(warning)
+            warnings.append(warning)
+
+    _append_csv(csv_path, rows)
+    _print_table(result.rows)
+    for warning in warnings:
+        print(warning)
     print(f"Тендеров: {len(result.rows)}, с ошибками: {result.failed}")
     print(f"Журнал: {csv_path}")
     print(f"Отчёты: {report_dir}")

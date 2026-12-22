@@ -49,9 +49,6 @@ _UNIT_DIGIT_RE = re.compile(r"(?<=м)[23](?!\d)")
 # Размер: «50х4», «4х2,5х100» (знак умножения может быть латинским).
 _SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:[хx]\d+(?:[.,]\d+)?)+")
 
-# Единица, приклеенная к числу: «4500мм» -> «4500 мм».
-_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм|мм2|мм3|см|м2|м3|м|кг|г|т|шт|мк)")
-
 # Одиночное число.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
@@ -159,9 +156,8 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
     Returns:
         Множество размеров и счётчик одиночных чисел.
     """
-    stripped = _UNIT_DIGIT_RE.sub(" ", text)
-    stripped = _UNIT_SUFFIX_RE.sub(r" \1", stripped)
-    stripped = _VOLTAGE_RE.sub(r"\1 ", stripped)
+    stripped = _VOLTAGE_RE.sub(r"\1 ", text)
+    stripped = _UNIT_DIGIT_RE.sub(" ", stripped)
 
     sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
     rest = _SIZE_RE.sub(" ", stripped)
@@ -226,33 +222,17 @@ def _relative_diff(qty_a: float, qty_b: float) -> float:
 def quantities_agree(a: Position, b: Position) -> bool:
     """True, когда находится пара вариантов с совпадающей единицей и разницей <= 1%.
 
-    Варианты «метры» и «килограммы» считаются совместимыми, если у одной из
-    позиций известна масса единицы: длина переводится в массу через неё.
+    Единицы совпадают или одна из них не указана.
     """
     variants_a = quantity_variants(a)
     variants_b = quantity_variants(b)
     for qty_a, unit_a in variants_a:
         for qty_b, unit_b in variants_b:
             if unit_a != unit_b and unit_a is not None and unit_b is not None:
-                if not _mass_compatible(unit_a, unit_b, variants_a, variants_b):
-                    continue
+                continue
             if _relative_diff(qty_a, qty_b) <= _QTY_TOLERANCE:
                 return True
     return False
-
-
-def _mass_compatible(
-    unit_a: str | None,
-    unit_b: str | None,
-    variants_a: list[tuple[float, str | None]],
-    variants_b: list[tuple[float, str | None]],
-) -> bool:
-    """True, когда одну из единиц можно перевести в другую через известную массу."""
-    if "кг" not in {unit_a, unit_b}:
-        return False
-    return any(unit == "кг" for _, unit in variants_a) and any(
-        unit == "кг" for _, unit in variants_b
-    )
 
 
 def marks(p: Position) -> set[str]:
@@ -287,19 +267,8 @@ def _sizes_differ(sizes_a: set[str], sizes_b: set[str]) -> bool:
 def _nested(counts: Counter[str], other: Counter[str]) -> bool:
     """True, когда ``counts`` не превышает ``other`` ни по одному числу.
 
-    Пустой счётчик вложенным не считается: иначе любое число из другой позиции
-    выглядело бы «покрытым» и правило количества срабатывало бы ложно.
-    """
-    if not counts or not other:
-        return False
-    return all(counts[number] <= amount for number, amount in other.items())
-
-
-def _covers(counts: Counter[str], other: Counter[str]) -> bool:
-    """True, когда каждое число ``counts`` встречается в ``other`` с тем же кратным.
-
-    В отличие от :func:`_nested` пустой счётчик допускается: позиция без чисел
-    (например, «Выключатель вакуумный») ничего не противоречит другой стороне.
+    Пустой счётчик является подмножеством любого: ``all(...)`` по пустому
+    iterable возвращает ``True``.
     """
     return all(counts[number] <= amount for number, amount in other.items())
 
@@ -314,32 +283,29 @@ def same_item(a: Position, b: Position) -> str | None:
     sizes_a, counts_a = numbers(text_a)
     sizes_b, counts_b = numbers(text_b)
 
+    # Ранние выходы по размерам.
     if _sizes_differ(sizes_a, sizes_b):
         return None
     if bool(sizes_a) != bool(sizes_b) and not quantities_agree(a, b):
         return None
 
-    equal = counts_a == counts_b and (bool(counts_a) or bool(counts_b))
+    equal = (
+        sizes_a == sizes_b
+        and counts_a == counts_b
+        and (bool(sizes_a) or bool(sizes_b) or bool(counts_a) or bool(counts_b))
+    )
     nested = _nested(counts_a, counts_b) or _nested(counts_b, counts_a)
-    covers = _covers(counts_a, counts_b) and _covers(counts_b, counts_a)
     set_ratio, sort_ratio = similarity(text_a, text_b)
 
     if equal:
-        if marks(a) & marks(b):
-            return "марка"
         noun = first_noun(a)
-        if noun and noun == first_noun(b):
+        if noun and noun == first_noun(b) and marks(a) & marks(b):
             return "марка"
 
     if equal and set_ratio >= _NUMBERS_MIN[0] and sort_ratio >= _NUMBERS_MIN[1]:
         return "числа"
 
-    # Размер указан только с одной стороны: решение принимает количество.
-    if bool(sizes_a) != bool(sizes_b) and quantities_agree(a, b):
-        if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:
-            return "количество"
-
-    if (nested or covers) and quantities_agree(a, b):
+    if nested and quantities_agree(a, b):
         if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:
             return "количество"
 

@@ -140,6 +140,11 @@ def sum_key(p: Position) -> str:
     return " ".join(text.split())
 
 
+def _normalize_size(size: str) -> str:
+    """Привести размер к единому виду: ``х`` -> ``x``, точка -> запятая."""
+    return size.replace("х", "x").replace(".", ",")
+
+
 def numbers(text: str) -> tuple[set[str], Counter[str]]:
     """Вынуть из сравнимого текста размеры и остальные числа.
 
@@ -154,7 +159,7 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
     stripped = _VOLTAGE_RE.sub(r"\1 ", text)
     stripped = _UNIT_DIGIT_RE.sub(" ", stripped)
 
-    sizes = {_SIZE_RE.sub(".", match.group()) for match in _SIZE_RE.finditer(stripped)}
+    sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
     rest = _SIZE_RE.sub(" ", stripped)
     counts = Counter(
         match.group().replace(".", ",") for match in _NUMBER_RE.finditer(rest)
@@ -283,6 +288,11 @@ def same_item(a: Position, b: Position) -> str | None:
 
     if equal and set_ratio >= _NUMBERS_MIN[0] and sort_ratio >= _NUMBERS_MIN[1]:
         return "числа"
+
+    # Размер указан только с одной стороны: решение принимает количество.
+    if bool(sizes_a) != bool(sizes_b) and quantities_agree(a, b):
+        if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:
+            return "количество"
 
     if nested and quantities_agree(a, b):
         if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:

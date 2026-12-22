@@ -120,7 +120,7 @@ def test_create_tender_same_title_twice(data_dir: Path) -> None:
 
     assert first == "yuzhnaya"
     assert second == "yuzhnaya-2"
-    assert len(list_tenders(data_dir)) == 2
+    assert len(list_tenders()) == 2
 
 
 def test_create_tender_empty_title(data_dir: Path) -> None:
@@ -173,7 +173,7 @@ def test_create_tender_with_good_book(data_dir: Path) -> None:
 
     gold = data_dir / "gold" / f"{slug}.json"
     assert gold.is_file()
-    assert list_tenders(data_dir)[0].has_gold is True
+    assert list_tenders()[0].has_gold is True
 
 
 def test_list_tenders_without_folder(data_dir: Path) -> None:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tender.assemble.merge import Item, link_by_code, merge_documents, sum_within
+from tender.assemble.merge import Item, _kind, link_by_code, merge_documents, sum_within
 from tender.schema import Position, SourceRef
 
 
@@ -148,8 +148,12 @@ def test_vor_joins_group_with_matching_quantity() -> None:
     merged = merge_documents(items)
 
     assert len(merged) == 2
-    quantities = sorted(p.quantity for p in merged[0].members)
-    assert quantities == [5, 7]
+    with_vor = [item for item in merged if any(_kind(p) == "vor" for p in item.members)]
+    assert len(with_vor) == 1
+    assert sorted(p.quantity for p in with_vor[0].members) == [7, 7]
+
+    others = [item for item in merged if item is not with_vor[0]]
+    assert sorted(p.quantity for p in others[0].members) == [5]
 
 
 def test_input_items_are_not_changed() -> None:

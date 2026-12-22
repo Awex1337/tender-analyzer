@@ -33,10 +33,6 @@ _PREFIX_LEN = 3
 # Точность округления суммарного количества.
 _QTY_PRECISION = 6
 
-# Максимальная длина характеристики, которая участвует в сравнении при слиянии.
-_MERGE_CHARS_LEN = 40
-
-
 @dataclass
 class Item:
     """Предмет перечня: позиции-источники и строки, к которым они привязаны."""
@@ -278,32 +274,12 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
     return items
 
 
-def _merge_text(p: Position) -> str:
-    """Сравнимый текст позиции для слияния: имя, марка и короткая характеристика."""
-    text = compare_text(p)
-    if p.characteristics:
-        chars = p.characteristics.strip()
-        if len(chars) <= _MERGE_CHARS_LEN:
-            extra = norm_text(chars)
-            if extra and extra not in norm_text(text):
-                text = f"{text} {extra}"
-    return text
-
-
-def _merge_score(a: Position, b: Position) -> tuple[float, float] | None:
-    """Оценка пары при слиянии или ``None``, если позиции — разные предметы."""
+def _pair_score(a: Position, b: Position) -> tuple[float, float] | None:
+    """Сумма оценок rapidfuzz для пары или ``None``, если это разные предметы."""
     if same_item(a, b) is None:
         return None
-    return similarity(_merge_text(a), _merge_text(b))
-
-
-def _source_keys(item: Item) -> set[tuple[str, str]]:
-    """Пары «вид источника, файл» для всех членов предмета."""
-    return {
-        (_kind(p), p.sources[0].file)
-        for p in item.members
-        if p.sources and p.sources[0].file
-    }
+    set_ratio, sort_ratio = similarity(compare_text(a), compare_text(b))
+    return (set_ratio + sort_ratio, 0.0)
 
 
 def _vor_files(item: Item) -> set[str]:
@@ -328,30 +304,38 @@ def _can_merge(item: Item, group: Item) -> bool:
     return not (_vor_files(item) & _vor_files(group))
 
 
+def _shares_file(item: Item, group: Item) -> bool:
+    """Есть ли у предмета и группы член с одинаковым видом источника и файлом."""
+    keys = {
+        (_kind(p), p.sources[0].file)
+        for p in item.members
+        if p.sources and p.sources[0].file
+    }
+    return any(
+        (_kind(p), p.sources[0].file) in keys
+        for p in group.members
+        if p.sources and p.sources[0].file
+    )
+
+
 def _best_group(item: Item, groups: list[Item]) -> Item | None:
     """Лучшая группа для предмета по паре «совпадение количества, сходство текста»."""
     best: Item | None = None
-    best_score: tuple[bool, tuple[float, float]] | None = None
+    best_score: tuple[bool, float] | None = None
     for group in groups:
         if not _can_merge(item, group):
             continue
-        shared_keys = _source_keys(item) & _source_keys(group)
-        score: tuple[bool, tuple[float, float]] | None = None
+        same_file = _shares_file(item, group)
+        score: tuple[bool, float] | None = None
         for a in group.members:
             for b in item.members:
-                pair = _merge_score(a, b)
+                pair = _pair_score(a, b)
                 if pair is None:
                     continue
                 agree = quantities_agree(a, b)
-                same_file = (
-                    a.sources
-                    and b.sources
-                    and a.sources[0].file
-                    and (_kind(a), a.sources[0].file) in shared_keys
-                )
                 if same_file and not agree:
                     continue
-                candidate = (agree, pair)
+                candidate = (agree, pair[0])
                 if score is None or candidate > score:
                     score = candidate
         if score is not None and (best_score is None or score > best_score):

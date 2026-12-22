@@ -99,3 +99,10 @@ def test_eval_raw_uses_positions(
 
     assert code == 0
     assert f"Сверяется: {wd / 'positions.json'}" in capsys.readouterr().out
+
+
+def test_eval_raw_help_is_russian() -> None:
+    """Подсказка ``--raw`` у подкоманды ``eval`` написана по-русски."""
+    parser = cli._build_parser()
+    help_text = parser.format_help()
+    assert "Всегда сверять positions.json" in help_text

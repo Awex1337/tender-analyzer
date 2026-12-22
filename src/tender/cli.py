@@ -23,7 +23,7 @@ from tender.config import (
     ocr_settings,
     work_dir,
 )
-from tender.assemble.run import NoPositionsError, run_assemble
+from tender.assemble.run import AssembleSummary, NoPositionsError, run_assemble
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract
 from tender.gold import load_gold
@@ -235,7 +235,7 @@ def _run_assemble(args: argparse.Namespace) -> int:
         raise ValueError(_NO_POSITIONS.format(slug=slug))
 
     llm = _make_llm(args, wd)
-    summary = run_assemble(slug, llm)
+    summary: AssembleSummary = run_assemble(slug, llm)
 
     print(f"Позиций в разобранном перечне: {summary.raw}")
     print(f"Позиций после объединения дубликатов: {summary.cleaned}")
@@ -299,7 +299,7 @@ def _build_parser() -> argparse.ArgumentParser:
     evaluation.add_argument(
         "--raw",
         action="store_true",
-        help="use positions.json always",
+        help="Всегда сверять positions.json.",
     )
     evaluation.set_defaults(handler=_run_eval)
 

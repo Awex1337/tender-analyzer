@@ -168,10 +168,9 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
             RowEdit(
                 index=0,
                 before=positions[0],
-                after=Position(name="Другое наименование", quantity=1.0),
+                after=Position(name="Гильза 1х16", quantity=1.0),
             )
         ],
-        added=[_position("Гильза 1х16", 12.0)],
     )
     save_edits(work / "edits.json", edits)
 

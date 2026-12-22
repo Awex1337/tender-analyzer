@@ -40,16 +40,11 @@ _STANDARD_RE = re.compile(r"(?<![а-я])(?:гост|ост|ту|сто)\s*р?\s*
 
 # Напряжение после «-»: «-660», «-0,66 кВ», «-1000(1)».
 _VOLTAGE_RE = re.compile(
-    r"([хx]\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
+    r"(х\d+(?:[.,]\d+)?)(?:мк)?(?:\(n\))?-(?:0,66|1|450|660|1000)(?![\d.,])"
 )
 
-# Единица, приклеенная к числу: «4500мм» -> «4500 мм».
-# Суффиксы перечислены от длинных к коротким, а после единицы не может идти
-# ещё одна буква — иначе «мм» в «50х4 мм» съедалось бы как «м» + «м».
-_UNIT_SUFFIX_RE = re.compile(r"(?<=\d)(мм2|мм3|мм|см|мк|кг|шт|см|м|г|т)(?![а-яa-zё])")
-
-# Размер: «50х4», «4х2,5х100» (знак умножения может быть латинским).
-_SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:[хx]\d+(?:[.,]\d+)?)+")
+# Размер: «50х4», «4х2,5х100».
+_SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:х\d+(?:[.,]\d+)?)+")
 
 # Одиночное число.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
@@ -62,7 +57,7 @@ _BRACKETS_RE = re.compile(r"[()\[\]{}«»\"'„“”]")
 
 # Масса в килограммах из характеристики.
 _MASS_RE = re.compile(
-    r"(?i)масс[^:;]*кг[^:;]*:?\s*(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)",
+    r"(?i)масс[^:;]*кг[^:;]*:\s*(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)",
 )
 
 # Латинские двойники кириллицы внутри марок.
@@ -107,6 +102,7 @@ _QTY_TOLERANCE = 0.01
 def _clean(text: str) -> str:
     """Починить кракозябру, нормализовать текст и убрать стандарты с «нг(А)»."""
     result = norm_text(fix_mojibake(text))
+    result = _MULTIPLY_RE.sub("х", result)
     result = _NG_RE.sub("нг", result)
     return _STANDARD_RE.sub("", result)
 
@@ -144,8 +140,8 @@ def sum_key(p: Position) -> str:
 
 
 def _normalize_size(size: str) -> str:
-    """Привести размер к единому виду: ``х`` -> ``x``, точка -> запятая."""
-    return size.replace("х", "x").replace(".", ",")
+    """Привести размер к единому виду: точка -> запятая."""
+    return size.replace(".", ",")
 
 
 def numbers(text: str) -> tuple[set[str], Counter[str]]:
@@ -160,9 +156,8 @@ def numbers(text: str) -> tuple[set[str], Counter[str]]:
         Множество размеров и счётчик одиночных чисел.
     """
     stripped = _VOLTAGE_RE.sub(r"\1 ", text)
-    stripped = _UNIT_SUFFIX_RE.sub(r" \1", stripped)
     # Разрядность площади/объёма отбрасывается: «мм2» -> «мм», «м3» -> «м».
-    stripped = re.sub(r"(?<=[а-яё])[23](?!\d)", " ", stripped)
+    stripped = re.sub(r"(?<=м)[23](?!\d)", " ", stripped)
 
     sizes = {_normalize_size(match.group()) for match in _SIZE_RE.finditer(stripped)}
     rest = _SIZE_RE.sub(" ", stripped)
@@ -276,8 +271,8 @@ def _nested(counts_a: Counter[str], counts_b: Counter[str]) -> bool:
     противоречит. Разные непустые числа не вложены: «120-2» против «120-3».
     """
     return all(
-        counts_a[number] <= amount for number, amount in counts_b.items()
-    ) or all(counts_b[number] <= amount for number, amount in counts_a.items())
+        counts_a[k] <= counts_b[k] for k in counts_a
+    ) or all(counts_b[k] <= counts_a[k] for k in counts_b)
 
 
 def same_item(a: Position, b: Position) -> str | None:

@@ -63,8 +63,8 @@ def pos(
             pos("Полоса стальная ГОСТ 103-2006", characteristics="50х4", quantity=832.1, unit="кг"),
         ),
         (
-            pos("50х4 Сталь полосовая", quantity=530, unit="м"),
-            pos("Сталь полосовая", characteristics="Масса ед, кг: 1,57", quantity=832.1, unit="кг"),
+            pos("50х4 Сталь полосовая", quantity=530, unit="м", characteristics="Масса ед, кг: 1,57"),
+            pos("Сталь полосовая", quantity=832.1, unit="кг"),
         ),
         (
             pos("Провод неизолированный для воздушных линий АС 240/32", quantity=1.34, unit="т"),
@@ -145,7 +145,7 @@ def test_sum_key_drops_separators() -> None:
 def test_numbers_splits_sizes_and_counts() -> None:
     """Размер отделяется от одиночных чисел, напряжение и разрядность отбрасываются."""
     sizes, counts = numbers(compare_text(pos("Кабель ВВГнг(А)-LS 5х16-660 0,38 кВ", quantity=1, unit="м")))
-    assert sizes == {"5x16"}
+    assert sizes == {"5х16"}
     assert counts == Counter({"0,38"})
 
     sizes, counts = numbers(compare_text(pos("Труба стальная 100 мм", quantity=1, unit="м")))
@@ -161,7 +161,7 @@ def test_similarity_uses_letters_only() -> None:
 def test_mass_kg_reads_characteristics() -> None:
     """Масса единицы читается из характеристики."""
     assert mass_kg(pos("Полоса", characteristics="Масса ед, кг: 1,57")) == pytest.approx(1.57)
-    assert mass_kg(pos("Полоса", characteristics="Масса 1 000 кг")) == pytest.approx(1000.0)
+    assert mass_kg(pos("Полоса", characteristics="Масса ед, кг: 1 000")) == pytest.approx(1000.0)
     assert mass_kg(pos("Полоса")) is None
 
 

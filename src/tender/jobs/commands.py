@@ -44,8 +44,15 @@ def _run_job(args: argparse.Namespace) -> int:
     return 0 if status.state == "done" else 1
 
 
+def _run_ui(args: argparse.Namespace) -> int:
+    """Запустить приложение и воркер очереди одной командой."""
+    from tender.ui.launch import run_ui
+
+    return run_ui(port=args.port, open_browser=not args.no_browser)
+
+
 def add_commands(subcommands: _SubParsersAction) -> None:
-    """Добавить в парсер CLI команды ``worker`` и ``job``.
+    """Добавить в парсер CLI команды ``worker``, ``job`` и ``ui``.
 
     Args:
         subcommands: Объект, возвращённый ``add_subparsers`` парсера CLI.
@@ -63,3 +70,12 @@ def add_commands(subcommands: _SubParsersAction) -> None:
     )
     job.add_argument("--id", required=True, help="Номер задания очереди.")
     job.set_defaults(handler=_run_job)
+
+    ui = subcommands.add_parser("ui", help="Запустить приложение и воркер очереди.")
+    ui.add_argument("--port", type=int, default=8501, help="Порт сервера (по умолчанию 8501).")
+    ui.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Не открывать страницу браузера.",
+    )
+    ui.set_defaults(handler=_run_ui)

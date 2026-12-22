@@ -6,12 +6,15 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from tender.ui import tenders
+from tender.ui import tenders, upload
 from tender.ui.state import show_error
 from tender.workspace import list_tenders
 
 # Экраны приложения: имя экрана — функция отрисовки по слага тендера.
-SCREENS: dict[str, Callable[[str | None], None]] = {"Тендеры": tenders.render}
+SCREENS: dict[str, Callable[[str | None], None]] = {
+    "Тендеры": tenders.render,
+    "Новый тендер": upload.render,
+}
 
 
 def main() -> None:

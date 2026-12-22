@@ -2,8 +2,8 @@
 
 Таблица собирается из ``result.json`` и правок пользователя; цвет строки
 подсвечивает расхождение количеств, спорность и оборудование Заказчика.
-Выбор строки пока показывает только её наименование: панель источника и
-форма правки появятся в следующих задачах.
+Выбор строки показывает её источник и форму правки; ниже — добавление новой
+строки и подготовка книги перечня к скачиванию.
 """
 
 from __future__ import annotations
@@ -160,6 +160,7 @@ def _prepare(slug: str, signature: str) -> None:
         set_error(error)
         return
     st.session_state["xlsx"] = (signature, data)
+    bump()
 
 
 def _lost_warning(slug: str) -> None:
@@ -188,10 +189,11 @@ def _download(slug: str, signature: str) -> None:
         mime=XLSX_MIME,
         key="download-xlsx",
     )
+    st.caption(PREPARE_HINT)
 
 
 def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> None:
-    """Карточка выбранной строки: слева форма правки, справа наименование позиции."""
+    """Карточка выбранной строки: слева форма правки, справа источник позиции."""
     left, right = st.columns(2)
     with left:
         if stale:
@@ -200,6 +202,28 @@ def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> 
             render_form(slug, selected, table_no, bump)
     with right:
         render_source(slug, selected.position)
+
+
+def _table(slug: str, visible: list, stale: bool) -> None:
+    """Таблица отобранных строк и карточка выбранной строки."""
+    frame = styled(table_frame(visible), visible)
+    event = st.dataframe(
+        frame,
+        key=f"positions-{st.session_state.get('table-no', 0)}",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+    )
+
+    selected = None
+    for number in event.selection.rows:
+        if number < len(visible):
+            selected = visible[number]
+            break
+    if selected is None:
+        st.caption("Выберите строку, чтобы увидеть источник и исправить её.")
+    else:
+        _render_details(slug, selected, st.session_state.get("table-no", 0), stale)
 
 
 def render(slug: str | None) -> None:
@@ -233,26 +257,8 @@ def render(slug: str | None) -> None:
     visible = filter_rows(rows, only_check, category, group, text)
     if not visible:
         st.info("Нет строк по этим условиям.")
-        return
-
-    frame = styled(table_frame(visible), visible)
-    event = st.dataframe(
-        frame,
-        key=f"positions-{st.session_state.get('table-no', 0)}",
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-    )
-
-    selected = None
-    for number in event.selection.rows:
-        if number < len(visible):
-            selected = visible[number]
-            break
-    if selected is None:
-        st.caption("Выберите строку, чтобы увидеть источник и исправить её.")
     else:
-        _render_details(slug, selected, st.session_state.get("table-no", 0), stale)
+        _table(slug, visible, stale)
 
     if not stale:
         render_add(slug, st.session_state.get("table-no", 0), bump)
@@ -264,5 +270,3 @@ def render(slug: str | None) -> None:
             args=(slug, signature),
         )
         _download(slug, signature)
-        if isinstance(st.session_state.get("xlsx"), tuple):
-            st.caption(PREPARE_HINT)

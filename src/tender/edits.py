@@ -7,17 +7,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from tender.schema import Position, PositionList, RejectedPosition, load_positions
+from tender.schema import Position, PositionList, RejectedPosition, SourceRef, load_positions
 
 __all__ = [
     "DELETED_REASON",
     "RowEdit",
     "Edits",
+    "position_key",
+    "transfer_edits",
+    "transfer_saved",
     "result_version",
     "load_edits",
     "save_edits",
@@ -147,6 +151,104 @@ def final_positions(
         kept.append(applied(position, row))
     kept.extend(position.model_copy(deep=True) for position in edits.added)
     return kept, rejected
+
+
+def position_key(p: Position) -> tuple:
+    """Ключ позиции: имя, марка, количество, единица и первый источник.
+
+    Источник описывается парой ``(file, sheet, page, table, row)``; если
+    источников нет, все пять полей равны ``None``.
+    """
+    src: SourceRef | None = p.sources[0] if p.sources else None
+    return (
+        p.name,
+        p.mark,
+        p.quantity,
+        p.unit,
+        src.file if src else None,
+        src.sheet if src else None,
+        src.page if src else None,
+        src.table if src else None,
+        src.row if src else None,
+    )
+
+
+def transfer_edits(
+    edits: Edits, positions: list[Position], base: str
+) -> tuple[Edits, list[RowEdit]]:
+    """Перенести правки на заново собранный список позиций.
+
+    Правка переносится только если её ключ встречается ровно один раз и в
+    новых позициях, и среди правок: копия получает новый ``index`` и ``before``
+    из новой позиции. Остальные строки возвращаются вторым списком в исходном
+    порядке. ``added`` сохраняется всегда. Аргументы не изменяются.
+    """
+    new_counts: dict[tuple, int] = {}
+    for position in positions:
+        key = position_key(position)
+        new_counts[key] = new_counts.get(key, 0) + 1
+
+    old_counts: dict[tuple, int] = {}
+    for row in edits.rows:
+        key = position_key(row.before)
+        old_counts[key] = old_counts.get(key, 0) + 1
+
+    rows: list[RowEdit] = []
+    lost: list[RowEdit] = []
+    for row in edits.rows:
+        key = position_key(row.before)
+        if new_counts.get(key, 0) == 1 and old_counts.get(key, 0) == 1:
+            index = next(
+                i for i, position in enumerate(positions) if position_key(position) == key
+            )
+            rows.append(
+                RowEdit(
+                    index=index,
+                    before=positions[index].model_copy(deep=True),
+                    after=row.after.model_copy(deep=True) if row.after else None,
+                    checked=row.checked,
+                    deleted=row.deleted,
+                )
+            )
+        else:
+            lost.append(row.model_copy(deep=True))
+
+    rows.sort(key=lambda item: item.index)
+    result = Edits(base=base, rows=rows, added=[p.model_copy(deep=True) for p in edits.added])
+    return result, lost
+
+
+def transfer_saved(wd: str | Path) -> list[RowEdit]:
+    """Перенести сохранённые правки каталога ``wd`` на текущий ``result.json``.
+
+    Если правки не устарели, возвращается пустой список. Иначе старая копия
+    сохраняется в ``edits.<8 символов base>.json``, ``edits.json`` перезаписывается
+    перенесёнными правками, а перенесённые не удаётся — в ``edits_lost.json``.
+    """
+    work = Path(wd)
+    positions, edits, stale = open_edits(work)
+    if not stale:
+        return []
+
+    old_copy = work / f"edits.{edits.base[:8]}.json"
+    old_copy.write_text(
+        edits.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+
+    base = result_version(work / "result.json")
+    transferred, lost = transfer_edits(edits, positions, base)
+    save_edits(work / "edits.json", transferred)
+
+    lost_path = work / "edits_lost.json"
+    lost_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = lost_path.with_name(lost_path.name + ".tmp")
+    tmp.write_text(
+        json.dumps([row.model_dump(mode="json") for row in lost], ensure_ascii=False, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp, lost_path)
+    return lost
 
 
 def open_edits(wd: str | Path) -> tuple[list[Position], Edits, bool]:

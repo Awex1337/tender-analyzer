@@ -67,9 +67,9 @@ def _panel(slug: str) -> None:
 
     if active and status is not None:
         st.session_state["progress-active"] = status.id
-    elif st.session_state.get("progress-active") == (status.id if status else None):
+    elif st.session_state.get("progress-active") is not None:
+        # Задача закончилась: метка больше не нужна, другие экраны перечитают состояние.
         st.session_state.pop("progress-active", None)
-        st.rerun()
 
     if not worker_alive():
         st.warning("Обработчик не запущен. Закройте программу и запустите её снова")

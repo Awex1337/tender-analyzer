@@ -124,6 +124,17 @@
    продолжается.
 Тесты: старый JSON без поля читается, `rules_version == 0`.
 
+### 1.8 Сдвиг колонок в таблицах Word (`extract/docx_tables.py`) — добавлено по ходу фазы
+Сетка объединённых ячеек может меняться посреди таблицы: `row.cells` повторяет объединённую ячейку по числу колонок
+сетки, и строка сдвигается (номер читается как имя, строка теряется). `_row_spans(row)` — начало и ширина физических
+ячеек; `_aligned_rows(table)`: если физических ячеек столько же, сколько в первой строке, больше одной, а ширины другие, —
+тексты раскладываются по колонкам первой строки. Вертикальные объединения не ломать: тексты брать из `row.cells`.
+
+### 1.9 Строки Word без наименования (`extract/docx_tables.py`) — добавлено по ходу фазы
+Имя пусто, количество есть: имя — последний подзаголовок таблицы, у которого заполнена только колонка наименования
+(но не раздел «Материалы» или «Оборудование»), а без него — само обозначение. Обозначение из «характеристики» становится маркой.
+Запятая между цифрами в обозначении допустима («КВВГнг 4х1,5»).
+
 ## 2. Схема (`schema.py`)
 
 В `Position` добавить (старые JSON читаются): `qty_conflict: bool = False`;
@@ -349,7 +360,10 @@ A≈B≈C при A≉C не склеивает две строки одного 
 которой в столбце количества текст, начинающийся с «кол» (после `norm_text`). Существующие тесты не меняются.
 Главный тест — круговой: `load_gold(result.xlsx)` → те же позиции (имя с маркой, единица, количество, категория).
 
-## 11. Сборка и команда (`assemble/run.py`, `cli.py`)
+## 11. Сборка и команда (`assemble/pipeline.py`, `report.py`, `store.py`, `cli.py`)
+
+> Сделано не одним `run.py`, а тремя модулями: `pipeline.py` — `run_assemble`, `AssembleSummary`, `NoPositionsError`;
+> `report.py` — текст `assemble_report.md`; `store.py` — чтение списков и запись файлов.
 
 `run_assemble(slug, llm=None) -> AssembleSummary`: читает файлы `run_extract`, затем чистка → узлы → связи и
 сложение → объединение → единицы → категории. Поставка заказчика: примечание с
@@ -410,10 +424,14 @@ tender bench [--tenders a,b,c] [--no-llm] [--no-cache] [--ocr …] [--no-ocr] [-
 14. Единицы результата (8): `src/tender/assemble/units.py`, `tests/test_assemble_units.py`.
 15. Категории: словарь и модель (9): `src/tender/data/categories.toml`, `src/tender/prompts/category.md`, `src/tender/assemble/classify.py`, `tests/test_assemble_classify.py`.
 16. Выгрузка (10): `src/tender/export/result_xlsx.py`, `src/tender/gold.py`, `tests/test_result_xlsx.py`.
-17. Сборка (11, без CLI): `src/tender/assemble/run.py`, `tests/test_assemble_run.py`.
+17. Сборка (11, без CLI): `src/tender/assemble/pipeline.py`, `report.py`, `store.py`, `tests/test_assemble_pipeline.py`, `tests/test_assemble_report.py`, `tests/test_assemble_store.py`.
 18. Команды `assemble` и `eval` (11 и 3, п. 5): `src/tender/cli.py`, `tests/test_cli_assemble.py`.
 19. Замер (12, пп. 1–3): `src/tender/bench.py`, `src/tender/cli.py`, `tests/test_bench.py`.
 20. Сравнение прогонов и `--print-metrics` (12, пп. 4–5), ограничения и команды: `src/tender/bench.py`, `src/tender/cli.py`, `tests/test_bench_compare.py`, `docs/limitations.md`, `README.md`.
+21. Сдвиг колонок в таблицах Word (1.8): `src/tender/extract/docx_tables.py`, `tests/test_docx_grid_phase5.py`.
+22. Строки Word без наименования (1.9): `src/tender/extract/docx_tables.py`, `tests/test_docx_empty_name_phase5.py`.
+
+Пункты 21–22 добавлены по ходу и выполнены раньше пункта 3; пункты 12–13 и 17 при выполнении разбиты на более мелкие задачи.
 
 **Готово, когда:** тесты проходят, `tender bench` отрабатывает на трёх тендерах и даёт не хуже (полнота / точность /
 количества): Первомайский 53% / 55% / 50%, Северная 92% / 91% / 89%, Лиски 56% / 85% / 56%. Полнота 90% остаётся

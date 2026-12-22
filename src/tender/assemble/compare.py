@@ -215,19 +215,44 @@ def quantity_variants(p: Position) -> list[tuple[float, str | None]]:
     return variants
 
 
+def _relative_diff(qty_a: float, qty_b: float) -> float:
+    """Относительная разница двух количеств (0 при нулевых значениях)."""
+    largest = max(abs(qty_a), abs(qty_b))
+    if largest <= 0.0:
+        return 0.0
+    return abs(qty_a - qty_b) / largest
+
+
 def quantities_agree(a: Position, b: Position) -> bool:
-    """True, когда находится пара вариантов с совпадающей единицей и разницей <= 1%."""
-    for qty_a, unit_a in quantity_variants(a):
-        for qty_b, unit_b in quantity_variants(b):
+    """True, когда находится пара вариантов с совпадающей единицей и разницей <= 1%.
+
+    Варианты «метры» и «килограммы» считаются совместимыми, если у одной из
+    позиций известна масса единицы: длина переводится в массу через неё.
+    """
+    variants_a = quantity_variants(a)
+    variants_b = quantity_variants(b)
+    for qty_a, unit_a in variants_a:
+        for qty_b, unit_b in variants_b:
             if unit_a != unit_b and unit_a is not None and unit_b is not None:
-                continue
-            if qty_a == qty_b:
-                return True
-            if max(abs(qty_a), abs(qty_b)) <= 0.0:
-                continue
-            if abs(qty_a - qty_b) / max(abs(qty_a), abs(qty_b)) <= _QTY_TOLERANCE:
+                if not _mass_compatible(unit_a, unit_b, variants_a, variants_b):
+                    continue
+            if _relative_diff(qty_a, qty_b) <= _QTY_TOLERANCE:
                 return True
     return False
+
+
+def _mass_compatible(
+    unit_a: str | None,
+    unit_b: str | None,
+    variants_a: list[tuple[float, str | None]],
+    variants_b: list[tuple[float, str | None]],
+) -> bool:
+    """True, когда одну из единиц можно перевести в другую через известную массу."""
+    if "кг" not in {unit_a, unit_b}:
+        return False
+    return any(unit == "кг" for _, unit in variants_a) and any(
+        unit == "кг" for _, unit in variants_b
+    )
 
 
 def marks(p: Position) -> set[str]:
@@ -270,6 +295,15 @@ def _nested(counts: Counter[str], other: Counter[str]) -> bool:
     return all(counts[number] <= amount for number, amount in other.items())
 
 
+def _covers(counts: Counter[str], other: Counter[str]) -> bool:
+    """True, когда каждое число ``counts`` встречается в ``other`` с тем же кратным.
+
+    В отличие от :func:`_nested` пустой счётчик допускается: позиция без чисел
+    (например, «Выключатель вакуумный») ничего не противоречит другой стороне.
+    """
+    return all(counts[number] <= amount for number, amount in other.items())
+
+
 def same_item(a: Position, b: Position) -> str | None:
     """Причина считать позиции одним и тем же предметом или ``None``.
 
@@ -287,6 +321,7 @@ def same_item(a: Position, b: Position) -> str | None:
 
     equal = counts_a == counts_b and (bool(counts_a) or bool(counts_b))
     nested = _nested(counts_a, counts_b) or _nested(counts_b, counts_a)
+    covers = _covers(counts_a, counts_b) and _covers(counts_b, counts_a)
     set_ratio, sort_ratio = similarity(text_a, text_b)
 
     if equal:
@@ -304,7 +339,7 @@ def same_item(a: Position, b: Position) -> str | None:
         if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:
             return "количество"
 
-    if nested and quantities_agree(a, b):
+    if (nested or covers) and quantities_agree(a, b):
         if set_ratio >= _QUANTITY_MIN[0] and sort_ratio >= _QUANTITY_MIN[1]:
             return "количество"
 

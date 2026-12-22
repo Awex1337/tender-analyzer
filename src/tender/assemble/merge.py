@@ -334,12 +334,12 @@ def _can_merge(item: Item, group: Item) -> bool:
 
 def _best_group(item: Item, groups: list[Item]) -> Item | None:
     """Лучшая группа для предмета по паре «совпадение количества, сходство текста»."""
-    same_file = _same_file(item, groups[0]) if groups else False
     best: Item | None = None
     best_score: tuple[bool, tuple[float, float]] | None = None
     for group in groups:
         if not _can_merge(item, group):
             continue
+        same_file = _same_file(item, group)
         score: tuple[bool, tuple[float, float]] | None = None
         for a in group.members:
             for b in item.members:
@@ -347,7 +347,7 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
                 if pair is None:
                     continue
                 agree = quantities_agree(a, b)
-                if same_file and not agree:
+                if same_file and not agree and _vor_files(item) & _vor_files(group):
                     continue
                 candidate = (agree, pair)
                 if score is None or candidate > score:

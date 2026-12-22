@@ -30,8 +30,8 @@ def _make_inventory(data: Path, monkeypatch: pytest.MonkeyPatch, records: list[D
     wd = data / "work" / "t"
     wd.mkdir(parents=True, exist_ok=True)
     save_inventory(
-        wd / "inventory.json",
         Inventory(tender="t", created_at=datetime.now(), documents=records),
+        wd / "inventory.json",
     )
 
 

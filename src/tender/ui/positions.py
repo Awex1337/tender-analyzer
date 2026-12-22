@@ -12,7 +12,8 @@ import pandas as pd
 import streamlit as st
 
 from tender.config import work_dir
-from tender.edits import Edits, open_edits
+from tender.edited_export import build_edited_xlsx
+from tender.edits import Edits, open_edits, transfer_saved
 from tender.review import (
     check_reasons,
     first_source,
@@ -22,8 +23,9 @@ from tender.review import (
     unit_or_dash,
 )
 from tender.ui.edit_form import render_add, render_form
-from tender.ui.source_view import render_source
 from tender.ui.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
+from tender.ui.source_view import render_source
+from tender.ui.state import set_error
 from tender.schema import Category, Position
 
 __all__ = ["CATEGORY_LABELS", "bump", "table_frame", "styled", "render"]
@@ -50,6 +52,13 @@ COLUMNS: tuple[str, ...] = (
 
 # Цвет текста на подсвеченной строке: тёмный, чтобы читаться и в тёмной теме.
 TEXT_COLOR = "#212529"
+
+# MIME-тип книги Excel и имя файла выгрузки.
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+# Предупреждение о неперенесённых правках и подсказка о сборке книги.
+LOST_TEXT = "Не перенесены правки строк: "
+PREPARE_HINT = "Книга собрана: можно скачать."
 
 
 def bump() -> None:
@@ -124,6 +133,63 @@ def _filters(slug: str, positions: list[Position]) -> tuple[bool, object | None,
     return only_check, category, group, text
 
 
+def _transfer(slug: str) -> None:
+    """Перенести сохранённые правки на заново собранный перечень.
+
+    Неперенесённые строки запоминаются по наименованию, чтобы показать их
+    предупреждением при следующем запуске.
+    """
+    try:
+        lost = transfer_saved(work_dir(slug))
+    except (ValueError, OSError) as error:
+        set_error(error)
+        return
+    st.session_state["lost-edits"] = (slug, [name_with_mark(row.before) for row in lost])
+    bump()
+
+
+def _prepare(slug: str, signature: str) -> None:
+    """Собрать книгу перечня и запомнить её вместе с подписью правок.
+
+    Подпись входит в ключ кэша: после любой новой правки кнопка скачивания
+    исчезает, пока книга не будет собрана заново.
+    """
+    try:
+        data = build_edited_xlsx(slug)
+    except (ValueError, OSError) as error:
+        set_error(error)
+        return
+    st.session_state["xlsx"] = (signature, data)
+
+
+def _lost_warning(slug: str) -> None:
+    """Предупреждение о строках, чьи правки не удалось перенести."""
+    saved = st.session_state.get("lost-edits")
+    if not isinstance(saved, tuple) or len(saved) != 2:
+        return
+    current, names = saved
+    if current != slug or not names:
+        return
+    st.warning(LOST_TEXT + "; ".join(str(name) for name in names))
+
+
+def _download(slug: str, signature: str) -> None:
+    """Кнопка скачивания книги, если она собрана для текущих правок."""
+    saved = st.session_state.get("xlsx")
+    if not isinstance(saved, tuple) or len(saved) != 2:
+        return
+    current, data = saved
+    if current != signature:
+        return
+    st.download_button(
+        "Скачать xlsx",
+        data,
+        file_name=f"{slug}.xlsx",
+        mime=XLSX_MIME,
+        key="download-xlsx",
+    )
+
+
 def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> None:
     """Карточка выбранной строки: слева форма правки, справа наименование позиции."""
     left, right = st.columns(2)
@@ -150,7 +216,14 @@ def render(slug: str | None) -> None:
     positions, edits, stale = open_edits(work_dir(slug))
     if stale:
         st.warning("Перечень собран заново, правки относятся к прежней сборке.")
+        st.button(
+            "Перенести правки",
+            key="transfer-edits",
+            on_click=_transfer,
+            args=(slug,),
+        )
         edits = Edits(base=edits.base)
+    _lost_warning(slug)
 
     rows = build_rows(positions, edits)
     checked = sum(1 for row in rows if needs_check(row.position))
@@ -183,3 +256,13 @@ def render(slug: str | None) -> None:
 
     if not stale:
         render_add(slug, st.session_state.get("table-no", 0), bump)
+        signature = (slug, edits.base, edits.model_dump_json())
+        st.button(
+            "Подготовить xlsx",
+            key="prepare-xlsx",
+            on_click=_prepare,
+            args=(slug, signature),
+        )
+        _download(slug, signature)
+        if isinstance(st.session_state.get("xlsx"), tuple):
+            st.caption(PREPARE_HINT)

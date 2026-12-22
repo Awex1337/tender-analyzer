@@ -9,7 +9,7 @@ from tender.assemble.compare import numbers, quantities_agree, sum_key
 from tender.normalize import norm_text
 from tender.schema import Position
 
-__all__ = ["Item", "source_rank", "link_by_code"]
+__all__ = ["Item", "source_rank", "link_by_code", "sum_within"]
 
 # Ранги источников: чертёж, таблица PDF, строка ВОР, опросный лист, текст.
 _RANK_BY_KIND: dict[str, int] = {"docx": 1, "pdf": 2, "vor": 3, "quest": 4, "text": 5}
@@ -22,6 +22,9 @@ _MIN_WORD_LEN = 4
 
 # Длина префикса слова.
 _PREFIX_LEN = 3
+
+# Точность округления суммарного количества.
+_QTY_PRECISION = 6
 
 
 @dataclass
@@ -125,3 +128,135 @@ def link_by_code(positions: list[Position]) -> dict[int, int]:
                 used.add(row_index)
                 break
     return links
+
+
+def _area(p: Position) -> tuple:
+    """Область суммирования позиции.
+
+    Позиции без ссылок не суммируются, строки ВОР различаются по листу, таблицы
+    DOCX — по номеру таблицы, а весь PDF-документ образует одну область.
+    """
+    if not p.sources:
+        return ("none", id(p))
+    src = p.sources[0]
+    kind = _kind(p)
+    if kind == "vor":
+        return (src.file, src.sheet)
+    if kind in ("docx", "text"):
+        return (src.file, src.table)
+    return (src.file,)
+
+
+def _total(members: list[Position]) -> float | None:
+    """Сумма известных количеств, округлённая до шести знаков, или ``None``."""
+    known = [p.quantity for p in members if p.quantity is not None]
+    if not known:
+        return None
+    return round(sum(known), _QTY_PRECISION)
+
+
+def _sheet(p: Position) -> str | None:
+    """Лист ВОР позиции или ``None``."""
+    if not p.sources:
+        return None
+    return p.sources[0].sheet
+
+
+def _vor_groups(items: list[Item]) -> dict[tuple, list[Item]]:
+    """Группы предметов по (файл, сравнимый текст, единица) для строк ВОР."""
+    groups: dict[tuple, list[Item]] = {}
+    for item in items:
+        first = item.members[0]
+        if _kind(first) != "vor":
+            continue
+        src = first.sources[0]
+        groups.setdefault((src.file, sum_key(first), first.unit), []).append(item)
+    return groups
+
+
+def _other_sheet_note(item: Item, others: list[Item]) -> tuple[str, list[str]]:
+    """Текст «также на листе …» и флаги для предмета с несколькими листами."""
+    first = item.members[0]
+    parts: list[str] = []
+    flags: list[str] = list(first.flags)
+    for other in others:
+        if other is item:
+            continue
+        total = _total(other.members)
+        if total is None:
+            continue
+        sheet = _sheet(other.members[0])
+        unit = other.members[0].unit or ""
+        parts.append(f"также на листе «{sheet}»: {total:g} {unit}".strip())
+        if "other_sheets" not in flags:
+            flags.append("other_sheets")
+    if not parts:
+        return "", flags
+    note = "; ".join([*([first.note] if first.note else []), *parts])
+    return note, flags
+
+
+def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
+    """Собрать предметы перечня суммированием позиций внутри области.
+
+    Строки ВОР, к которым привязан чертёж или опросный лист, всегда образуют
+    отдельный предмет и к другим строкам не добавляются. Остальные позиции
+    группируются по области, сравнимому тексту и единице; к предмету строки ВОР
+    добавляется привязанная к ней позиция, а один материал на нескольких листах
+    одной книги получает пометку ``other_sheets``.
+
+    Args:
+        positions: Позиции перечня в порядке следования.
+        links: Результат :func:`link_by_code`: индекс привязанной позиции —
+            индекс строки ВОР.
+
+    Returns:
+        Список предметов в порядке первого появления группы.
+    """
+    linked_rows = set(links.values())
+    groups: dict[tuple, list[Position]] = {}
+    order: list[tuple] = []
+
+    for index, p in enumerate(positions):
+        if index in links:
+            continue
+        if _kind(p) == "vor" and index in linked_rows:
+            key = ("vor", index)
+        else:
+            key = (_area(p), sum_key(p), p.unit)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(p)
+
+    items: list[Item] = []
+    for key in order:
+        members = groups[key]
+        first = members[0].model_copy(update={"quantity": _total(members)})
+        rows: list[list[Position]] = [list(members)]
+        if _kind(first) == "vor":
+            for index, row_index in links.items():
+                if row_index != key[1]:
+                    continue
+                linked = positions[index]
+                members.append(linked)
+                rows.append([linked])
+        items.append(Item(members=[first], rows=rows))
+
+    for group in _vor_groups(items).values():
+        sheets = {_sheet(item.members[0]) for item in group}
+        if len(sheets) < 2:
+            continue
+        for item in group:
+            note, flags = _other_sheet_note(item, group)
+            update: dict[str, object] = {"flags": flags}
+            if note:
+                update["note"] = note
+            item.members[0] = item.members[0].model_copy(update=update)
+
+    return items
+```
+
+tests/test_assemble_sum.py
+```python
+<<<<<<< SEARCH

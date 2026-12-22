@@ -79,8 +79,12 @@ def open_positions(data_dir: Path, positions: list[dict] | None = None) -> AppTe
 
 
 def select_row(at: AppTest, number: int) -> AppTest:
-    """Выбрать строку таблицы с номером ``number`` и перезапустить приложение."""
-    at.session_state["positions-0"] = {
+    """Выбрать строку таблицы с номером ``number`` и перезапустить приложение.
+
+    Ключ виджета таблицы содержит номер таблицы, который меняется после каждой
+    записанной правки, поэтому состояние выбора пишется в текущий ключ.
+    """
+    at.session_state[f"positions-{table_no(at)}"] = {
         "selection": {"rows": [number], "columns": [], "cells": []}
     }
     at.run()
@@ -122,8 +126,9 @@ def test_bad_quantity_reports_error_and_saves_nothing(data_dir: Path) -> None:
 
 def test_quantity_with_space_and_comma_is_saved(data_dir: Path) -> None:
     """«1 250,5» записывается как 1250.5, ``result.json`` остаётся прежним."""
+    at = open_positions(data_dir)
     before = result_text(data_dir)
-    at = select_row(open_positions(data_dir), 1)
+    at = select_row(at, 1)
     at.text_input(key="edit-quantity-0-1").set_value("1 250,5").run()
     assert not at.exception
     at.button(key="edit-save-0-1").click().run()

@@ -212,7 +212,7 @@ def _parse_recall(value: str) -> float | None:
     if not text:
         return None
     try:
-        return float(text.rstrip("%")) / 100.0
+        return float(text)
     except ValueError:
         return None
 
@@ -500,16 +500,16 @@ def _csv_row(item: BenchTender, date: str, tag: str, commit: str) -> list[str]:
         item.ocr,
         str(item.ocr_dpi),
         str(item.ocr_psm),
-        _percent(report.recall) if report else _BLANK,
-        _percent(report.precision) if report else _BLANK,
-        _percent(report.quantity_accuracy) if report else _BLANK,
-        _percent(report.unit_accuracy) if report else _BLANK,
-        _percent(report.category_accuracy) if report else _BLANK,
-        _percent(report.unit_coverage) if report else _BLANK,
-        _percent(report.category_coverage) if report else _BLANK,
-        _percent(raw.recall) if raw else _BLANK,
-        _percent(raw.precision) if raw else _BLANK,
-        _percent(raw.quantity_accuracy) if raw else _BLANK,
+        _number(report.recall) if report else _BLANK,
+        _number(report.precision) if report else _BLANK,
+        _number(report.quantity_accuracy) if report else _BLANK,
+        _number(report.unit_accuracy) if report else _BLANK,
+        _number(report.category_accuracy) if report else _BLANK,
+        _number(report.unit_coverage) if report else _BLANK,
+        _number(report.category_coverage) if report else _BLANK,
+        _number(raw.recall) if raw else _BLANK,
+        _number(raw.precision) if raw else _BLANK,
+        _number(raw.quantity_accuracy) if raw else _BLANK,
         str(item.gold),
         str(item.pred),
         str(item.extra),
@@ -668,7 +668,8 @@ def _run_one(
         llm = None if no_llm else (make_llm(slug) if make_llm else None)
         item.model = _model_name(llm)
         # Признак OCR берётся до прогона: он же записывается в строку журнала.
-        ocr = None if no_llm or assemble_only else (make_ocr() if make_ocr else None)
+        # OCR не зависит от LLM, поэтому ``no_llm`` его не выключает.
+        ocr = None if assemble_only else (make_ocr() if make_ocr else None)
         item.ocr = _OCR_ON if ocr is not None else _OCR_OFF
 
         # Предыдущий прогон ищется по тем же значениям, что и в строку журнала.

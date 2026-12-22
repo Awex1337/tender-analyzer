@@ -140,10 +140,10 @@ def test_bench_history_matches_model_and_ocr_settings(data: Path) -> None:
     _write_bench_csv(
         data,
         [
-            _csv_values("20250101-100000", "100.0%"),
-            _csv_values("20250102-110000", "95.0%", model="other"),
-            _csv_values("20250103-120000", "90.0%", dpi="200"),
-            _csv_values("20250104-130000", "85.0%", ocr="да"),
+            _csv_values("20250101-100000", "1.000"),
+            _csv_values("20250102-110000", "0.950", model="other"),
+            _csv_values("20250103-120000", "0.900", dpi="200"),
+            _csv_values("20250104-130000", "0.850", ocr="да"),
         ],
     )
 

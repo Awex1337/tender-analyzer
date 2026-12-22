@@ -264,34 +264,11 @@ def _run_bench(args: argparse.Namespace) -> int:
         else None
     )
     settings = ocr_settings()
-    engine = "none" if args.no_ocr else (args.ocr or settings.engine)
-
-    def make_llm(slug: str) -> LLMClient | None:
-        """Клиент LLM с кэшем и журналом вызовов этого прогона."""
-        if args.no_llm:
-            return None
-        return LLMClient.from_settings(
-            llm_settings(),
-            cache_dir=llm_cache_dir(),
-            log_path=work_dir(slug) / "logs" / "llm.jsonl",
-            use_cache=not args.no_cache,
-        )
-
-    def make_ocr_client() -> Any | None:
-        """OCR для сканов или ``None``, когда движок отключён."""
-        if engine == "none":
-            return None
-        try:
-            return make_ocr(dataclasses.replace(settings, engine=engine))
-        except OcrUnavailable as error:
-            print(f"OCR недоступен ({error}), сканы будут пропущены")
-            return None
-
     result = run_bench(
         tenders,
-        make_llm,
-        make_ocr_client,
-        settings,
+        make_llm=lambda slug: _make_llm(args, work_dir(slug)),
+        make_ocr=lambda: _make_ocr(args),
+        ocr_info=settings,
         no_llm=args.no_llm,
         assemble_only=args.assemble_only,
         tag=args.tag or "",

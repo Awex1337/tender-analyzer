@@ -46,13 +46,22 @@ def _make_vor(path: Path) -> Path:
     return path
 
 
+# Таблица технической части DOCX: заголовок и две позиции, совпадающие с эталоном.
+_DOCX_TABLE = (
+    ("№ п/п", "Наименование", "Ед. изм.", "Количество"),
+    ("1", "Кабель ВВГнг(А)-LS 3х2,5", "м", "120"),
+    ("2", "Кабель ВВГнг(А)-LS 4х2,5", "м", "80"),
+)
+
+
 def _make_docx(path: Path) -> Path:
-    """Техническая часть DOCX: заголовок и одна таблица."""
+    """Техническая часть DOCX: заголовок и таблица с двумя позициями."""
     document = Document()
     document.add_paragraph("Техническая часть")
-    table = document.add_table(rows=1, cols=2)
-    table.rows[0].cells[0].text = "Наименование"
-    table.rows[0].cells[1].text = "Количество"
+    table = document.add_table(rows=len(_DOCX_TABLE), cols=len(_DOCX_TABLE[0]))
+    for row_index, row in enumerate(_DOCX_TABLE):
+        for column, value in enumerate(row):
+            table.rows[row_index].cells[column].text = value
     path.parent.mkdir(parents=True, exist_ok=True)
     document.save(path)
     return path
@@ -107,9 +116,10 @@ def test_bench_writes_csv_and_reports(tmp_path: Path, monkeypatch: pytest.Monkey
     row = rows[0]
     assert row["tender"] == "alpha"
     assert row["gold"] == "2"
-    assert row["pred"] == row["extra"] == "0"
+    assert row["pred"] == "2"
+    assert row["extra"] == "0"
     assert row["ocr"] == "нет"
-    assert row["recall"]
+    assert float(row["recall"]) == 1.0
     assert row["duration_s"]
 
     report_path = result.report_dir / "alpha.json"
@@ -138,6 +148,32 @@ def test_bench_failure_does_not_stop_other_tenders(
     assert [row["tender"] for row in rows] == ["broken", "alpha"]
     assert rows[0]["recall"] == ""
     assert rows[1]["recall"]
+
+
+def test_bench_calls_make_ocr_without_llm_but_not_for_assemble_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OCR создаётся и без LLM, но не создаётся при ``assemble_only``."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    _make_tender("alpha")
+    calls: list[str] = []
+
+    def make_ocr() -> None:
+        calls.append("ocr")
+        return None
+
+    run_bench(["alpha"], make_llm=None, make_ocr=make_ocr, no_llm=True)
+    assert calls == ["ocr"]
+
+    calls.clear()
+    run_bench(
+        ["alpha"],
+        make_llm=None,
+        make_ocr=make_ocr,
+        no_llm=True,
+        assemble_only=True,
+    )
+    assert calls == []
 
 
 def test_bench_appends_to_existing_csv(

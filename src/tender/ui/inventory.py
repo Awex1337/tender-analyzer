@@ -7,16 +7,17 @@
 
 from __future__ import annotations
 
-from enum import Enum
-from pathlib import Path
-from typing import Any
-
 import pandas as pd
 import streamlit as st
 
 from tender.config import work_dir
 from tender.extract.run import is_supported
-from tender.ingest.inventory import DocType, DocumentRecord, Inventory, load_inventory, save_inventory
+from tender.ingest.inventory import (
+    DocType,
+    DocumentRecord,
+    Inventory,
+    load_inventory,
+)
 from tender.ingest.overrides import (
     DocOverride,
     OVERRIDES_NAME,
@@ -43,10 +44,6 @@ _READONLY = ["Файл", "Дубль", "Скан", "Предупреждения
 _VERSION_KEY = "inventory-no"
 
 
-class _Label(str, Enum):
-    """Служебный тип-обёртка; не используется, только для полноты аннотаций."""
-
-
 # Русские названия типов документов пакета тендера.
 TYPE_LABELS: dict[DocType, str] = {
     DocType.VOR: "Ведомость объёмов работ",
@@ -63,11 +60,10 @@ TYPE_LABELS: dict[DocType, str] = {
     DocType.UNKNOWN: "Не определён",
 }
 
-# Название типа по его значению; неизвестное значение даёт «Не определён».
-_LABEL_BY_NAME: dict[str, str] = {label.value: label for label in TYPE_LABELS.values()}
-
-# Название типа по его значению; неизвестное значение даёт «Не определён».
-_NAME_BY_LABEL: dict[str, str] = {label: name for name, label in _LABEL_BY_NAME.items()}
+# Значение типа как строка по его русской метке; неизвестная метка — ``UNKNOWN``.
+_NAME_BY_LABEL: dict[str, str] = {
+    label: doc_type.value for doc_type, label in TYPE_LABELS.items()
+}
 
 
 def _label(doc_type: DocType) -> str:
@@ -77,8 +73,11 @@ def _label(doc_type: DocType) -> str:
 
 def _doc_type(label: str) -> DocType:
     """Тип документа по русскому названию; неизвестное — ``UNKNOWN``."""
-    name = _NAME_BY_LABEL.get(label)
-    return DocType(name) if name is not None else DocType.UNKNOWN
+    value = _NAME_BY_LABEL.get(label)
+    try:
+        return DocType(value) if value is not None else DocType.UNKNOWN
+    except ValueError:
+        return DocType.UNKNOWN
 
 
 def _scan_text(record: DocumentRecord) -> str:

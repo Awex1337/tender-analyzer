@@ -203,7 +203,7 @@ def _run_eval(args: argparse.Namespace) -> int:
         pred_path = (
             Path(args.pred)
             if args.pred
-            else _default_pred_path(slug, args.raw)
+            else _default_pred_path(slug, getattr(args, "raw", False))
         )
         report_path = Path(args.report) if args.report else work_dir(slug) / "eval.md"
     elif args.gold and args.pred:
@@ -295,6 +295,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     evaluation.add_argument(
         "--report", default=None, help="Куда сохранить Markdown-отчёт."
+    )
+    evaluation.add_argument(
+        "--raw",
+        action="store_true",
+        help="use positions.json always",
     )
     evaluation.set_defaults(handler=_run_eval)
 

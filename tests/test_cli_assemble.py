@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -76,8 +77,6 @@ def test_eval_prefers_fresh_result(
     _write_positions(wd / "positions.json", [_position("Кабель ВВГнг 3х2,5", 100.0, "м")])
     _write_positions(wd / "result.json", [_position("Кабель ВВГнг(А)-LS 4х2,5", 100.0, "м")])
     older = (wd / "positions.json").stat().st_mtime - 10
-    import os
-
     os.utime(wd / "positions.json", (older, older))
 
     code = cli.main(["eval", "--tender", "t", "--gold", str(gold)])

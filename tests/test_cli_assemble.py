@@ -104,5 +104,9 @@ def test_eval_raw_uses_positions(
 def test_eval_raw_help_is_russian() -> None:
     """Подсказка ``--raw`` у подкоманды ``eval`` написана по-русски."""
     parser = cli._build_parser()
-    help_text = parser.format_help()
-    assert "Всегда сверять positions.json" in help_text
+    eval_parser = next(
+        action
+        for action in parser._subparsers._group_actions[0].choices.values()
+        if action.prog == "tender eval"
+    )
+    assert "Всегда сверять positions.json" in eval_parser.format_help()

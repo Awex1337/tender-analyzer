@@ -79,9 +79,10 @@ def test_round_trip_keeps_positions(tmp_path: Path) -> None:
 
     loaded = load_gold(path, tender="тест")
 
+    # Лист «Мат» пишется группами: сначала оборудование, затем материалы.
     assert [(p.name, p.unit, p.quantity, p.category) for p in loaded.positions] == [
-        ("Кабель ВВГнг 3х2,5", "м", 120.0, Category.MATERIAL),
         ("Стеллаж", "шт", 4.0, Category.EQUIPMENT),
+        ("Кабель ВВГнг 3х2,5", "м", 120.0, Category.MATERIAL),
         ("Заглушка", None, 1.0, Category.MATERIAL),
     ]
 

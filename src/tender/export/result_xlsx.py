@@ -172,11 +172,20 @@ def _write_mat_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None
 
     row = 2
     for category, title in _GROUPS:
-        group = [
-            position
-            for position in positions
-            if (position.category or Category.MATERIAL) == (category or Category.MATERIAL)
-        ]
+        if category is Category.EQUIPMENT:
+            group = [
+                position
+                for position in positions
+                if position.category == Category.EQUIPMENT
+            ]
+        else:
+            # В материалы попадает всё остальное, включая позиции без категории,
+            # чтобы ни одна позиция не пропала из выгрузки.
+            group = [
+                position
+                for position in positions
+                if position.category != Category.EQUIPMENT
+            ]
         sheet.cell(row=row, column=3, value=title).font = Font(bold=True)
         row += 1
 

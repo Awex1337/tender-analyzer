@@ -95,7 +95,7 @@ def test_switch_tender_clears_rejected_selection(
     assert at.button(key="restore")
 
     _open_screen(at, "b", "Отброшено и узлы")
-    assert not at.button(key="restore")
+    assert "restore" not in [button.key for button in at.button]
 
 
 def test_node_count_is_formatted(

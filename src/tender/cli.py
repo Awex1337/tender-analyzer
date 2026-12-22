@@ -23,7 +23,7 @@ from tender.config import (
     ocr_settings,
     work_dir,
 )
-from tender.assemble.run import AssembleSummary, NoPositionsError, run_assemble
+from tender.assemble.pipeline import AssembleSummary, NoPositionsError, run_assemble
 from tender.bench import print_metrics, run_bench
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract

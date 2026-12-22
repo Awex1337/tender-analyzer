@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from tender.assemble.run import run_assemble
+from tender.assemble.pipeline import run_assemble
 from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, ocr_settings, work_dir
 from tender.evaluate import EvalReport, evaluate
 from tender.extract.run import run_extract

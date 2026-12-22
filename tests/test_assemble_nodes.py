@@ -108,8 +108,8 @@ def test_mismatched_mass_keeps_rows_and_rejects_heading() -> None:
     ]
     assert kept[1].quantity == 24.0
     assert kept[2].quantity == 16.0
-    assert kept[1].note == "масса узла не сошлась"
-    assert kept[2].note == "масса узла не сошлась"
+    assert kept[1].note == "на узел р-1: 3 × 8; масса узла не сошлась"
+    assert kept[2].note == "на узел р-1: 2 × 8; масса узла не сошлась"
     assert kept[3].quantity == 32.0
     assert kept[4].quantity == 40.0
 
@@ -133,7 +133,7 @@ def test_page_without_headings_unchanged() -> None:
 
 def test_node_continues_in_next_table_of_same_page() -> None:
     """Заголовок и строки в разных таблицах одной страницы обрабатываются вместе."""
-    rows = [
+    rows = page_one() + [
         make_position("Рама Р-1", quantity=None, unit=None, page=2, table=1),
         make_position("Лист", quantity=3.0, page=2, table=1),
         make_position("Швеллер", quantity=2.0, page=2, table=2),
@@ -141,10 +141,8 @@ def test_node_continues_in_next_table_of_same_page() -> None:
     ]
     kept, rejected, details = apply_nodes(rows)
 
-    assert [p.name for p in kept] == ["Лист", "Швеллер", "Болт"]
-    assert kept[0].quantity == 24.0
-    assert kept[1].quantity == 16.0
-    assert kept[2].quantity == 32.0
+    assert [p.name for p in kept] == ["Рама Р-1", "Лист", "Швеллер", "Болт"]
+    assert [p.quantity for p in kept] == [8.0, 24.0, 16.0, 32.0]
     assert [d.position.name for d in details] == []
     assert [r.position.name for r in rejected] == ["Рама Р-1"]
 
@@ -179,7 +177,7 @@ def test_quantity_rounding() -> None:
         make_position("Лист", quantity=0.0000003, page=2),
     ]
     kept, _, _ = apply_nodes(rows)
-    assert kept[2].quantity == 0.000002
+    assert kept[1].quantity == 0.000002
 
 
 if __name__ == "__main__":

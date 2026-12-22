@@ -33,9 +33,6 @@ _MASS_TOLERANCE = 0.01
 # Точность округления количеств.
 _QTY_DECIMALS = 6
 
-# Минимальный ненулевой округлённый результат: ниже него количество не опускается.
-_MIN_QTY = 10.0**-6
-
 # Причина отклонения заголовка узла.
 _HEADING_REASON = "заголовок узла"
 
@@ -48,10 +45,7 @@ def _round_qty(value: float) -> float:
 
     Ненулевое количество не должно округляться в ноль: «0,0000004 × 3» -> ``0,000001``.
     """
-    rounded = round(value, _QTY_DECIMALS)
-    if rounded == 0.0 and value != 0.0:
-        return _MIN_QTY if value > 0.0 else -_MIN_QTY
-    return rounded
+    return round(value, _QTY_DECIMALS)
 
 
 def _node_code(position: Position) -> str | None:
@@ -99,39 +93,31 @@ def _group_pages(positions: list[Position]) -> dict[tuple[str, int], list[Positi
     return pages
 
 
-def _node_counts(
-    pages: dict[tuple[str, int], list[Position]],
-) -> dict[tuple[str, int], dict[str, float]]:
-    """Число узлов для каждой страницы: код -> количество с другой страницы/документа."""
-    counts: dict[tuple[str, int], dict[str, float]] = {}
-    for key, rows in pages.items():
-        found: dict[str, float] = {}
-        for position in rows:
-            code = _node_code(position)
-            if code is None or position.quantity is None:
+def _node_count(
+    key: tuple[str, int], pages: dict[tuple[str, int], list[Position]], code: str
+) -> float | None:
+    """Первое найденное на других страницах количество узлов с кодом ``code``."""
+    for other_key, other_rows in pages.items():
+        if other_key == key:
+            continue
+        for other in other_rows:
+            if _node_code(other) != code or other.quantity is None:
                 continue
-            quantity = position.quantity
-            if quantity <= 0 or quantity != int(quantity):
-                continue
-            for other_key, other_rows in pages.items():
-                if other_key == key:
-                    continue
-                for other in other_rows:
-                    if _node_code(other) != code or other.quantity is None:
-                        continue
-                    if other.quantity > 0:
-                        found[code] = other.quantity
-                        break
-                if code in found:
-                    break
-        counts[key] = found
-    return counts
+            if other.quantity > 0 and other.quantity == int(other.quantity):
+                return other.quantity
+    return None
 
 
 def _headings(
-    rows: list[Position], counts: dict[str, float]
+    key: tuple[str, int],
+    rows: list[Position],
+    pages: dict[tuple[str, int], list[Position]],
 ) -> list[tuple[int, str, float]]:
-    """Индексы, коды и числа узлов заголовков страницы в порядке следования."""
+    """Индексы, коды и числа узлов заголовков страницы в порядке следования.
+
+    Заголовок — позиция без количества с кодом узла, а число узлов берётся с
+    другой страницы; если числа нет, позиция заголовком не считается.
+    """
     found: list[tuple[int, str, float]] = []
     for index, position in enumerate(rows):
         if position.quantity is not None:
@@ -139,7 +125,7 @@ def _headings(
         code = _node_code(position)
         if code is None:
             continue
-        count = counts.get(code)
+        count = _node_count(key, pages, code)
         if count is None:
             continue
         found.append((index, code, count))
@@ -219,44 +205,55 @@ def _mass_note(position: Position) -> Position:
     return copy
 
 
+def _has_mass(position: Position) -> bool:
+    """True, когда у позиции известны и масса единицы, и количество."""
+    return position.quantity is not None and mass_kg(position) is not None
+
+
 def _process_page(
+    key: tuple[str, int],
     rows: list[Position],
-    counts: dict[str, float],
+    pages: dict[tuple[str, int], list[Position]],
     kept: list[Position],
     rejected: list[RejectedPosition],
     details: list[NodeDetail],
 ) -> None:
     """Обработать одну страницу: умножить строки, собрать металл или отклонить заголовок."""
-    headings = _headings(rows, counts)
+    headings = _headings(key, rows, pages)
     if not headings:
         kept.extend(rows)
         return
 
     multiplied = _multiply(rows, headings)
-    bounds = [index for index, _, _ in headings] + [len(multiplied)]
+    bounds = [index for index, _, _ in headings] + [len(rows)]
+
+    # Строки до первого заголовка остаются в перечне.
+    kept.extend(multiplied[: bounds[0]])
 
     for number, (index, _, count) in enumerate(headings):
-        heading = multiplied[index]
-        body = multiplied[bounds[number] + 1 : bounds[number + 1]]
+        heading = rows[index]
+        body = rows[index + 1 : bounds[number + 1]]
         heading_mass = mass_kg(heading)
         total = _metal_total(body)
 
         if heading_mass is None or not _mass_matches(heading_mass, total):
-            if heading_mass is not None:
-                for row in body:
-                    kept.append(_mass_note(row))
+            for row in multiplied[index + 1 : bounds[number + 1]]:
+                kept.append(_mass_note(row) if heading_mass is not None else row)
             rejected.append(RejectedPosition(position=heading, reason=_HEADING_REASON))
             continue
 
-        for row in body:
-            details.append(
-                NodeDetail(
-                    node=heading.name,
-                    count=count,
-                    position=row.model_copy(deep=True),
-                )
-            )
         kept.append(_metal_position(heading, heading_mass * count))
+        for original, row in zip(body, multiplied[index + 1 : bounds[number + 1]]):
+            if _has_mass(original):
+                details.append(
+                    NodeDetail(
+                        node=heading.name,
+                        count=count,
+                        position=original.model_copy(deep=True),
+                    )
+                )
+            else:
+                kept.append(row)
 
 
 def apply_nodes(
@@ -272,7 +269,6 @@ def apply_nodes(
         не изменяются.
     """
     pages = _group_pages(positions)
-    counts = _node_counts(pages)
 
     rejected: list[RejectedPosition] = []
     details: list[NodeDetail] = []
@@ -288,7 +284,7 @@ def apply_nodes(
             continue
         processed.add(key)
         page_kept: list[Position] = []
-        _process_page(pages[key], counts[key], page_kept, rejected, details)
+        _process_page(key, pages[key], pages, page_kept, rejected, details)
         result.extend(page_kept)
 
     return result, rejected, details

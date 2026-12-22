@@ -46,12 +46,12 @@ def page_two(mass: float | None = 50.0) -> list[Position]:
         quantity=None,
         unit=None,
         page=2,
-        characteristics=f"Масса кг: {mass:g}" if mass is not None else None,
+        characteristics=f"Масса, кг: {mass:g}" if mass is not None else None,
     )
     return [
         heading,
-        make_position("Лист", quantity=3.0, page=2, characteristics="Масса кг: 10"),
-        make_position("Швеллер", quantity=2.0, page=2, characteristics="Масса кг: 10"),
+        make_position("Лист", quantity=3.0, page=2, characteristics="Масса, кг: 10"),
+        make_position("Швеллер", quantity=2.0, page=2, characteristics="Масса, кг: 10"),
         make_position("Болт", quantity=4.0, page=2),
         make_position("Песок, итого объем", quantity=40.0, unit="м3", page=2),
     ]
@@ -138,12 +138,14 @@ def test_node_continues_in_next_table_of_same_page() -> None:
         make_position("Рама Р-1", quantity=None, unit=None, page=2, table=1),
         make_position("Лист", quantity=3.0, page=2, table=1),
         make_position("Швеллер", quantity=2.0, page=2, table=2),
+        make_position("Болт", quantity=4.0, page=2, table=2),
     ]
     kept, rejected, details = apply_nodes(rows)
 
-    assert [p.name for p in kept] == ["Рама Р-1", "Лист", "Швеллер"]
+    assert [p.name for p in kept] == ["Рама Р-1", "Лист", "Швеллер", "Болт"]
     assert kept[1].quantity == 24.0
     assert kept[2].quantity == 16.0
+    assert kept[3].quantity == 32.0
     assert [d.position.name for d in details] == []
     assert [r.position.name for r in rejected] == ["Рама Р-1"]
 
@@ -173,12 +175,12 @@ def test_input_positions_are_not_modified() -> None:
 def test_quantity_rounding() -> None:
     """Количество округляется не грубее шести знаков."""
     rows = [
-        make_position("Рама Р-1", quantity=3.0, page=1),
+        make_position("Рама Р-1", quantity=8.0, page=1),
         make_position("Рама Р-1", quantity=None, unit=None, page=2),
-        make_position("Лист", quantity=0.0000004, page=2),
+        make_position("Лист", quantity=0.0000002, page=2),
     ]
     kept, _, _ = apply_nodes(rows)
-    assert kept[2].quantity == 0.000001
+    assert kept[2].quantity == 0.000002
 
 
 if __name__ == "__main__":

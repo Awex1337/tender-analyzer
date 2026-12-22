@@ -50,9 +50,9 @@ def _text(name: str, quantity: float, unit: str = "шт") -> Position:
     return Position(name=name, quantity=quantity, unit=unit)
 
 
-def _quantities(item: Item) -> list[float | None]:
+def _quantities(items: list[Item]) -> list[float | None]:
     """Суммарные количества всех предметов."""
-    return [member.quantity for member in item.members]
+    return [item.members[0].quantity for item in items]
 
 
 def test_three_rows_of_one_sheet_sum_into_one_item() -> None:

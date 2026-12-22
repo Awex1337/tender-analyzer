@@ -66,7 +66,10 @@ def sheet_text(path: Path, sheet: str) -> str:
     """Весь текст листа книги ``path`` одной строкой."""
     book = load_workbook(path)
     return "\n".join(
-        str(cell) for row in book[sheet].iter_rows() for cell in row if cell is not None
+        str(cell.value)
+        for row in book[sheet].iter_rows()
+        for cell in row
+        if cell.value is not None
     )
 
 

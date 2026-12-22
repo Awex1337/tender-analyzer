@@ -69,8 +69,8 @@ def _values(row_id: str) -> dict:
         raise ValueError(BAD_NAME)
     return {
         "name": name,
-        "mark": str(st.session_state[f"edit-mark-{row_id}"]).strip(),
-        "unit": str(st.session_state[f"edit-unit-{row_id}"]).strip(),
+        "mark": str(st.session_state[f"edit-mark-{row_id}"]).strip() or None,
+        "unit": str(st.session_state[f"edit-unit-{row_id}"]).strip() or None,
         "note": str(st.session_state[f"edit-note-{row_id}"]).strip() or None,
         "quantity": parse_quantity(str(st.session_state[f"edit-quantity-{row_id}"])),
         "category": st.session_state[f"edit-category-{row_id}"],

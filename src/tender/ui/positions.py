@@ -21,7 +21,7 @@ from tender.review import (
     source_place,
     unit_or_dash,
 )
-from tender.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
+from tender.ui.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
 from tender.schema import Category, Position
 
 __all__ = ["CATEGORY_LABELS", "bump", "table_frame", "styled", "render"]

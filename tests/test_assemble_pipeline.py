@@ -9,7 +9,7 @@ import pytest
 
 from tender.assemble.pipeline import NoPositionsError, run_assemble
 from tender.config import work_dir
-from tender.schema import Position, PositionList, SourceRef, load_positions, save_positions
+from tender.schema import Position, PositionList, SourceRef, save_positions
 
 
 def _input_positions() -> list[Position]:
@@ -57,16 +57,20 @@ def wd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _read(path: Path) -> list[dict]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    print(f"DEBUG {path.name}: type={type(payload).__name__} payload={payload!r}")
-    return payload
+    """Содержимое JSON-файла каталога тендера."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _result_positions(path: Path) -> list[dict]:
+    """Позиции из ``result.json``: файл записан как ``PositionList``."""
+    return _read(path)["positions"]
 
 
 def test_run_assemble_writes_result(wd: Path) -> None:
     """Из пяти строк остаются три позиции, кабель складывается, ГОСТ отклоняется."""
     summary = run_assemble("t")
 
-    result = _read(wd / "result.json")
+    result = _result_positions(wd / "result.json")
     assert len(result) == 3
 
     cable = next(p for p in result if p["name"].startswith("Кабель"))

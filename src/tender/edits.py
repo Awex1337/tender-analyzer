@@ -77,8 +77,12 @@ def save_edits(path: str | Path, edits: Edits) -> None:
 
 
 def _is_empty(row: RowEdit) -> bool:
-    """Запись без изменения, галочки и удаления — её можно убрать."""
-    return row.after is None and not row.checked and not row.deleted
+    """Запись без изменения и без удаления — её можно убрать.
+
+    Пустая галочка (``checked=False``) остаётся: это явное состояние,
+    а не отсутствие правки.
+    """
+    return row.after is None and not row.deleted
 
 
 def set_row(

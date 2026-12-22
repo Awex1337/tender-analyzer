@@ -143,6 +143,27 @@ class LLMClient:
         """Закрыть HTTP-клиент."""
         self._http.close()
 
+    def ping(self) -> None:
+        """Проверить доступность сервера коротким запросом ``/models``.
+
+        Метод ничего не возвращает и не меняет состояние клиента: имя модели,
+        счётчик вызовов и журнал остаются нетронутыми. Нужен для случая, когда
+        имя модели задано явно и ``resolve_model()`` не обращается к серверу.
+
+        Raises:
+            LLMUnavailable: Сервер не отвечает, истёк таймаут или вернул код,
+                отличный от 200.
+        """
+        try:
+            response = self._http.get(f"{self.base_url}/models", timeout=5.0)
+        except httpx.TransportError as error:
+            raise LLMUnavailable(f"сервер LLM недоступен: {error}") from error
+
+        if response.status_code != 200:
+            raise LLMUnavailable(
+                f"сервер LLM недоступен: код {response.status_code}"
+            )
+
     def resolve_model(self) -> str:
         """Имя модели для чата: из настроек или первая не-эмбеддинговая с сервера."""
         if self.resolved_model is not None:

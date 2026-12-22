@@ -12,7 +12,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from tender.review import needs_check
 from tender.schema import Position, PositionList, RejectedPosition, load_positions
 
 __all__ = [
@@ -69,20 +68,13 @@ def save_edits(path: str | Path, edits: Edits) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(
-        edits.model_dump_json(indent=2) + "\n",
-        encoding="utf-8",
-    )
+    tmp.write_text(edits.model_dump_json(indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, target)
 
 
 def _is_empty(row: RowEdit) -> bool:
-    """Запись без изменения и без удаления — её можно убрать.
-
-    Пустая галочка (``checked=False``) остаётся: это явное состояние,
-    а не отсутствие правки.
-    """
-    return row.after is None and not row.deleted
+    """Запись без изменения, галочки и удаления — её можно убрать."""
+    return row.after is None and not row.checked and not row.deleted
 
 
 def set_row(
@@ -147,7 +139,9 @@ def final_positions(
             continue
         if row.deleted:
             rejected.append(
-                RejectedPosition(position=position.model_copy(deep=True), reason=DELETED_REASON)
+                RejectedPosition(
+                    position=position.model_copy(deep=True), reason=DELETED_REASON
+                )
             )
             continue
         kept.append(applied(position, row))
@@ -166,8 +160,3 @@ def open_edits(wd: str | Path) -> tuple[list[Position], Edits, bool]:
     if saved is None:
         return positions, Edits(base=version), False
     return positions, saved, saved.base != version
-
-
-def _needs_check_after(position: Position) -> bool:
-    """Обёртка для тестов: требует ли позиция ручной проверки."""
-    return needs_check(position)

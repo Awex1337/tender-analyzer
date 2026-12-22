@@ -68,9 +68,9 @@ def test_rows_stay_sorted() -> None:
     """Записи остаются отсортированными по индексу."""
     before = make_position()
     edits = Edits(base="abc")
-    edits = set_row(edits, 5, before, checked=True)
-    edits = set_row(edits, 2, before, checked=True)
-    edits = set_row(edits, 9, before, checked=True)
+    edits = set_row(edits, 5, before, after=make_position("Балка Б5"))
+    edits = set_row(edits, 2, before, after=make_position("Балка Б2"))
+    edits = set_row(edits, 9, before, after=make_position("Балка Б9"))
     assert [row.index for row in edits.rows] == [2, 5, 9]
 
 

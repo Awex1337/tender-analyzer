@@ -236,11 +236,13 @@ def test_existing_note_is_kept() -> None:
             page=2,
             characteristics="Масса кг: 50",
         ),
+        make_position("Лист", quantity=3.0, page=2, characteristics="Масса кг: 10"),
         make_position("Болт", quantity=4.0, page=2, note="оцинк."),
     ]
     kept, _, _ = apply_nodes(rows)
 
-    # «Металл для: Рама Р-1» занимает место заголовка, затем идёт умноженный «Болт».
+    # «Металл для: Рама Р-1» занимает место заголовка, «Лист» уходит в детали узлов,
+    # затем идёт умноженный «Болт» с сохранённой заметкой.
     assert [p.name for p in kept] == [
         "Рама Р-1",
         "Металл для: Рама Р-1",

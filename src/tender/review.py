@@ -30,7 +30,7 @@ __all__ = [
 
 # Пустая единица измерения показывается длинным тире.
 NO_UNIT = "—"
-_CUSTOMER_NOTE = "оборудование Заказчика"
+CUSTOMER_NOTE = "оборудование Заказчика"
 
 # Флаги, которые не считаются признаком необходимости ручной проверки.
 IGNORED_CHECK_FLAGS = frozenset({"summed"})
@@ -71,7 +71,7 @@ def note_text(position: Position) -> str:
     """Примечание позиции; для оборудования Заказчика добавляется его пометка."""
     parts = [position.note.strip()] if position.note and position.note.strip() else []
     if position.customer_supplied:
-        parts.append(_CUSTOMER_NOTE)
+        parts.append(CUSTOMER_NOTE)
     return "; ".join(parts)
 
 
@@ -103,13 +103,12 @@ def check_reasons(position: Position) -> list[str]:
         reasons.append(f"уверенность {position.confidence:.2f}")
     if position.qty_conflict:
         reasons.append(QTY_CONFLICT_TEXT)
+    if position.quantity is None:
+        reasons.append(NO_QUANTITY_TEXT)
     for flag in position.flags:
         if flag in IGNORED_CHECK_FLAGS:
             continue
         reasons.append(FLAG_TEXTS.get(flag, flag))
-    # Отсутствие количества — самостоятельная причина, а не фон для остальных.
-    if not reasons and position.quantity is None:
-        reasons.append(NO_QUANTITY_TEXT)
     return reasons
 
 

@@ -67,7 +67,7 @@ def _prefixes(name: str) -> set[str]:
     """Трёхбуквенные начала слов имени длиной не менее четырёх букв."""
     return {
         word[:_PREFIX_LEN]
-        for word in re.findall(r"[а-яё]+", norm_text(name))
+        for word in re.findall(r"[a-zа-яё]+", norm_text(name))
         if len(word) >= _MIN_WORD_LEN
     }
 
@@ -137,6 +137,10 @@ def _code_link(p: Position, row: Position) -> bool:
     if not code:
         return False
 
+    # Опросный лист: код ищется только в примечании строки VOR.
+    if _is_questionnaire(p):
+        return code in norm_text(row.note or "")
+
     haystack = norm_text(" ".join(filter(None, (row.section, row.note))))
     if code not in haystack:
         return False
@@ -149,8 +153,7 @@ def _code_link(p: Position, row: Position) -> bool:
     if digits and not all(char in row_digits for char in digits):
         return False
 
-    # Опросный лист сверяется только по шифру, чертёж — ещё и по количеству.
-    if not _is_questionnaire(p) and not quantities_agree(p, row):
+    if not quantities_agree(p, row):
         return False
 
     return True
@@ -166,7 +169,7 @@ def link_by_code(positions: Sequence[Position]) -> dict[int, int]:
     vor_rows = [
         (index, position)
         for index, position in enumerate(positions)
-        if _is_vor(position) and position.sheet_code
+        if _is_vor(position)
     ]
     if not vor_rows:
         return {}
@@ -175,7 +178,7 @@ def link_by_code(positions: Sequence[Position]) -> dict[int, int]:
     taken: set[int] = set()
 
     for index, position in enumerate(positions):
-        if _is_vor(position) or not position.sheet_code:
+        if _is_vor(position) or not position.sources or not position.sheet_code:
             continue
         for row_index, row in vor_rows:
             if row_index in taken:
@@ -239,12 +242,13 @@ def sum_within(positions: Sequence[Position], links: dict[int, int]) -> list[Ite
             continue
         groups[_group_key(position)].append(index)
 
+    # Собрать предметы для несвязанных строк.
     items: list[Item] = []
-    # Сводные предметы книги VOR по листам: для примечаний о дублях.
-    vor_items: dict[str, Item] = {}
+    # Для VOR-дубликатов: (sum_key, unit) -> [(sheet, item), ...]
+    vor_dup_groups: dict[tuple[str, str | None], list[tuple[str, Item]]] = defaultdict(list)
 
     for key, indices in groups.items():
-        area, _, unit = key
+        area, sk, unit = key
         rows = [positions[index] for index in indices]
         item = Item(members=[_member(rows[0], rows)], rows=[rows])
 
@@ -259,22 +263,29 @@ def sum_within(positions: Sequence[Position], links: dict[int, int]) -> list[Ite
                 item.members.append(linked.model_copy())
                 item.rows.append([linked])
             else:
-                previous = vor_items.get(sheet)
-                if previous is not None:
-                    qty = previous.members[0].quantity
-                    note = _other_sheet_note(rows[0], sheet, qty, unit)
-                    item.members[0] = rows[0].model_copy(
-                        update={
-                            "quantity": previous.members[0].quantity,
-                            "note": f"{rows[0].note} {note}".strip(),
-                        }
-                    )
-                    item.other_sheets = True
-                else:
-                    vor_items[sheet] = item
+                vor_dup_groups[(sk, unit)].append((sheet, item))
         else:
             item.other_sheets = False
 
         items.append(item)
+
+    # Проставить other_sheets и заметки о дублях на других листах.
+    for (sk, unit), entries in vor_dup_groups.items():
+        if len(entries) <= 1:
+            continue
+        for _, item in entries:
+            item.other_sheets = True
+        for sheet_i, item_i in entries:
+            notes: list[str] = []
+            for sheet_j, item_j in entries:
+                if sheet_i == sheet_j:
+                    continue
+                qty = item_j.members[0].quantity
+                notes.append(_other_sheet_note(item_i.members[0], sheet_j, qty, unit))
+            combined = " ".join(notes)
+            existing = item_i.members[0].note
+            item_i.members[0] = item_i.members[0].model_copy(
+                update={"note": f"{existing} {combined}".strip() if existing else combined}
+            )
 
     return items

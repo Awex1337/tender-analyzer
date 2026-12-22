@@ -20,15 +20,11 @@ from tender.bench import (
     run_bench,
 )
 from tender.evaluate import EvalReport
-from tender.schema import Position, PositionList
+from tender.schema import Position, PositionList, save_positions
 
 # Имена ненайденных позиций в отчётах сверки.
 _EARLIER_MISSED = ("Насос центробежный", "Задвижка")
 _NOW_MISSED = ("Насос центробежный", "Кабель ВВГнг(А)-LS 4х2,5")
-
-# Строки журнала bench.csv в тестах.
-_FIRST_ROW = ("20250101-100000", "", "abc1234", "t1", "auto", "нет", "300", "6")
-_SECOND_ROW = ("20250102-110000", "", "def5678", "t1", "auto", "нет", "300", "6")
 
 
 def _report(missed: tuple[str, ...], recall: float) -> EvalReport:
@@ -147,10 +143,11 @@ def test_bench_history_matches_model_and_ocr_settings(data: Path) -> None:
             _csv_values("20250101-100000", "100.0%"),
             _csv_values("20250102-110000", "95.0%", model="other"),
             _csv_values("20250103-120000", "90.0%", dpi="200"),
+            _csv_values("20250104-130000", "85.0%", ocr="да"),
         ],
     )
 
-    assert bench_history("t1", "auto", "нет", 300, 6).date == "20250102-110000"
+    assert bench_history("t1", "auto", "нет", 300, 6).date == "20250101-100000"
     assert bench_history("t2", "auto", "нет", 300, 6) is None
 
 
@@ -190,19 +187,16 @@ def test_run_bench_prints_regression_warning(
     _write_run_report(data, "20250101-100000", "t1", _EARLIER_MISSED)
     _write_bench_csv(data, [_csv_values("20250101-100000", "100.0%")])
 
-    monkeypatch.setattr(
-        "tender.bench._ensure_inventory", lambda slug: None
+    wd = data / "work" / "t1"
+    wd.mkdir(parents=True)
+    save_positions(
+        wd / "positions.json",
+        PositionList(tender="t1", origin="pipeline", positions=[]),
     )
-    monkeypatch.setattr(
-        "tender.bench.run_extract", lambda slug, **kwargs: None
-    )
-    monkeypatch.setattr(
-        "tender.bench.run_assemble", lambda slug, llm=None: None
-    )
-    monkeypatch.setattr(
-        "tender.bench.load_positions",
-        lambda path: PositionList(tender="t1", origin="pipeline", positions=[]),
-    )
+
+    monkeypatch.setattr("tender.bench._ensure_inventory", lambda slug: None)
+    monkeypatch.setattr("tender.bench.run_extract", lambda slug, **kwargs: None)
+    monkeypatch.setattr("tender.bench.run_assemble", lambda slug, llm=None: None)
     monkeypatch.setattr(
         "tender.bench.evaluate",
         lambda gold, pred, threshold=80: _report(_NOW_MISSED, 0.9),

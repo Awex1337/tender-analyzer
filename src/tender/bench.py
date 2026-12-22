@@ -252,7 +252,8 @@ def read_bench_rows(path: Path | None = None) -> list[BenchRow]:
 def print_metrics(path: Path | None = None) -> list[str]:
     """Напечатать строки журнала ``bench.csv`` с разделителями-табуляциями.
 
-    Ничего не вычисляется: на экран попадают только уже записанные строки.
+    Ничего не вычисляется: на экран попадают только уже записанные строки,
+    включая заголовок. Пустые строки журнала пропускаются.
 
     Args:
         path: Путь журнала; по умолчанию ``<data_dir>/bench.csv``.
@@ -265,7 +266,8 @@ def print_metrics(path: Path | None = None) -> list[str]:
         print(f"Журнал не найден: {target}")
         return []
     with target.open("r", encoding="utf-8", newline="") as stream:
-        lines = [line.rstrip("\r\n") for line in stream if line.strip()]
+        rows = [row for row in csv.reader(stream) if any(cell.strip() for cell in row)]
+    lines = [_TAB.join(row) for row in rows]
     for line in lines:
         print(line)
     return lines
@@ -352,6 +354,8 @@ def regression_warning(
         f"ВНИМАНИЕ: полнота {tender} упала с {_percent(previous.recall)} "
         f"до {_percent(current.recall)}"
     ]
+    # Позиции, которых нет в ``missed`` предыдущего прогона: значит, тогда они
+    # были найдены, а теперь пропали.
     earlier = _load_report_missed(
         data_dir() / BENCH_DIR_NAME / previous.date / f"{tender}.json"
     )
@@ -676,10 +680,6 @@ def _run_one(
         item.pred = item.report.pred_count
         item.extra = item.report.extra
         _write_report_json(report_dir / f"{slug}.json", item.report, item.raw_report)
-
-        warning = regression_warning(slug, previous, item.report) if previous else None
-        if warning:
-            print(warning)
     except Exception as error:  # noqa: BLE001 - сбой одного тендера не роняет замер
         item.error = str(error)
     finally:

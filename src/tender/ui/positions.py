@@ -22,6 +22,7 @@ from tender.review import (
     unit_or_dash,
 )
 from tender.ui.edit_form import render_add, render_form
+from tender.ui.source_view import render_source
 from tender.ui.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
 from tender.schema import Category, Position
 
@@ -132,7 +133,7 @@ def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> 
         else:
             render_form(slug, selected, table_no, bump)
     with right:
-        st.subheader(name_with_mark(selected.position))
+        render_source(slug, selected.position)
 
 
 def render(slug: str | None) -> None:

@@ -145,10 +145,10 @@ def test_filter_rows_only_check() -> None:
 def test_filter_rows_by_category_and_group() -> None:
     """Категория и группа сравниваются на равенство, ``None`` означает «все»."""
     rows = [
-        Row(index=0, added_no=None, position=make_position("Болет", category=Category.material, group="Металл")),
-        Row(index=1, added_no=None, position=make_position("Насос", category=Category.equipment, group="Оборудование")),
+        Row(index=0, added_no=None, position=make_position("Болет", category=Category.MATERIAL, group="Металл")),
+        Row(index=1, added_no=None, position=make_position("Насос", category=Category.EQUIPMENT, group="Оборудование")),
     ]
-    assert [row.position.name for row in filter_rows(rows, category=Category.equipment)] == ["Насос"]
+    assert [row.position.name for row in filter_rows(rows, category=Category.EQUIPMENT)] == ["Насос"]
     assert [row.position.name for row in filter_rows(rows, group="Металл")] == ["Болет"]
     assert len(filter_rows(rows)) == 2
 

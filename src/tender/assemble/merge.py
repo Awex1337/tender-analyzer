@@ -297,17 +297,13 @@ def _merge_score(a: Position, b: Position) -> tuple[float, float] | None:
     return similarity(_merge_text(a), _merge_text(b))
 
 
-def _same_file(item: Item, group: Item) -> bool:
-    """Есть ли у предмета и группы позиции одного вида из одного файла."""
-    keys = {
+def _source_keys(item: Item) -> set[tuple[str, str]]:
+    """Пары «вид источника, файл» для всех членов предмета."""
+    return {
         (_kind(p), p.sources[0].file)
-        for p in group.members
+        for p in item.members
         if p.sources and p.sources[0].file
     }
-    return any(
-        p.sources and p.sources[0].file and (_kind(p), p.sources[0].file) in keys
-        for p in item.members
-    )
 
 
 def _vor_files(item: Item) -> set[str]:
@@ -317,11 +313,6 @@ def _vor_files(item: Item) -> set[str]:
         for p in item.members
         if _kind(p) == "vor" and p.sources and p.sources[0].file
     }
-
-
-def _files(item: Item) -> set[str]:
-    """Файлы-источники всех членов предмета."""
-    return {p.sources[0].file for p in item.members if p.sources and p.sources[0].file}
 
 
 def _shares_area(item: Item, group: Item) -> bool:
@@ -344,8 +335,7 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
     for group in groups:
         if not _can_merge(item, group):
             continue
-        same_file = _same_file(item, group)
-        vor_files = _vor_files(item) & _vor_files(group)
+        shared_keys = _source_keys(item) & _source_keys(group)
         score: tuple[bool, tuple[float, float]] | None = None
         for a in group.members:
             for b in item.members:
@@ -353,8 +343,13 @@ def _best_group(item: Item, groups: list[Item]) -> Item | None:
                 if pair is None:
                     continue
                 agree = quantities_agree(a, b)
-                shared = {a.sources[0].file, b.sources[0].file} & _files(item) & _files(group)
-                if same_file and not agree and (vor_files or shared):
+                same_file = (
+                    a.sources
+                    and b.sources
+                    and a.sources[0].file
+                    and (_kind(a), a.sources[0].file) in shared_keys
+                )
+                if same_file and not agree:
                     continue
                 candidate = (agree, pair)
                 if score is None or candidate > score:

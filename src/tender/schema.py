@@ -23,7 +23,11 @@ Flag: TypeAlias = Literal[
     "ocr",
     "not_in_supply",
     "other_sheets",
+    "qty_mixed",
 ]
+
+#: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.
+QTY_MIXED: Flag = "qty_mixed"
 
 
 class Category(str, Enum):

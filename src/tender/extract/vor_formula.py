@@ -97,14 +97,19 @@ class FormulaResult(BaseModel):
 def fix_unit(raw: str | None) -> str | None:
     """Привести сырое написание единицы измерения к канонической форме.
 
-    Пустое значение даёт ``None``; из написания убираются точки и пробелы, после
+    Пустое значение даёт ``None``. Одна и та же единица, повторённая в нескольких
+    строках ячейки («м м», «шт шт шт»), берётся один раз: иначе получилось бы «мм»
+    и «штштшт». Из написания убираются точки и пробелы, после
     чего применяются частные замены («мп»/«пм» -> «м», «тн» -> «т», «м³» -> «м3»)
     и результат прогоняется через :func:`tender.normalize.norm_unit`.
     """
     if raw is None:
         return None
 
-    key = re.sub(r"[.\s]", "", raw.lower())
+    words = raw.lower().split()
+    if len(words) > 1 and len(set(words)) == 1:
+        words = words[:1]
+    key = re.sub(r"[.\s]", "", "".join(words))
     if not key:
         return None
 

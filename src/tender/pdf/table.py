@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from tender.pdf.clean import compact
 from tender.pdf.layout import PageLayout, Rule, Word, group_lines, group_rows
+from tender.pdf.row_split import QTY_LINES_SEP, has_quantity, quantity_lines, split_columns
 
 __all__ = [
     "RawTable",
@@ -182,6 +183,8 @@ class RawTable(BaseModel):
         rows: Строки таблицы: ячейки слева направо.
         row_gaps: Разрывы между соседними строками в пунктах.
         ruled: True, когда колонки заданы вертикальными линиями.
+        mixed_qty: Индексы строк, где в ячейке количества несколько чисел и
+            разделить строку на позиции не удалось.
         sheet_code: Шифр листа, на котором стоит таблица, или ``''``.
         sheet_title: Название листа или ``''``.
     """
@@ -193,6 +196,7 @@ class RawTable(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     row_gaps: list[float] = Field(default_factory=list)
     ruled: bool = False
+    mixed_qty: list[int] = Field(default_factory=list)
     sheet_code: str = ""
     sheet_title: str = ""
 
@@ -1003,6 +1007,36 @@ def _row_cells(words: list[Word], bounds: list[tuple[float, float]]) -> list[str
     return [_cell_text_of(column) for column in _column_words(words, bounds)]
 
 
+def _band_rows(
+    words: list[Word], bounds: list[tuple[float, float]], roles: dict[str, int]
+) -> tuple[list[list[str]], bool]:
+    """Строки одной полосы таблицы: обычно одна, а при нескольких количествах — по позиции.
+
+    Args:
+        words: Слова полосы между двумя линиями.
+        bounds: Границы колонок.
+        roles: Роли колонок.
+
+    Returns:
+        Пара ``(строки ячеек, осталось ли несколько количеств в одной строке)``.
+        Количества неразделённой строки соединены :data:`QTY_LINES_SEP`.
+    """
+    columns = _column_words(words, bounds)
+    parts = split_columns(columns, roles)
+    if parts is not None:
+        return [[_cell_text_of(column) for column in part] for part in parts], False
+
+    cells = [_cell_text_of(column) for column in columns]
+    qty_index = roles.get("qty")
+    if qty_index is None or not 0 <= qty_index < len(columns):
+        return [cells], False
+    lines = quantity_lines(columns[qty_index])
+    if len(lines) < 2:
+        return [cells], False
+    cells[qty_index] = QTY_LINES_SEP.join(_cell_text_of(line) for line in lines)
+    return [cells], True
+
+
 def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
     """Границы строк таблицы: ``top`` горизонтальных линий внутри области.
 
@@ -1032,12 +1066,13 @@ def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
 
 def _ruled_rows(
     layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
-) -> tuple[list[list[str]], list[float]]:
+) -> tuple[list[list[str]], list[float], list[int]]:
     """Строки таблицы на линиях: строка — полоса между соседними линиями.
 
     Полосы выше первой строки под заголовком (сам заголовок) пропускаются, пустые
     полосы тоже. ``row_gaps`` — расстояние от ``bottom`` предыдущей строки до
-    ``top`` следующей; для первой строки — от ``header_bottom``.
+    ``top`` следующей; для первой строки — от ``header_bottom``. Полоса с
+    несколькими количествами делится на позиции (:func:`_band_rows`).
 
     Args:
         layout: Разметка листа.
@@ -1045,15 +1080,16 @@ def _ruled_rows(
         bounds: Границы колонок.
 
     Returns:
-        Пары ``(строки ячеек, разрывы между строками)``.
+        Тройка ``(строки ячеек, разрывы между строками, строки с несколькими количествами)``.
     """
     tops = [top for top in _row_rules(layout, frame) if top > frame.header_bottom + _RULE_EPS]
     if len(tops) < 2:
-        return [], []
+        return [], [], []
 
     x0, x1, _, _ = frame.area
     rows: list[list[str]] = []
     gaps: list[float] = []
+    mixed: list[int] = []
     previous = frame.header_bottom
     for top, next_top in zip(tops, tops[1:], strict=False):
         # Полоса ниже заголовка и слишком тонкие полосы строками не считаются.
@@ -1068,16 +1104,20 @@ def _ruled_rows(
         ]
         if not words:
             continue
-        rows.append(_row_cells(words, bounds))
+        band, is_mixed = _band_rows(words, bounds, frame.roles)
+        if is_mixed:
+            mixed.append(len(rows))
+        rows.extend(band)
         # Разрыв отсчитывается от предыдущей строки, поэтому он всегда больше нуля.
-        gaps.append(max(0.0, top - previous))
+        # Позиции одной полосы идут вплотную.
+        gaps.extend([max(0.0, top - previous), *[0.0] * (len(band) - 1)])
         previous = next_top
-    return rows, gaps
+    return rows, gaps, mixed
 
 
 def _line_rows(
     layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
-) -> tuple[list[list[str]], list[float]]:
+) -> tuple[list[list[str]], list[float], list[int]]:
     """Строки таблицы без линий: строка — слова, перекрывающиеся по высоте.
 
     В строку берутся слова, центр которых лежит внутри области таблицы, поэтому
@@ -1094,7 +1134,7 @@ def _line_rows(
         bounds: Границы колонок.
 
     Returns:
-        Пары ``(строки ячеек, разрывы между строками)``.
+        Тройка ``(строки ячеек, разрывы между строками, строки с несколькими количествами)``.
     """
     x0, x1, _, bottom = frame.area
     words = [
@@ -1106,6 +1146,7 @@ def _line_rows(
     ]
     rows: list[list[str]] = []
     gaps: list[float] = []
+    mixed: list[int] = []
     previous = frame.header_bottom
     for line in group_rows(words):
         # Разрыв больше _ROW_GAP означает конец таблицы: строки ниже — уже другой текст.
@@ -1115,12 +1156,14 @@ def _line_rows(
         # цепочка по x только теряла бы слова с большим зазором между колонками.
         cells = _row_cells(line, bounds)
         if rows and _is_continuation(rows[-1], cells):
-            rows[-1] = _glue_cells(rows[-1], cells)
+            if _both_quantities(rows[-1], cells, frame.roles) and len(rows) - 1 not in mixed:
+                mixed.append(len(rows) - 1)
+            rows[-1] = _glue_cells(rows[-1], cells, frame.roles)
             continue
         rows.append(cells)
         gaps.append(max(0.0, min(word.top for word in line) - previous))
         previous = max(word.bottom for word in line)
-    return rows, gaps
+    return rows, gaps, mixed
 
 
 def _is_continuation(row: list[str], cells: list[str]) -> bool:
@@ -1143,23 +1186,39 @@ def _is_continuation(row: list[str], cells: list[str]) -> bool:
     )
 
 
-def _glue_cells(row: list[str], cells: list[str]) -> list[str]:
+def _both_quantities(row: list[str], cells: list[str], roles: dict[str, int]) -> bool:
+    """True, когда своё количество есть и в строке, и в её продолжении."""
+    index = roles.get("qty")
+    if index is None or index >= len(row) or index >= len(cells):
+        return False
+    return has_quantity(row[index].split(QTY_LINES_SEP)[-1]) and has_quantity(cells[index])
+
+
+def _glue_cells(
+    row: list[str], cells: list[str], roles: dict[str, int] | None = None
+) -> list[str]:
     """Склеить ячейки строки-продолжения в ячейки предыдущей строки.
 
     В колонке с переносом дефис снимается и текст доклеивается без пробела, в
-    остальных колонках текст доклеивается через пробел.
+    остальных колонках текст доклеивается через пробел. Два количества не
+    сливаются в одно число, а соединяются :data:`QTY_LINES_SEP`.
 
     Args:
         row: Ячейки предыдущей строки.
         cells: Ячейки строки-продолжения.
+        roles: Роли колонок; нужны только для колонки количества.
 
     Returns:
         Ячейки склеенной строки.
     """
     glued = list(row)
+    qty_index = (roles or {}).get("qty") if _both_quantities(row, cells, roles or {}) else None
     for index, cell in enumerate(cells):
         if index >= len(glued):
             glued.append(cell)
+            continue
+        if index == qty_index:
+            glued[index] = f"{glued[index]}{QTY_LINES_SEP}{cell}"
             continue
         if glued[index].endswith(_HYPHEN) and cell[:1] and _is_lower(cell[:1]):
             glued[index] = glued[index][:-1] + cell
@@ -1229,7 +1288,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
 
 def _row_texts(
     layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
-) -> tuple[list[list[str]], list[float]]:
+) -> tuple[list[list[str]], list[float], list[int]]:
     """Строки таблицы: по горизонтальным линиям, а без них — по строкам слов.
 
     Args:
@@ -1238,11 +1297,12 @@ def _row_texts(
         bounds: Границы колонок слева направо.
 
     Returns:
-        Пары ``(строки ячеек, разрывы между строками)``; длина ``row_gaps`` равна
+        Тройка ``(строки ячеек, разрывы, строки с несколькими количествами)``; длина ``row_gaps`` равна
         длине ``rows``.
     """
-    if _ruled_rows(layout, frame, bounds)[0]:
-        return _ruled_rows(layout, frame, bounds)
+    ruled = _ruled_rows(layout, frame, bounds)
+    if ruled[0]:
+        return ruled
     return _line_rows(layout, frame, bounds)
 
 
@@ -1270,7 +1330,7 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
         )
 
     ruled = bool(_row_rules(layout, frame))
-    rows, gaps = _row_texts(layout, frame, bounds)
+    rows, gaps, mixed = _row_texts(layout, frame, bounds)
 
     return RawTable(
         page=layout.number,
@@ -1280,6 +1340,7 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
         rows=rows,
         row_gaps=gaps,
         ruled=ruled,
+        mixed_qty=mixed,
         sheet_code=layout.sheet_code or "",
         sheet_title=layout.sheet_title or "",
     )

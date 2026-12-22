@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from tender.assemble.compare import mass_kg
 from tender.normalize import norm_text
-from tender.schema import Category, NodeDetail, Position, RejectedPosition
+from tender.schema import QTY_MIXED, Category, NodeDetail, Position, RejectedPosition
 
 __all__ = ["apply_nodes"]
 
@@ -123,7 +123,8 @@ def _headings(
     """
     found: list[tuple[int, str, float]] = []
     for index, position in enumerate(rows):
-        if position.quantity is not None:
+        # Без количества бывает и строка, где чисел несколько: это не заголовок.
+        if position.quantity is not None or QTY_MIXED in position.flags:
             continue
         code = _node_code(position)
         if code is None:

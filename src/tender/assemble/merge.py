@@ -15,7 +15,7 @@ from tender.assemble.compare import (
     sum_key,
 )
 from tender.normalize import norm_text
-from tender.schema import Position, SourceRef
+from tender.schema import QTY_MIXED, Position, SourceRef
 
 __all__ = [
     "Item",
@@ -527,6 +527,19 @@ def _summed_note(rows: list[Position]) -> str | None:
     return "сложено: " + " + ".join(f"{qty:g}" for qty in known)
 
 
+def _is_mixed(position: Position) -> bool:
+    """True, когда в ячейке позиции было несколько количеств и её число неизвестно."""
+    return position.quantity is None and QTY_MIXED in position.flags
+
+
+def _mixed_note(rows: list[Position]) -> str | None:
+    """Примечание суммы, часть слагаемых которой неизвестна: числа как в документе."""
+    unknown = [row.note for row in rows if _is_mixed(row) and row.note]
+    known = [f"{row.quantity:g}" for row in rows if row.quantity is not None]
+    parts = [*unknown, *([f"в других строках: {' + '.join(known)}"] if known else [])]
+    return "; ".join(parts) or None
+
+
 def build_positions(item: Item) -> list[Position]:
     """Собрать итоговые позиции перечня из одного предмета.
 
@@ -535,6 +548,10 @@ def build_positions(item: Item) -> list[Position]:
     документов не складываются: для строк ВОР берётся уже суммарное количество
     главной позиции, для остальных строк возвращается по позиции на каждую строку
     с её собственным источником.
+
+    Строка с несколькими количествами в ячейке (``qty_mixed``) не берёт число у
+    соседних строк своего документа и сохраняет пометку: количество ей может дать
+    только другой документ.
 
     Args:
         item: Предмет, например результат :func:`sum_within` или
@@ -590,7 +607,14 @@ def build_positions(item: Item) -> list[Position]:
         flags = [*main.flags]
         note = main.note
         total = _vor_quantity(main_rows)
-        if len(main_rows) > 1:
+        if any(_is_mixed(row) for row in main_rows):
+            # Одно из слагаемых неизвестно, поэтому сумма остальных была бы занижена.
+            total = None
+            quantity = _first_known_quantity(other_rows)
+            note = _mixed_note(main_rows)
+            if QTY_MIXED not in flags:
+                flags.append(QTY_MIXED)
+        elif len(main_rows) > 1:
             if "summed" not in flags:
                 flags.append("summed")
             note = _merge_note(note, _summed_note(main_rows))
@@ -614,7 +638,12 @@ def build_positions(item: Item) -> list[Position]:
 
     result: list[Position] = []
     for row in main_rows:
-        flags = [*main.flags]
+        # Пометка о нескольких количествах — своя у каждой строки, остальные общие.
+        flags = [flag for flag in main.flags if flag != QTY_MIXED]
+        fallback = quantity
+        if QTY_MIXED in row.flags:
+            flags.append(QTY_MIXED)
+            fallback = _first_known_quantity(other_rows)
         for flag in conflict_flags:
             if flag not in flags:
                 flags.append(flag)
@@ -625,7 +654,7 @@ def build_positions(item: Item) -> list[Position]:
             row.model_copy(
                 update={
                     **common,
-                    "quantity": row.quantity if row.quantity is not None else quantity,
+                    "quantity": row.quantity if row.quantity is not None else fallback,
                     "note": row.note,
                     "flags": flags,
                     "sources": sources,

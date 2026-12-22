@@ -35,6 +35,7 @@ from tender.pdf.table import (
     find_tables,
     markdown_tables,
 )
+from tender.schema import QTY_MIXED
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.ingest.inventory import DocumentRecord
@@ -198,6 +199,12 @@ _CELL_SEP = " | "
 
 #: Числа в тексте строк таблицы: проверка количества, которое вернула модель.
 _NUM_RE = re.compile(r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?")
+
+#: Текст предупреждения о нескольких количествах в одной строке таблицы.
+_MIXED_QTY_WARNING = (
+    "{path}: стр. {page}, таблица {table}, строка {row} — "
+    "несколько количеств, не удалось разнести по позициям"
+)
 
 #: Текст предупреждения о недоступной модели при разборе таблицы.
 _LLM_UNAVAILABLE_WARNING = (
@@ -442,6 +449,13 @@ def _mark_and_gost(text: str) -> tuple[str | None, str | None]:
     if _GOST_WORD_RE.match(value):
         return None, value.strip(_GOST_EDGES) or None
     return value, None
+
+
+def _mixed_warning(ctx: TableContext, row_no: int) -> str:
+    """Предупреждение о строке, где количеств несколько."""
+    return _MIXED_QTY_WARNING.format(
+        path=ctx.doc_path, page=ctx.page, table=ctx.table_no, row=row_no
+    )
 
 
 def _is_sheet_reference(text: str) -> bool:
@@ -740,22 +754,34 @@ def _apply_answer(
             quantity = None
             confidence -= _QTY_PENALTY
 
-        result.positions.append(
-            _position(
-                name=row.name.strip(),
-                quantity=quantity,
-                unit=fix_unit(row.unit),
-                mark=row.mark.strip() or None if row.mark else None,
-                gost=row.gost.strip() or None if row.gost else None,
-                note=row.note.strip() or None if row.note else None,
-                characteristics=_characteristics_of(table, by_number, picked),
-                group=None,
-                section=None,
-                category=_CATEGORIES.get((row.category or "").lower()),
-                source=_source_ref(None, ctx, picked[0], _cells_of(by_number, picked), ctx.ocr),
-                confidence=confidence,
-            )
+        # Модель выбрала бы одно из чисел наугад: количество остаётся пустым.
+        mixed = [
+            number for number in picked if table is not None and number - 1 in table.mixed_qty
+        ]
+        notes = [row.note.strip()] if row.note and row.note.strip() else []
+        if mixed and table is not None:
+            quantity = None
+            cells = [_cell(by_number[number], table.roles.get("qty")) for number in mixed]
+            notes = [*cells, *(note for note in notes if note not in cells)]
+            result.warnings.extend(_mixed_warning(ctx, number) for number in mixed)
+
+        position = _position(
+            name=row.name.strip(),
+            quantity=quantity,
+            unit=fix_unit(row.unit),
+            mark=row.mark.strip() or None if row.mark else None,
+            gost=row.gost.strip() or None if row.gost else None,
+            note=_CHAR_SEP.join(notes) or None,
+            characteristics=_characteristics_of(table, by_number, picked),
+            group=None,
+            section=None,
+            category=_CATEGORIES.get((row.category or "").lower()),
+            source=_source_ref(None, ctx, picked[0], _cells_of(by_number, picked), ctx.ocr),
+            confidence=confidence,
         )
+        if mixed:
+            position.flags.append(QTY_MIXED)
+        result.positions.append(position)
         seen.update(picked)
 
 
@@ -876,7 +902,14 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             continue
 
         data_rows += 1
-        quantity, tail = _quantity_of(qty_text)
+        mixed = offset in table.mixed_qty
+        if mixed:
+            # Чисел несколько, и чьи они — неизвестно: любое из них было бы ложным.
+            quantity, tail = None, ""
+            numeric += 1
+            result.warnings.append(_mixed_warning(ctx, row_no))
+        else:
+            quantity, tail = _quantity_of(qty_text)
         notes: list[str] = []
         unit: str | None = None
         if quantity is None:
@@ -891,6 +924,10 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         unit_cell = _cell(row, unit_index)
         if unit_cell:
             unit = fix_unit(_unit_text(unit_cell))
+            if mixed and _unit_from_note(unit or "") is None:
+                # Разные единицы слитых позиций («шт м») единицей не считаются.
+                notes.append(unit_cell)
+                unit = None
         note_cell = _cell(row, note_index).strip(_NOTE_EDGES)
         if unit is None and note_cell and _unit_from_note(note_cell):
             unit = _unit_from_note(note_cell)
@@ -918,6 +955,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             source=_source_ref(table, ctx, row_no, row, ctx.ocr),
             confidence=_confidence(ctx.ocr, base),
         )
+        if mixed:
+            position.flags.append(QTY_MIXED)
         result.positions.append(position)
         last = position
 

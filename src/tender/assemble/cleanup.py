@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from tender.normalize import norm_text
-from tender.schema import Position, PositionList, RejectedPosition, SourceRef
+from tender.schema import QTY_MIXED, Position, PositionList, RejectedPosition, SourceRef
 
 __all__ = ["clean_positions"]
 
@@ -75,7 +75,9 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
     unit = position.unit
 
     # 1. Легенда чертежа: условные обозначения или очень длинное название без количества.
-    if n.startswith("условные обозначения") or (quantity is None and len(name) > _LEGEND_NAME_LEN):
+    # Название строки с несколькими количествами длинное потому, что в ней слиты позиции.
+    is_long = quantity is None and len(name) > _LEGEND_NAME_LEN and QTY_MIXED not in position.flags
+    if n.startswith("условные обозначения") or is_long:
         return _REASON_LEGEND
 
     # 2. Строка-группа: название раздела поставки целиком.

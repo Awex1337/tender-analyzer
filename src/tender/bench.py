@@ -655,8 +655,8 @@ def _run_one(
     # без LLM модель пустая, без разбора пакета OCR не используется.
     item.previous = bench_history(
         slug,
-        "" if no_llm else item.model,
-        _OCR_OFF if assemble_only else item.ocr,
+        "" if no_llm else _model_name(make_llm(slug) if make_llm else None),
+        _OCR_OFF if assemble_only else _OCR_ON,
         dpi,
         psm,
     )

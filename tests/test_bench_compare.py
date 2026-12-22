@@ -185,7 +185,10 @@ def test_run_bench_prints_regression_warning(
         encoding="utf-8",
     )
     _write_run_report(data, "20250101-100000", "t1", _EARLIER_MISSED)
-    _write_bench_csv(data, [_csv_values("20250101-100000", "100.0%")])
+    # Прогон идёт без LLM и без разбора пакета, поэтому и в журнале те же настройки.
+    _write_bench_csv(
+        data, [_csv_values("20250101-100000", "100.0%", model="", ocr="нет")]
+    )
 
     wd = data / "work" / "t1"
     wd.mkdir(parents=True)

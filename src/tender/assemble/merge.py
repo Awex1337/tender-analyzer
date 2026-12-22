@@ -57,7 +57,7 @@ def source_rank(p: Position) -> int:
 def _digits(p: Position) -> set[str]:
     """Целые числа из имени позиции без разделителей."""
     sizes, rest = numbers(norm_text(p.name))
-    return {re.sub(r"\\D", "", x) for x in sizes | set(rest)}
+    return {re.sub(r"\D", "", x) for x in sizes | set(rest)}
 
 
 def _prefixes(p: Position) -> set[str]:

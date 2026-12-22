@@ -87,9 +87,9 @@ def test_both_categories() -> None:
 
 
 def test_empty_inputs_give_nothing_lines() -> None:
-    """Пустые входные данные дают «Нет.» в четырёх разделах."""
+    """Пустые входные данные дают «Нет.» во всех разделах."""
     text = assemble_report("t", [], [], [], [], [])
-    assert text.count("Нет.") == 4
+    assert text.count("Нет.") == 5
     for heading in (
         "## Шаги сборки",
         "## Отклонено",

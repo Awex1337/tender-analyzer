@@ -100,3 +100,37 @@ def supplement(gold, pred, pairs, threshold):
     add = [(i, j, threshold) for i, j in links if left[i] == right[j] == 1]
     replace = {j for _, j, _ in add}
     return [pair for pair in pairs if pair[1] not in replace] + add
+
+
+def cable_score(g, p, threshold):
+    """Сверка базовой марки. Исполнение из книги не переносим в выдачу."""
+    if (
+        not (p.note or "").startswith("Поз. ")
+        or "Исходная группа —" not in p.note
+        or not p.mark
+    ):
+        return NotImplemented
+    if not p.name.startswith(("Провод ", "Кабель ")):
+        return NotImplemented
+    if (
+        g.unit != p.unit
+        or g.quantity != p.quantity
+        or p.qty_conflict
+        or threshold != 80
+        or (g.gost and g.gost != p.gost)
+        or (g.section and p.section and g.section != p.section)
+    ):
+        return None
+
+    def key(s):
+        return " ".join(s.lower().translate(str.maketrans("ax×", "ахх")).split())
+
+    target = key(g.name + " " + (g.mark or ""))
+    mark = key(p.mark)
+    if not (target.startswith(key(p.name.split()[0]) + " ") or target.startswith(mark)):
+        return None
+    if re.search(
+        r"(?<!\S)" + re.escape(mark) + r"(?:(?:мк|ок)(?:\([npe, ]+\))?-\d+)?$", target
+    ):
+        return threshold
+    return None

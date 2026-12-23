@@ -60,14 +60,16 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
         raise NoPositionsError(f"нет позиций, сначала выполните tender extract --tender {slug}")
 
     source = load_positions(path).positions
-    cleaned, rejected_cleanup = clean_positions([p.model_copy(deep=True) for p in source])
+    from tender.assemble.numbered import partition, restore
+    ordinary, blocks = partition(source)
+    cleaned, rejected_cleanup = clean_positions([p.model_copy(deep=True) for p in ordinary])
     after_nodes, rejected_nodes, details = apply_nodes(cleaned)
     rejected = [*rejected_cleanup, *rejected_nodes]
 
     summed = sum_within(after_nodes, link_by_code(after_nodes))
     items = merge_documents(summed)
     result = [pos for item in items for pos in build_positions(item)]
-    result = finish_units(result)
+    result = finish_units(restore(result, blocks))
 
     for pos in result:
         note = getattr(pos, "note", None) or ""
@@ -81,6 +83,7 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
 
     steps = [
         ("Прочитано", len(source)),
+        ("Отдельно из нумерованных групп", sum(map(len, blocks))),
         ("После чистки", len(cleaned)),
         ("После узлов", len(after_nodes)),
         ("После сложения", len(summed)),

@@ -10,6 +10,7 @@ from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 from tender.normalize import _HOMOGLYPH_TABLE, norm_text, norm_unit, numeric_tokens
 from tender.pdf.layout import fix_mojibake
 from tender.schema import Position, PositionList
+from tender.secondary import cable_score, supplement
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
 
@@ -180,6 +181,9 @@ def _pair_score(gold: Position, pred: Position, threshold: float) -> float | Non
     порога пара всё равно допускается, когда наборы чисел совпадают, количества
     согласуются и основы слов совпадают: тогда возвращается сам порог.
     """
+    explicit = cable_score(gold, pred, threshold)
+    if explicit is not NotImplemented:
+        return explicit
     gold_text = _match_text(gold)
     pred_text = _match_text(pred)
     score = token_set_ratio(gold_text, pred_text)
@@ -271,6 +275,14 @@ def _match(
             candidates.append((-score, qty_rank, -tiebreak, gold_idx, pred_idx, score))
 
     # Best scores first; ties are broken by quantities, name similarity and list order.
+    # При совпадении базовых марок разных исполнений не выбираем по порядку книги.
+    from collections import Counter
+    restricted = [(i,j) for _,_,_,i,j,_ in candidates
+                  if cable_score(gold_positions[i], pred_positions[j], threshold) is not NotImplemented]
+    if restricted:
+        left = Counter(i for i,_ in restricted)
+        right = Counter(j for _,j in restricted)
+        candidates = [c for c in candidates if not right[c[4]] or (left[c[3]] == right[c[4]] == 1)]
     candidates.sort()
 
     taken_gold: set[int] = set()
@@ -282,7 +294,6 @@ def _match(
         taken_gold.add(gold_idx)
         taken_pred.add(pred_idx)
         pairs.append((gold_idx, pred_idx, score))
-    from tender.secondary import supplement
     return supplement(gold_positions, pred_positions, pairs, threshold)
 
 

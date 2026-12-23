@@ -8,7 +8,7 @@ import pytest
 
 from tender.assemble.cleanup import clean_positions
 from tender.assemble.compare import mass_kg
-from tender.extract.pdf_spec import TableContext, TableResult, table_positions
+from tender.extract.pdf_spec import TableContext, TableResult, _units_in_rows, table_positions
 from tender.pdf.table import RawTable, detect_roles
 from tender.schema import Category, Position, SourceRef
 
@@ -99,7 +99,7 @@ def test_foreign_text_is_not_unit(text: str) -> None:
 
 @pytest.mark.parametrize(
     ("text", "unit"),
-    [("шт.", "шт"), ("М", "м"), ("м.п.", "м"), ("кв. м", "м2"), ("компл.", "компл"), ("рулон", "рулон"), ("пара", "пара"), ("метр", "м"), ("комп.", "компл")],
+    [("шт.", "шт"), ("М", "м"), ("м.п.", "м"), ("кв. м", "м2"), ("компл.", "компл"), ("рулон", "рулон"), ("пара", "пара"), ("метр", "м"), ("ед.", "шт"), ("экз.", "шт"), ("изд.", "шт"), ("комп.", "компл")],
 )
 def test_real_units_are_kept(text: str, unit: str) -> None:
     """Обычные и редкие единицы читаются."""
@@ -130,7 +130,7 @@ def test_unit_in_quantity_header_spellings(title: str, unit: str | None) -> None
 
 
 @pytest.mark.parametrize(
-    "text", ["пачка", "кор.", "барабан", "фл.", "туба", "ведро", "блок", "узел", "порт", "лиц.", "ед.", "экз.", "изд.", "дм3", "группа"]
+    "text", ["пачка", "кор.", "барабан", "фл.", "туба", "ведро", "блок", "узел", "порт", "лиц.", "дм3", "группа"]
 )
 def test_rare_units_are_known(text: str) -> None:
     """Редкие единицы не уходят в примечание и не заменяются на «шт»."""
@@ -232,3 +232,12 @@ def test_real_position_is_kept(position: Position) -> None:
 
     assert rejected == []
     assert len(kept) == 1
+
+
+def test_words_of_neighbour_cells_do_not_confirm_unit() -> None:
+    """«Блок», «узел» и «порт» в марке и примечании не подтверждают единицу модели, а в графе единиц — да."""
+    header = ["Наименование", "Тип, марка", "Ед. изм.", "Кол.", "Примечание"]
+    table = RawTable(page=1, header=header, roles=detect_roles(header))
+
+    assert _units_in_rows(table, [["Реле", "блок питания", "", "2", "узел 3, порт 1"]]) == set()
+    assert _units_in_rows(table, [["Реле", "", "блок", "2", ""]]) == {"блок"}

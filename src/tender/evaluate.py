@@ -282,7 +282,8 @@ def _match(
         taken_gold.add(gold_idx)
         taken_pred.add(pred_idx)
         pairs.append((gold_idx, pred_idx, score))
-    return pairs
+    from tender.secondary import supplement
+    return supplement(gold_positions, pred_positions, pairs, threshold)
 
 
 def _count_duplicates(positions: list[Position]) -> int:

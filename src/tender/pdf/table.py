@@ -1379,6 +1379,29 @@ def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) 
     )
 
 
+def _tables_on(layout: PageLayout) -> list[RawTable]:
+    """Таблицы листа по рамкам :func:`detect_frames`."""
+    # Порядок рамок уже задан: сверху вниз, при равной высоте — слева направо.
+    headers = detect_frames(layout)
+    return [_table_of(layout, frame, headers) for frame in headers]
+
+
+def _readable(tables: list[RawTable]) -> tuple[int, int]:
+    """Сколько строк с названием и количеством прочитано и сколько граф узнано."""
+    rows = 0
+    for table in tables:
+        name, qty = table.roles.get("name"), table.roles.get("qty")
+        if name is None or qty is None:
+            continue
+        rows += sum(
+            max(name, qty) < len(row)
+            and any(char.isalpha() for char in row[name])
+            and any(char.isdigit() for char in row[qty])
+            for row in table.rows
+        )
+    return rows, sum(len(table.roles) for table in tables)
+
+
 def find_tables(layout: PageLayout) -> list[RawTable]:
     """Разобрать таблицы листа: заголовок, роли, подпись и строки ячеек.
 
@@ -1387,16 +1410,22 @@ def find_tables(layout: PageLayout) -> list[RawTable]:
     строкам слов. Колонки ячеек совпадают с колонками заголовка, поэтому длина
     каждой строки равна числу ячеек заголовка.
 
+    Вертикальные надписи берутся в шапку, только если с ними лист читается не хуже:
+    размер или марка чертежа рядом с шапкой не должны ломать обычную таблицу.
+
     Args:
         layout: Разметка листа.
 
     Returns:
         Сырые таблицы сверху вниз, при равной высоте — слева направо.
     """
-    headers = detect_frames(layout)
-    # Порядок рамок уже задан :func:`detect_frames`: сверху вниз, при равной
-    # высоте — слева направо.
-    return [_table_of(layout, frame, headers) for frame in headers]
+    tables = _tables_on(layout)
+    if not layout.rotated_words:
+        return tables
+    plain = _tables_on(layout.model_copy(update={"rotated_words": []}))
+    rows, roles = _readable(tables)
+    plain_rows, plain_roles = _readable(plain)
+    return tables if rows >= plain_rows and roles >= plain_roles else plain
 
 
 def _is_table_line(line: str) -> bool:

@@ -246,3 +246,46 @@ def test_find_tables_from_pdf(tmp_path: Path) -> None:
     assert table.roles == {"name": 0, "unit": 1, "qty": 2}
     assert table.rows == [["Кабель", "шт", "10"], ["Гайка", "шт", "4"]]
     assert table.caption == "Спецификация демонтируемого оборудования"
+
+
+def _fragmented_grid(gap: float = 0.0, second: str = "2", mark: str = "Ф-9") -> PageLayout:
+    """Две позиции и общий заголовок, границы нарисованы частями."""
+    xs = [40, 90, 260, 360, 440, 560]
+    headers = ["Поз.", "Наименование", "Тип", "Ед. изм.", "Кол-во"]
+    words = [word(text, x + 5, x + 42) for x, text in zip(xs, headers)]
+    words.append(word("Оснастка", 110, 180, 75, 85))
+    for y, values in [(105, ["1", "Валик", "В-8", "шт", "3"]),
+                      (135, [second, "Фреза", mark, "шт", "7"])]:
+        words.extend(
+            word(value, x + 5, x + 42, y, y + 10)
+            for x, value in zip(xs, values) if value
+        )
+    return layout(
+        words,
+        h_rules=[
+            h_rule(40), h_rule(70), h_rule(95, 40, 360), h_rule(95.2, 360, 560),
+            h_rule(125, 40, 260), h_rule(125, 260 + gap, 360), h_rule(125, 360, 560),
+            h_rule(155),
+        ],
+        v_rules=[v_rule(x, 40, 155 if x in (xs[0], xs[-1]) else 70) for x in xs] + [v_rule(x, 95, 155) for x in xs[1:-1]],
+    )
+
+
+def test_fragmented_grid_recovers_numbered_items_and_heading() -> None:
+    sheet = _fragmented_grid()
+    assert find_tables(sheet)[0].mixed_qty == [0]
+    table = find_tables(sheet, recover=True)[0]
+    assert table.rows == [
+        ["", "Оснастка", "", "", ""],
+        ["1", "Валик", "В-8", "шт", "3"],
+        ["2", "Фреза", "Ф-9", "шт", "7"],
+    ]
+    assert not table.mixed_qty
+    assert len(table.row_gaps) == len(table.rows)
+
+
+def test_fragmented_grid_keeps_ambiguous_band() -> None:
+    for sheet in (_fragmented_grid(gap=8), _fragmented_grid(second="1"), _fragmented_grid(mark="")):
+        table = find_tables(sheet, recover=True)[0]
+        assert table.mixed_qty == [0]
+        assert table.rows[0][4] == "3 / 7"

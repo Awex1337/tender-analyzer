@@ -1158,7 +1158,7 @@ def page_tables(page: PageData) -> list[RawTable]:
         Таблицы страницы сверху вниз; номер листа проставлен.
     """
     if page.layout is not None:
-        return find_tables(page.layout)
+        return find_tables(page.layout, recover=True)
     if page.markdown:
         return _markdown_tables(page.markdown, page.number)
     return []

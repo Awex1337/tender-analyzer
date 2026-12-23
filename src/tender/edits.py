@@ -9,9 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from tempfile import TemporaryDirectory
+from collections import Counter
+from uuid import uuid4
+from tender.safe_store import check_ready, publish
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from tender.schema import Position, PositionList, RejectedPosition, SourceRef, load_positions
 
@@ -49,6 +53,7 @@ class Edits(BaseModel):
     """Все правки пользователя к одному собранному перечню."""
 
     base: str
+    _revision: tuple[bytes | None] | None = PrivateAttr(default=None)
     rows: list[RowEdit] = Field(default_factory=list)
     added: list[Position] = Field(default_factory=list)
 
@@ -71,9 +76,22 @@ def save_edits(path: str | Path, edits: Edits) -> None:
     """Записать правки в UTF-8 через временный файл и ``os.replace``."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(edits.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, target)
+    work = target.parent
+    check_ready(work)
+    with TemporaryDirectory(dir=work) as tmp:
+        stage = Path(tmp) / target.name
+        stage.write_text(edits.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        if target.name != "edits.json":
+            os.replace(stage, target)
+            return
+        current = work / "result.json"
+        data = current.read_bytes() if current.exists() else None
+        if len(edits.base) == 64 and (data is None or hashlib.sha256(data).hexdigest() != edits.base):
+            raise ValueError("Сборка изменилась. Обновите перечень.")
+        expected = {"result.json": data}
+        if edits._revision is not None:
+            expected[target.name] = edits._revision[0]
+        publish(work, {target.name: stage}, expected=expected)
 
 
 def _is_empty(row: RowEdit) -> bool:
@@ -173,97 +191,120 @@ def position_key(p: Position) -> tuple:
     )
 
 
+EDITABLE = ("name", "mark", "unit", "quantity", "note", "category")
+
+
 def transfer_edits(
-    edits: Edits, positions: list[Position], base: str
+    edits: Edits, positions: list[Position], base: str, *,
+    previous: list[Position] | None = None,
 ) -> tuple[Edits, list[RowEdit]]:
-    """Перенести правки на заново собранный список позиций.
-
-    Правка переносится только если её ключ встречается ровно один раз и в
-    новых позициях, и среди правок: копия получает новый ``index`` и ``before``
-    из новой позиции. Остальные строки возвращаются вторым списком в исходном
-    порядке. ``added`` сохраняется всегда. Аргументы не изменяются.
-    """
-    new_counts: dict[tuple, int] = {}
-    for position in positions:
-        key = position_key(position)
-        new_counts[key] = new_counts.get(key, 0) + 1
-
-    old_counts: dict[tuple, int] = {}
+    """Перенести дельту формы. Для сохранённых правок previous — полный старый список."""
+    old = previous if previous is not None else [row.before for row in edits.rows]
+    counts = Counter(map(position_key, old))
+    edited = Counter(position_key(row.before) for row in edits.rows)
+    counts_new = Counter(map(position_key, positions))
+    indices = {position_key(p): i for i, p in enumerate(positions)}
+    result = Edits(base=base, added=[p.model_copy(deep=True) for p in edits.added])
+    lost = []
     for row in edits.rows:
-        key = position_key(row.before)
-        old_counts[key] = old_counts.get(key, 0) + 1
-
-    rows: list[RowEdit] = []
-    lost: list[RowEdit] = []
-    for row in edits.rows:
-        key = position_key(row.before)
-        if new_counts.get(key, 0) == 1 and old_counts.get(key, 0) == 1:
-            index = next(
-                i for i, position in enumerate(positions) if position_key(position) == key
-            )
-            rows.append(
-                RowEdit(
-                    index=index,
-                    before=positions[index].model_copy(deep=True),
-                    after=row.after.model_copy(deep=True) if row.after else None,
-                    checked=row.checked,
-                    deleted=row.deleted,
-                )
-            )
-        else:
+        before = row.before
+        key = position_key(before)
+        if (counts[key] != 1 or edited[key] != 1 or counts_new[key] != 1
+                or (previous is not None and not (
+                    0 <= row.index < len(old) and old[row.index] == before))):
             lost.append(row.model_copy(deep=True))
-
-    rows.sort(key=lambda item: item.index)
-    result = Edits(base=base, rows=rows, added=[p.model_copy(deep=True) for p in edits.added])
+            continue
+        index = indices[key]
+        fresh = positions[index]
+        changed = fresh != before
+        delta = {}
+        if row.after is not None:
+            delta = {k: getattr(row.after, k) for k in EDITABLE
+                     if getattr(before, k) != getattr(row.after, k)}
+        conflict = any(getattr(fresh, k) not in (getattr(before, k), v)
+                       for k, v in delta.items())
+        if conflict or (changed and row.deleted):
+            lost.append(row.model_copy(deep=True))
+            continue
+        if changed:
+            # Даже если дельта применима, новую доказательную базу надо проверить.
+            lost.append(row.model_copy(deep=True))
+        new_row = RowEdit(index=index, before=fresh.model_copy(deep=True),
+                          after=fresh.model_copy(deep=True, update=delta) if delta else None,
+                          checked=row.checked and not changed, deleted=row.deleted)
+        if not _is_empty(new_row):
+            result.rows.append(new_row)
+    result.rows.sort(key=lambda r: r.index)
     return result, lost
 
 
+def _previous(work: Path, version: str) -> list[Position]:
+    for path in (work / ".a8").glob("*/result.json"):
+        if result_version(path) == version:
+            return load_positions(path).positions
+    # Без старой версии нельзя исключить наличие второго такого же ключа.
+    return []
+
+
 def transfer_saved(wd: str | Path) -> list[RowEdit]:
-    """Перенести сохранённые правки каталога ``wd`` на текущий ``result.json``.
-
-    Если правки не устарели, возвращается пустой список. Иначе старая копия
-    сохраняется в ``edits.<8 символов base>.json``, ``edits.json`` перезаписывается
-    перенесёнными правками, а перенесённые не удаётся — в ``edits_lost.json``.
-    """
+    """Сохранить исходные правки и журнал строк для ручной проверки."""
     work = Path(wd)
-    positions, edits, stale = open_edits(work)
-    if not stale:
+    check_ready(work, for_export=True)
+    target = work / "edits.json"
+    if not target.exists():
         return []
-
-    old_copy = work / f"edits.{edits.base[:8]}.json"
-    old_copy.write_text(
-        edits.model_dump_json(indent=2) + "\n", encoding="utf-8"
-    )
-
-    base = result_version(work / "result.json")
-    transferred, lost = transfer_edits(edits, positions, base)
-    save_edits(work / "edits.json", transferred)
-
-    lost_path = work / "edits_lost.json"
-    if lost:
-        lost_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = lost_path.with_name(lost_path.name + ".tmp")
-        tmp.write_text(
-            json.dumps(
-                [row.model_dump(mode="json") for row in lost], ensure_ascii=False, indent=2
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp, lost_path)
-    elif lost_path.exists():
-        lost_path.unlink()
+    original = target.read_bytes()
+    edits = Edits.model_validate_json(original)
+    data = (work / "result.json").read_bytes()
+    base = hashlib.sha256(data).hexdigest()
+    if edits.base == base:
+        return []
+    positions = PositionList.model_validate_json(data).positions
+    transferred, lost = transfer_edits(edits, positions, base, previous=_previous(work, edits.base))
+    prefix = "".join(c if c.isalnum() or c == "-" else "_" for c in edits.base[:8])
+    backup = work / f"edits.{prefix}.json"
+    if backup.exists():
+        backup = work / f"edits.{prefix}.{uuid4().hex}.json"
+    with backup.open("xb") as stream:
+        stream.write(original)
+    with TemporaryDirectory(dir=work) as tmp:
+        new = Path(tmp) / "edits.json"
+        new.write_text(transferred.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        changes = {new.name: new}
+        if lost:
+            log = work / "edits_lost.json"
+            history = json.loads(log.read_bytes()) if log.exists() else []
+            for row in lost:
+                item = row.model_dump(mode="json")
+                candidates = [i for i, pos in enumerate(positions)
+                              if position_key(pos) == position_key(row.before)]
+                applied_indices = {r.index for r in transferred.rows}
+                item["status"] = (
+                    "Правка наложена, проверьте новые данные"
+                    if len(candidates) == 1 and candidates[0] in applied_indices
+                    else "Автоматически не перенесено"
+                )
+                item["candidates"] = [i + 1 for i in candidates]
+                item["base"] = edits.base
+                item["backup"] = backup.name
+                history.append(item)
+            staged = Path(tmp) / log.name
+            staged.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+            changes[log.name] = staged
+        publish(work, changes, expected={"result.json": data, "edits.json": original})
     return lost
 
 
 def open_edits(wd: str | Path) -> tuple[list[Position], Edits, bool]:
     """Позиции, правки и признак устаревания для каталога работы ``wd``."""
     work = Path(wd)
+    check_ready(work)
     result_path = work / "result.json"
     edits_path = work / "edits.json"
-    positions: list[Position] = load_positions(result_path).positions
-    version = result_version(result_path)
-    saved = load_edits(edits_path)
-    if saved is None:
-        return positions, Edits(base=version), False
+    data = result_path.read_bytes()
+    positions = PositionList.model_validate_json(data).positions
+    version = hashlib.sha256(data).hexdigest()
+    raw = edits_path.read_bytes() if edits_path.exists() else None
+    saved = Edits.model_validate_json(raw) if raw is not None else Edits(base=version)
+    saved._revision = (raw,)
     return positions, saved, saved.base != version

@@ -51,6 +51,10 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
     """Собрать позиции тендера ``slug`` из ``positions.json`` и записать результаты."""
     start = time.monotonic()
     wd = work_dir(slug)
+    from tender.safe_store import PENDING, check_ready
+    check_ready(wd)
+    marker = wd / PENDING
+    expected = {PENDING: marker.read_bytes() if marker.exists() else None}
     path = wd / "positions.json"
     if not path.is_file():
         raise NoPositionsError(f"нет позиций, сначала выполните tender extract --tender {slug}")
@@ -88,7 +92,7 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
     works = read_json_list(wd / "works.json", WorkItem)
     machines = read_json_list(wd / "machines.json", MachineItem)
     dismantled = read_json_list(wd / "dismantled.json", Position)
-    saved = write_outputs(wd, slug, result, rejected, details, works, machines, dismantled, report)
+    saved = write_outputs(wd, slug, result, rejected, details, works, machines, dismantled, report, expected=expected)
 
     return AssembleSummary(
         raw=len(source),

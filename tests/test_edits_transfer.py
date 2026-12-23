@@ -138,7 +138,7 @@ def test_transfer_saved_writes_copy_and_lost(tmp_path: Path) -> None:
     old = [make_position("Кабель", 1), make_position("Лоток", 2)]
     make_work(wd, old)
 
-    edits = Edits(base="старая-версия")
+    edits = Edits(base=result_version(wd / "result.json"))
     for index, position in enumerate(old):
         edits = set_row(edits, index, position, checked=True)
     save_edits(wd / "edits.json", edits)
@@ -168,11 +168,93 @@ def test_second_transfer_saved_is_noop(tmp_path: Path) -> None:
     positions = [make_position("Кабель", 1)]
     make_work(wd, positions)
 
-    edits = set_row(Edits(base="старая-версия"), 0, positions[0], checked=True)
+    edits = set_row(Edits(base=result_version(wd / "result.json")), 0, positions[0], checked=True)
     save_edits(wd / "edits.json", edits)
-    make_work(wd, positions)
+    make_work(wd, [make_position("Новая", 2), *positions])
 
     assert transfer_saved(wd) == []
     assert transfer_saved(wd) == []
     assert not (wd / "edits_lost.json").exists()
     assert open_edits(wd)[2] is False
+
+
+def test_a8_delta_new_evidence_and_manual_row(tmp_path):
+    old = make_position("Труба", 1)
+    duplicate = make_position("Труба", 2)
+    make_work(tmp_path, [old, duplicate])
+    edits = Edits(base=result_version(tmp_path / "result.json"), added=[Position(name="Вручную")])
+    edits = set_row(edits, 0, old, after=old.model_copy(update={"mark": "М"}), checked=True)
+    edits = set_row(edits, 1, duplicate, deleted=True)
+    save_edits(tmp_path / "edits.json", edits)
+    new = old.model_copy(deep=True)
+    new.sources.append(SourceRef(file="Б.pdf", page=5))
+    new.qty_conflict = True
+    new.flags = ["ocr"]
+    new.confidence = 0.42
+    new.quantity_by_source = {"А": "1", "Б": "3"}
+    new.note = "Новые сведения"
+    make_work(tmp_path, [duplicate, new])
+    assert [r.index for r in transfer_saved(tmp_path)] == [0]
+    assert transfer_saved(tmp_path) == []
+    positions, saved, stale = open_edits(tmp_path)
+    kept, rejected = final_positions(positions, saved)
+    assert not stale and not saved.rows[1].checked
+    assert kept == [new.model_copy(update={"mark": "М"}), Position(name="Вручную")]
+    assert [r.position for r in rejected] == [duplicate]
+
+
+def test_a8_old_duplicate_without_edit(tmp_path):
+    p = make_position("Труба", 1)
+    make_work(tmp_path, [p, p])
+    edits = set_row(Edits(base=result_version(tmp_path / "result.json")), 0, p, deleted=True)
+    save_edits(tmp_path / "edits.json", edits)
+    make_work(tmp_path, [p])
+    assert transfer_saved(tmp_path) == edits.rows
+    assert not open_edits(tmp_path)[1].rows
+
+
+def test_a8_conflict_changed_deletion():
+    p = make_position("Труба", 1)
+    fresh = p.model_copy(update={"note": "Новое"})
+    for action in ({"deleted": True}, {"after": p.model_copy(update={"note": "Вручную"})}):
+        edits = set_row(Edits(base="old"), 0, p, **action)
+        new, review = transfer_edits(edits, [fresh], "new", previous=[p])
+        assert review == edits.rows and not new.rows
+
+
+def test_a8_transfer_interrupted(tmp_path, monkeypatch):
+    import pytest
+    import os
+    p = make_position("Труба", 1)
+    make_work(tmp_path, [p])
+    edits = set_row(Edits(base=result_version(tmp_path / "result.json")), 0, p, deleted=True)
+    path = tmp_path / "edits.json"
+    save_edits(path, edits)
+    original = path.read_bytes()
+    make_work(tmp_path, [])
+    replace = os.replace
+
+    def fail(src, dst):
+        if dst == path:
+            raise OSError("disk")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError):
+        transfer_saved(tmp_path)
+    assert path.read_bytes() == original
+    assert not (tmp_path / "edits_lost.json").exists()
+    assert open_edits(tmp_path)[2]
+
+
+def test_a8_stale_writer(tmp_path):
+    import pytest
+    p = make_position("Труба", 1)
+    make_work(tmp_path, [p])
+    _, first, _ = open_edits(tmp_path)
+    _, second, _ = open_edits(tmp_path)
+    path = tmp_path / "edits.json"
+    save_edits(path, set_row(first, 0, p, checked=True))
+    with pytest.raises(ValueError, match="изменились"):
+        save_edits(path, set_row(second, 0, p, deleted=True))
+    assert open_edits(tmp_path)[1].rows[0].checked

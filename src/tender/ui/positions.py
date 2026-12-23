@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import json
+from tender.safe_store import check_ready
 import pandas as pd
 import streamlit as st
 
@@ -57,7 +59,7 @@ TEXT_COLOR = "#212529"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 # Предупреждение о неперенесённых правках и подсказка о сборке книги.
-LOST_TEXT = "Не перенесены правки строк: "
+LOST_TEXT = "Проверьте перенос. Изменилась строка или нет однозначной пары. История правок: "
 PREPARE_HINT = "Книга собрана: можно скачать."
 
 
@@ -140,11 +142,10 @@ def _transfer(slug: str) -> None:
     предупреждением при следующем запуске.
     """
     try:
-        lost = transfer_saved(work_dir(slug))
+        transfer_saved(work_dir(slug))
     except (ValueError, OSError) as error:
         set_error(error)
         return
-    st.session_state["lost-edits"] = (slug, [name_with_mark(row.before) for row in lost])
     bump()
 
 
@@ -164,13 +165,14 @@ def _prepare(slug: str, signature: str) -> None:
 
 def _lost_warning(slug: str) -> None:
     """Предупреждение о строках, чьи правки не удалось перенести."""
-    saved = st.session_state.get("lost-edits")
-    if not isinstance(saved, tuple) or len(saved) != 2:
-        return
-    current, names = saved
-    if current != slug or not names:
-        return
-    st.warning(LOST_TEXT + "; ".join(str(name) for name in names))
+    path = work_dir(slug) / "edits_lost.json"
+    if path.exists():
+        rows = json.loads(path.read_bytes())
+        if rows:
+            st.warning(LOST_TEXT + "; ".join(
+                f"№{r['index'] + 1} {r['before']['name']} — {r.get('status', 'проверить')}" for r in rows))
+            with st.expander("Прежние значения и правки для сверки"):
+                st.json(rows)
 
 
 def _download(slug: str, signature: str) -> None:
@@ -236,7 +238,12 @@ def render(slug: str | None) -> None:
         bump()
     st.session_state["table-slug"] = slug
 
-    positions, edits, stale = open_edits(work_dir(slug))
+    try:
+        check_ready(work_dir(slug), for_export=True)
+        positions, edits, stale = open_edits(work_dir(slug))
+    except ValueError as error:
+        st.warning(str(error))
+        return
     if stale:
         st.warning("Перечень собран заново, правки относятся к прежней сборке.")
         st.button(

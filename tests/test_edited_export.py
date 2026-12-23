@@ -145,3 +145,10 @@ def test_write_feedback_is_rewritten(work: Path) -> None:
     second = write_feedback("t").read_text(encoding="utf-8")
     assert second == first
     assert len(second.splitlines()) == 3
+
+
+def test_a8_pending_blocks_export(work):
+    from tender.edited_export import build_edited_xlsx
+    (work / ".needs-assembly").touch()
+    with pytest.raises(ValueError, match="сборку"):
+        build_edited_xlsx("t")

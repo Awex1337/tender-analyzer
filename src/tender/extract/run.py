@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import json
 import time
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from tender.safe_store import EXTRACT, PENDING, check_ready, publish
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -292,6 +296,17 @@ def _write_report(path: Path, slug: str, rows: list[list[str]], warnings: list[s
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def validate_only(wd: Path, inventory: Inventory, only: str) -> None:
+    docs = [doc for doc in inventory.documents if doc.path == only]
+    root = (wd / "files").resolve()
+    path = (root / only).resolve()
+    if (len(docs) != 1 or not docs[0].relevant or Path(only).is_absolute()
+            or ".." in Path(only).parts or not path.is_relative_to(root) or not path.is_file()):
+        raise ValueError(f"--only: нужен точный путь одного доступного документа из описи: {only!r}")
+    if not is_supported(docs[0].doc_type, _suffix(only)):
+        raise ValueError(f"--only: тип документа не поддерживается: {only}")
+
+
 def run_extract(
     slug: str,
     llm: LLMClient | None = None,
@@ -323,10 +338,18 @@ def run_extract(
         raise NoInventoryError(str(inventory_path))
 
     inventory: Inventory = load_inventory(inventory_path)
+    check_ready(wd)
+    if only is not None:
+        validate_only(wd, inventory, only)
     files_dir = wd / "files"
+    replacing = only is None and any((wd / name).exists() for name in (POSITIONS_NAME, "result.json"))
 
     # Документы, которые действительно разбираются: они и дают знаменатель прогресса.
     todo = [doc for doc in inventory.documents if doc.relevant and (only is None or doc.path == only)]
+    if replacing:
+        for doc in todo:
+            if is_supported(doc.doc_type, _suffix(doc.path)) and not (files_dir / doc.path).is_file():
+                raise ValueError(f"Нет файла {doc.path}. Повторите подготовку пакета.")
     total = len(todo)
     done = 0
 
@@ -349,8 +372,6 @@ def run_extract(
             continue
         if not doc.relevant:
             continue
-        if only is not None and doc.path != only:
-            continue
 
         done += 1
         if on_progress is not None:
@@ -370,6 +391,8 @@ def run_extract(
         try:
             result: ExtractResult = extractor(doc, files_dir / doc.path, llm)
         except Exception as error:  # noqa: BLE001 - ошибка одного документа не роняет прогон
+            if replacing or only is not None:
+                raise ValueError(f"{doc.path}: ошибка извлечения: {error}") from error
             summary.warnings.append(f"{doc.path}: ошибка извлечения: {error}")
             continue
 
@@ -414,8 +437,23 @@ def run_extract(
     summary.works = len(works)
     summary.machines = len(machines)
     summary.unparsed = len(unparsed)
-    summary.saved = _save_results(
-        slug, wd, positions, works, machines, unparsed, dismantled, report_rows, summary.warnings
-    )
+    if replacing and not positions:
+        raise ValueError("Повторное извлечение пусто. Сохранена предыдущая версия.")
+    with TemporaryDirectory(dir=wd) as tmp:
+        stage = Path(tmp)
+        paths = _save_results(
+            slug, stage, positions, works, machines, unparsed, dismantled, report_rows, summary.warnings
+        )
+        dest = wd
+        if only is not None:
+            dest = wd / "diagnostics" / uuid4().hex
+            dest.parent.mkdir(exist_ok=True)
+            stage.rename(dest)
+        else:
+            changes = {name: stage / name if (stage / name).exists() else None for name in EXTRACT}
+            (stage / PENDING).write_text(uuid4().hex, encoding="ascii")
+            changes[PENDING] = stage / PENDING
+            publish(wd, changes)
+        summary.saved = [str(dest / Path(path).name) for path in paths]
     summary.duration_s = time.monotonic() - started
     return summary

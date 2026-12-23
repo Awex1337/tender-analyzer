@@ -130,3 +130,49 @@ def test_rejected_and_details_are_json_lists(tmp_path: Path) -> None:
     assert [item["node"] for item in details_data] == ["Н-1"]
     assert read_json_list(tmp_path / REJECTED_JSON, RejectedPosition)[0].reason == "нет пары"
     assert read_json_list(tmp_path / NODE_DETAILS_JSON, NodeDetail)[0].count == 2.0
+
+
+def test_a8_interrupted_publication(tmp_path, monkeypatch):
+    from tender import safe_store
+    write_outputs(tmp_path, "a", [make_position("A")], [], [], [], [], [], "A")
+    before = {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    replace = safe_store.os.replace
+
+    def fail(src, dest):
+        if Path(dest).name == "rejected.json":
+            raise KeyboardInterrupt()
+        replace(src, dest)
+
+    monkeypatch.setattr(safe_store.os, "replace", fail)
+    with pytest.raises(KeyboardInterrupt):
+        write_outputs(tmp_path, "b", [], [], [], [], [], [], "B")
+    assert before == {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    safe_store.check_ready(tmp_path)
+
+
+def test_a8_process_exit(tmp_path):
+    import subprocess
+    import sys
+    from tender.safe_store import check_ready, recover
+    (tmp_path / "result.json").write_bytes(b"old")
+    code = """
+import os
+from pathlib import Path
+from tender.safe_store import publish
+wd = Path.cwd()
+replace = os.replace
+def stop(src, dst):
+    replace(src, dst)
+    os._exit(71)
+os.replace = stop
+(wd / "new").write_bytes(b"new")
+publish(wd, {"result.json": wd / "new"})
+"""
+    prefix = f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / 'src')!r})\n"
+    assert subprocess.run([sys.executable, "-c", prefix + code], cwd=tmp_path).returncode == 71
+    with pytest.raises(ValueError):
+        check_ready(tmp_path)
+    assert (tmp_path / "result.json").read_bytes() == b"new"
+    recover(tmp_path)
+    recover(tmp_path)
+    assert (tmp_path / "result.json").read_bytes() == b"old"

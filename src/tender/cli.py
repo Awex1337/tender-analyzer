@@ -26,7 +26,7 @@ from tender.config import (
 from tender.assemble.pipeline import AssembleSummary, NoPositionsError, run_assemble
 from tender.bench import print_metrics, run_bench
 from tender.evaluate import evaluate, report_markdown
-from tender.extract.run import NoInventoryError, run_extract
+from tender.extract.run import NoInventoryError, run_extract, validate_only
 from tender.gold import load_gold
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
@@ -148,7 +148,10 @@ def _run_extract(args: argparse.Namespace) -> int:
     if not (wd / "inventory.json").is_file():
         raise ValueError(_NO_INVENTORY.format(slug=slug))
 
-    if load_inventory(wd / "inventory.json").rules_version != RULES_VERSION:
+    inventory = load_inventory(wd / "inventory.json")
+    if args.only is not None:
+        validate_only(wd, inventory, args.only)
+    if inventory.rules_version != RULES_VERSION:
         print(
             "Предупреждение: опись собрана старыми правилами, "
             f"выполните tender ingest --tender {slug}"
@@ -175,8 +178,11 @@ def _run_extract(args: argparse.Namespace) -> int:
     print("Сохранено:")
     for path in summary.saved:
         print(path)
-    print(f"machines.json: {work_dir(slug) / 'machines.json'}")
-    print(f"Отчёт: {work_dir(slug) / 'extract_report.md'}")
+    if args.only is not None:
+        print("Диагностика одного документа. Полный перечень и Excel не менялись.")
+    else:
+        print(f"machines.json: {wd / 'machines.json'}")
+        print(f"Отчёт: {wd / 'extract_report.md'}")
     for warning in summary.warnings:
         print(f"Предупреждение: {warning}")
     return _EXIT_OK
@@ -188,6 +194,8 @@ def _default_pred_path(slug: str, raw: bool) -> Path:
     С флагом ``raw`` всегда возвращается ``positions.json``.
     """
     wd = work_dir(slug)
+    from tender.safe_store import check_ready
+    check_ready(wd)
     positions_path = wd / "positions.json"
     result_path = wd / "result.json"
     if raw or not result_path.is_file():
@@ -342,7 +350,7 @@ def _build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--tender", required=True, help="Имя тендера.")
     extract.add_argument("--no-llm", action="store_true", help="Отключить LLM.")
     extract.add_argument("--no-cache", action="store_true", help="Отключить кэш LLM.")
-    extract.add_argument("--only", default=None, help="Разобрать только указанный документ.")
+    extract.add_argument("--only", default=None, help="Диагностика в отдельной папке по точному пути из описи.")
     extract.add_argument(
         "--ocr",
         choices=OCR_ENGINES,
@@ -408,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return int(handler(args))
-    except (FileNotFoundError, ValueError, UnpackError, NoPositionsError) as error:
+    except (OSError, ValueError, UnpackError, NoPositionsError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return _EXIT_ERROR
 

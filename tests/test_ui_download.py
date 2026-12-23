@@ -125,3 +125,5 @@ def test_stale_shows_transfer(data_dir: Path) -> None:
     assert any(_LOST_NAME in element.value for element in at.warning)
     assert (wd / "edits_lost.json").is_file()
     assert json.loads((wd / "edits_lost.json").read_text(encoding="utf-8"))
+    reopened = _app(data_dir)
+    assert any(_LOST_NAME in element.value for element in reopened.warning)

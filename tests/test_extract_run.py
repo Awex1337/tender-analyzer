@@ -251,6 +251,9 @@ def test_positions_xlsx_sheet_and_header(work: Path) -> None:
 def test_only_filters_documents(work: Path) -> None:
     """``only`` разбирает указанный документ и пропускает остальные."""
     summary = run_extract(SLUG, None, only="ТЧЗД.docx")
+    assert not (work / "positions.json").exists()
+    work = Path(summary.saved[0]).parent
+    assert work.parent.name == "diagnostics"
 
     assert summary.per_doc == {"ТЧЗД.docx": 2}
     assert summary.report == ["ТЧЗД.docx: 2 позиций"]
@@ -284,6 +287,9 @@ def test_same_material_different_works_not_merged(work: Path) -> None:
     ВОР даёт свою позицию с исходным количеством.
     """
     summary = run_extract(SLUG, None, only="ВОР/ВОР 1.xlsx")
+    assert not (work / "positions.json").exists()
+    work = Path(summary.saved[0]).parent
+    assert work.parent.name == "diagnostics"
 
     positions = load_positions(work / "positions.json")
     # В книге ВОР три строки с формулами: две с "Клемма WDU 2,5" (разные работы)
@@ -369,3 +375,42 @@ def test_dedup_with_mixed_none_sources(work: Path, monkeypatch: pytest.MonkeyPat
     assert positions.positions[0].name == "Клемма WDU 2,5"
     assert len(positions.positions[0].sources) == 2
     assert summary.positions == 1
+
+
+def test_a8_only_isolated(work, capsys):
+    from tender.cli import main
+    run_extract(SLUG)
+    before = {p: p.read_bytes() for p in work.rglob("*") if p.is_file()}
+    for bad in ("нет.pdf", "", "../ТЧЗД.docx", "Прочее.txt"):
+        assert main(["extract", "--tender", SLUG, "--only", bad]) == 1
+        assert "--only" in capsys.readouterr().err
+        assert before == {p: p.read_bytes() for p in work.rglob("*") if p.is_file()}
+    summary = run_extract(SLUG, only="ТЧЗД.docx")
+    assert summary.positions == 2
+    assert all(Path(p).is_relative_to(work / "diagnostics") for p in summary.saved)
+    assert all(p.read_bytes() == data for p, data in before.items())
+    (work / "files" / "ТЧЗД.docx").unlink()
+    with pytest.raises(ValueError):
+        run_extract(SLUG, only="ТЧЗД.docx")
+    with pytest.raises(ValueError):
+        run_extract(SLUG)
+    assert (work / "positions.json").read_bytes() == before[work / "positions.json"]
+
+
+def test_a8_extract_interrupted(work, monkeypatch):
+    from tender import safe_store
+    run_extract(SLUG)
+    before = {p: p.read_bytes() for p in work.iterdir() if p.is_file()}
+    (work / "positions.json").write_bytes(b"previous")
+    before[work / "positions.json"] = b"previous"
+    replace = safe_store.os.replace
+
+    def fail(src, dest):
+        if Path(dest).name == "machines.json":
+            raise OSError("disk")
+        replace(src, dest)
+
+    monkeypatch.setattr(safe_store.os, "replace", fail)
+    with pytest.raises(OSError):
+        run_extract(SLUG)
+    assert before == {p: p.read_bytes() for p in work.iterdir() if p.is_file()}

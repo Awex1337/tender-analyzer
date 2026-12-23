@@ -14,6 +14,7 @@ from pathlib import Path
 
 from tender.assemble.store import read_json_list
 from tender.config import work_dir
+from tender.safe_store import check_ready
 from tender.edits import final_positions, open_edits
 from tender.export.result_xlsx import export_result_xlsx
 from tender.extract.base import MachineItem, WorkItem
@@ -39,6 +40,7 @@ def _open(slug: str) -> tuple[list[Position], list[RejectedPosition]]:
 
     Устаревшие правки — ошибка: сначала их нужно перенести на новую сборку.
     """
+    check_ready(work_dir(slug), for_export=True)
     positions, edits, stale = open_edits(work_dir(slug))
     if stale:
         raise ValueError(STALE_TEXT)
@@ -75,6 +77,7 @@ def build_edited_xlsx(slug: str) -> bytes:
 
 def _feedback_rows(slug: str) -> list[dict]:
     """Строки журнала правок: изменения, удаления, отметки и добавления."""
+    check_ready(work_dir(slug), for_export=True)
     positions, edits, stale = open_edits(work_dir(slug))
     if stale:
         raise ValueError(STALE_TEXT)

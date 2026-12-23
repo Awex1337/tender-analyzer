@@ -56,16 +56,17 @@ def test_run_extract_progress_with_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """С ``only`` разбирается один документ, и знаменатель прогресса равен 1."""
-    _make_inventory(
-        tmp_path,
-        monkeypatch,
-        [_record("а.pdf"), _record("б.pdf"), _record("в.pdf")],
-    )
     calls: list[tuple[int, int, str]] = []
 
-    run_extract("t", only="в.pdf", on_progress=lambda n, total, path: calls.append((n, total, path)))
+    from openpyxl import Workbook
+    record = _record("в.xlsx").model_copy(update={"doc_type": DocType.VOR, "ext": ".xlsx"})
+    _make_inventory(tmp_path, monkeypatch, [_record("а.pdf"), _record("б.pdf"), record])
+    files = tmp_path / "work" / "t" / "files"
+    files.mkdir()
+    Workbook().save(files / "в.xlsx")
+    run_extract("t", only="в.xlsx", on_progress=lambda n, total, path: calls.append((n, total, path)))
 
-    assert calls == [(1, 1, "в.pdf")]
+    assert calls == [(1, 1, "в.xlsx")]
 
 
 def test_run_extract_without_on_progress(

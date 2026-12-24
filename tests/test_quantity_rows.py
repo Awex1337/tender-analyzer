@@ -106,6 +106,13 @@ def test_similar_row_does_not_cover_lost_one() -> None:
     assert uncovered(rows, ["Провод гибкий марки ПГ 2х4 м 10 Провод гибкий марки ПГ 2х6 м 15"]) == []
 
 
+def test_repeated_row_is_lost_separately() -> None:
+    """Та же позиция в двух таблицах листа: прочитана одна, вторая не учтена."""
+    rows = [SheetRow("5 | Полка навесная | шт. | 1", 1.0), SheetRow("6 | Полка навесная | шт. | 1", 9.0)]
+
+    assert len(uncovered(rows, ["5 Полка навесная шт. 1"])) == 1
+
+
 def _gaps(labels: list[str]) -> list[tuple[str, ...]]:
     numbering = Numbering()
     for label in labels:

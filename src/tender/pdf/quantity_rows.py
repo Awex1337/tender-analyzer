@@ -60,6 +60,9 @@ _ALIGN_EPS = 12.0
 #: Доля слов строки, которая должна найтись в строке таблицы, чтобы считать её прочитанной.
 _COVERED_SHARE = 0.6
 
+#: Во столько раз слитая строка таблицы длиннее одной строки листа, которую она содержит.
+_MERGED_LENGTH = 1.5
+
 _TOKEN_RE = re.compile(r"[a-zа-яё0-9]{2,}")
 
 
@@ -233,7 +236,8 @@ def uncovered(rows: list[SheetRow], texts: list[str]) -> list[SheetRow]:
     """Строки листа, которых нет среди строк прочитанных таблиц.
 
     Похожие строки отличаются одной маркой, поэтому строка таблицы отвечает за одну
-    строку листа. Несколько строк она закрывает, только если содержит их целиком.
+    строку листа. Несколько строк закрывает только слитая: она содержит их целиком и
+    заметно длиннее каждой. Повтор той же позиции в соседней таблице — другая строка.
 
     Args:
         rows: Строки листа из :func:`quantity_rows`.
@@ -242,15 +246,17 @@ def uncovered(rows: list[SheetRow], texts: list[str]) -> list[SheetRow]:
     lowered = [text.lower() for text in texts]
     pairs = []
     for index, row in enumerate(rows):
-        tokens = set(_TOKEN_RE.findall(row.text.lower()))
+        found = _TOKEN_RE.findall(row.text.lower())
+        tokens = set(found)
         for number, text in enumerate(lowered):
             share = sum(token in text for token in tokens) / max(len(tokens), 1)
             if share >= _COVERED_SHARE:
-                pairs.append((share, index, number))
+                merged = share == 1 and len(_TOKEN_RE.findall(text)) >= _MERGED_LENGTH * len(found)
+                pairs.append((share, index, number, merged))
     covered: set[int] = set()
     used: set[int] = set()
-    for share, index, number in sorted(pairs, key=lambda item: -item[0]):
-        if index not in covered and (number not in used or share == 1):
+    for _, index, number, merged in sorted(pairs, key=lambda item: -item[0]):
+        if index not in covered and (merged or number not in used):
             covered.add(index)
             used.add(number)
     return [row for index, row in enumerate(rows) if index not in covered]

@@ -19,6 +19,7 @@ import pdfplumber
 from pydantic import BaseModel, Field
 
 from tender.extract.base import ExtractResult, name_similarity, snippet
+from tender.extract.split_names import is_name_tail
 from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.llm.prompts import load_prompt
@@ -33,6 +34,7 @@ from tender.pdf.table import (
     RawTable,
     compact,
     find_tables,
+    join_lines,
     markdown_tables,
 )
 from tender.pdf.spec_pages import ForeignTables, is_spec_table
@@ -973,8 +975,10 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
     заголовок или содержат не меньше двух категорий заголовка штампа. Строка, где
     заполнено только наименование (остальные ячейки пусты), — строка-группа; в
     таблице без линий она продолжает наименование предыдущей позиции, если разрыв
-    до неё не больше полутора медиан разрывов. Непустая, но нечисловая ячейка
-    количества даёт позицию без количества, а её текст уходит в примечание.
+    до неё не больше полутора медиан разрывов, а в таблице на линиях — если видно,
+    что линии разрезали одно название (:func:`~tender.extract.split_names.is_name_tail`).
+    Непустая, но нечисловая ячейка количества даёт позицию без количества, а её текст
+    уходит в примечание.
 
     Args:
         table: Сырая таблица листа.
@@ -997,6 +1001,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
     group_category: str | None = None
     parent: str | None = None  # номер раздела, подпункты которого идут сейчас
     last: Any = None
+    # Название последней позиции как в таблице, пока ниже может идти его продолжение.
+    open_name = ""
     data_rows = 0
     numeric = 0
     gaps = list(table.row_gaps)
@@ -1007,9 +1013,11 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
         if _is_empty_row(row) or _is_number_row(row) or _is_header_row(row, header):
             result.dropped += 1
+            open_name = ""
             continue
         if _is_stamp_row(row):
             result.dropped += 1
+            open_name = ""
             continue
 
         name = _clean_name(_cell(row, name_index))
@@ -1026,6 +1034,15 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
         others = [cell for index, cell in enumerate(row) if index != name_index and cell.strip()]
         number = _cell(row, roles.get("pos"))
+        if open_name and is_name_tail(table, offset, open_name):
+            tail = _cell(row, name_index)
+            open_name = join_lines([open_name, tail])
+            last.name = _clean_name(open_name)
+            if mark_tail := _cell(row, mark_index):
+                field = "gost" if last.gost and not last.mark else "mark"
+                setattr(last, field, join_lines([getattr(last, field) or "", mark_tail]))
+            continue
+        open_name = ""
         if parent is not None and number and not number.startswith(f"{parent}."):
             # Подпункты кончились, вместе с ними кончился и раздел.
             parent, group, group_category = None, None, None
@@ -1110,6 +1127,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             position.flags.append(QTY_MIXED)
         result.positions.append(position)
         last = position
+        open_name = _cell(row, name_index) if qty_text else ""
 
     clean = (
         "name" in roles

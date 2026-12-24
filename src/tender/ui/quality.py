@@ -196,7 +196,7 @@ def _cards(before: EvalReport, after: EvalReport) -> None:
     )
     with st.container(border=True, key="table-metrics"):
         for column, (title, old, new, text) in zip(st.columns(len(cards), border=False), cards):
-            changed = f"Без ваших правок {_percent(old)}" if after is not before else ""
+            changed = f"Без ваших правок {_percent(old)}" if _percent(old) != _percent(new) else ""
             column.html(
                 f'<div class="ta-name">{title}</div><div class="ta-metric">{_percent(new)}</div>'
                 f'<div class="ta-muted">{html.escape(text)}</div>'

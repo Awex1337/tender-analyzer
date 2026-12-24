@@ -392,8 +392,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     bench.set_defaults(handler=_run_bench)
 
-    from tender.drawing_review import add_review_command
-    add_review_command(subcommands)
     add_commands(subcommands)
 
     return parser

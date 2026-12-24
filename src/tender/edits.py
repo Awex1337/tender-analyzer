@@ -113,6 +113,10 @@ def set_row(
     ``None`` означает «не менять это свойство». ``after``, равный ``before``,
     сбрасывает изменение. Запись без изменения, галочки и удаления удаляется.
     """
+    if "drawing_hold" in before.flags and (checked or (
+        after is not None and (after.quantity is not None or after.unit != before.unit)
+    )):
+        raise ValueError("Сначала согласуйте расхождение количества с книгой.")
     result = edits.model_copy(deep=True)
     row = next((item for item in result.rows if item.index == index), None)
     if row is None:
@@ -140,7 +144,17 @@ def applied(before: Position, row: RowEdit) -> Position:
     Количество не затрагивается: строка без количества остаётся спорной.
     """
     result = (row.after or before).model_copy(deep=True)
-    if row.checked:
+    if "drawing_hold" in before.flags:
+        # Правка названия или примечания не является решением по количеству.
+        result.quantity = None
+        result.unit = before.unit
+        result.qty_conflict = True
+        result.flags = list(before.flags)
+        result.sources = before.model_copy(deep=True).sources
+        result.quantity_by_source = dict(before.quantity_by_source)
+        if before.note and before.note not in (result.note or ""):
+            result.note = " ".join(filter(None, [result.note, before.note]))
+    elif row.checked:
         result.qty_conflict = False
         result.flags = []
         result.confidence = 1.0
@@ -178,10 +192,17 @@ def position_key(p: Position) -> tuple:
     источников нет, все пять полей равны ``None``.
     """
     src: SourceRef | None = p.sources[0] if p.sources else None
+    quantity = p.quantity
+    if "drawing_hold" in p.flags:
+        # Только для ключа переноса. В результате и в выгрузке количество пустое.
+        for ref in p.sources:
+            if (ref.snippet or "").startswith("PDFium · ") and ref.file in p.quantity_by_source:
+                quantity = float(p.quantity_by_source[ref.file].split()[0])
+                break
     return (
         p.name,
         p.mark,
-        p.quantity,
+        quantity,
         p.unit,
         src.file if src else None,
         src.sheet if src else None,
@@ -221,8 +242,13 @@ def transfer_edits(
         if row.after is not None:
             delta = {k: getattr(row.after, k) for k in EDITABLE
                      if getattr(before, k) != getattr(row.after, k)}
+        # Предупреждение добавляется отдельно в applied и не затирает заметку.
         conflict = any(getattr(fresh, k) not in (getattr(before, k), v)
-                       for k, v in delta.items())
+                       for k, v in delta.items()
+                       if not (k == "note" and "drawing_hold" in fresh.flags))
+        if "drawing_hold" in fresh.flags and ("quantity" in delta or "unit" in delta):
+            # Старая правка хранится в журнале и в резервной копии А8.
+            conflict = True
         if conflict or (changed and row.deleted):
             lost.append(row.model_copy(deep=True))
             continue

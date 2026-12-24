@@ -39,21 +39,6 @@ def attach(result, items, warnings, register):
     original = list(result)
     for item in items:
         s = item.sources[0]
-        for check in checks:
-            if item.quantity is None or check["source"] != s.model_dump(exclude_none=True):
-                continue
-            other = SourceRef.model_validate(check["reference"])
-            msg = (f"{s.file}, с. {s.page}, {s.snippet.split(' |')[0]}, ряд {s.row} — {item.quantity:g} {item.unit}. "
-                   f"{other.file}, {other.sheet} {other.row} — {check['value']}. "
-                   "Расхождение. Согласовать количество.")
-            item.quantity_by_source = {s.file:f"{item.quantity} {item.unit}",
-                                       other.file:check["value"]}
-            item.sources.append(other)
-            item.qty_conflict = True
-            item.quantity = None
-            item.note = " ".join(filter(None, [item.note,msg]))
-            warnings.append(msg)
-            break
         matches = [p for p in original if supports(p,item)]
         if len(matches) == 1 and sum(supports(matches[0],x) for x in items) == 1:
             p = matches[0]
@@ -63,3 +48,27 @@ def attach(result, items, warnings, register):
             if matches:
                 warnings.append(f"{s.file}, с. {s.page}, ряд {s.row} — возможный повтор")
             result.append(item)
+
+    # Сначала связываем дубли по исходным данным. Блокируем уже итоговую строку.
+    for check in checks:
+        src = SourceRef.model_validate(check["source"])
+        other = SourceRef.model_validate(check["reference"])
+        found = [p for p in result if src in p.sources]
+        if len(found) != 1 or found[0].quantity is None or (
+            "original" in check and (found[0].quantity != check["original"]
+                                    or found[0].unit != check["unit"])
+        ):
+            raise ValueError(f"Проверьте замечание — {src.file}, с. {src.page}, "
+                             f"ряд {src.row}. Источник изменился или неоднозначен.")
+        p = found[0]
+        location = (src.snippet or "").split(" |")[0]
+        msg = (f"{src.file}, с. {src.page}, {location}, ряд {src.row} — {p.quantity:g} {p.unit}. "
+               f"{other.file}, {other.sheet} {other.row} — {check['value']}. "
+               "Расхождение. Согласовать количество.")
+        p.quantity_by_source.update({src.file: f"{p.quantity} {p.unit}", other.file: check["value"]})
+        p.sources.append(other)
+        p.flags.append("drawing_hold")
+        p.qty_conflict = True
+        p.quantity = None
+        p.note = " ".join(filter(None, [p.note, msg]))
+        warnings.append(msg)

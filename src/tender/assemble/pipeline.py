@@ -79,8 +79,11 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
             pos.customer_supplied = True
 
     warnings: list[str] = []
-    if drawings:
-        attach(result, drawings, warnings, wd / "drawing_conflicts.json")
+    from tender.safe_store import DRAWING_REVIEWS
+    register = wd / DRAWING_REVIEWS
+    expected[DRAWING_REVIEWS] = register.read_bytes() if register.exists() else None
+    if drawings or register.exists():
+        attach(result, drawings, warnings, register)
     names = classify_positions(result, llm=llm, warnings=warnings)
     conflicts = [p for p in result if getattr(p, "qty_conflict", False)]
     llm_positions = [p for p in result if "category_llm" in (getattr(p, "flags", None) or [])]

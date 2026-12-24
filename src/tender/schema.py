@@ -24,6 +24,7 @@ Flag: TypeAlias = Literal[
     "not_in_supply",
     "other_sheets",
     "qty_mixed",
+    "drawing_hold",
 ]
 
 #: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.

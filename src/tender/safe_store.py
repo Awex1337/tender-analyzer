@@ -12,7 +12,8 @@ EXTRACT = ("positions.json", "works.json", "machines.json", "positions.xlsx",
            "unparsed.md", "dismantled.json", "extract_report.md")
 ASSEMBLY = ("result.xlsx", "result.json", "rejected.json", "node_details.json", "assemble_report.md")
 EDITS = ("edits_lost.json", "edits.json")
-FILES = EXTRACT + ASSEMBLY + EDITS + (PENDING, "feedback.jsonl")
+DRAWING_REVIEWS = "drawing_conflicts.json"
+FILES = EXTRACT + ASSEMBLY + EDITS + (PENDING, "feedback.jsonl", DRAWING_REVIEWS)
 
 
 def check_ready(wd: Path, *, for_export: bool = False) -> None:

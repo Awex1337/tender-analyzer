@@ -55,6 +55,7 @@ FLAG_TEXTS: dict[str, str] = {
     "load_table": "из таблицы нагрузок",
     "existing_scheme": "со схемы действующей установки",
     "product_parts": "входит в состав шкафа или терминала",
+    "requirements_only": "из таблицы требований, количества в ней нет",
 }
 QTY_CONFLICT_TEXT = "количества в документах расходятся"
 NO_QUANTITY_TEXT = "количество не указано"

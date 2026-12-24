@@ -29,6 +29,7 @@ Flag: TypeAlias = Literal[
     "load_table",
     "existing_scheme",
     "product_parts",
+    "requirements_only",
 ]
 
 #: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.
@@ -39,6 +40,8 @@ LOAD_TABLE: Flag = "load_table"
 EXISTING_SCHEME: Flag = "existing_scheme"
 #: Contents of one product (a cabinet, a terminal) that is supplied assembled.
 PRODUCT_PARTS: Flag = "product_parts"
+#: A product from a requirements table that has no quantity column.
+REQUIREMENTS_ONLY: Flag = "requirements_only"
 
 
 class Category(str, Enum):

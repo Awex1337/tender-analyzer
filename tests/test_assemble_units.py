@@ -122,3 +122,13 @@ def test_returns_same_positions_list() -> None:
     assert result is positions
     assert result[0].name == "Шкаф АБ-1"
     assert result[0].unit == "шт"
+
+
+def test_cable_clamp_does_not_make_box_a_cable() -> None:
+    """Единица берётся по самому изделию, а не по тому, чем оно снабжено."""
+    box = Position(name="Ящик с кабельным зажимом", quantity=5, sources=[_pdf_table_source()])
+    cable = Position(name="Кабель с алюминиевой оболочкой", quantity=5, sources=[_pdf_table_source()])
+
+    finish_units([box, cable])
+
+    assert (box.unit, cable.unit) == ("шт", "м")

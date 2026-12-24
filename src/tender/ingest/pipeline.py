@@ -39,7 +39,7 @@ from tender.ingest.unpack import (
     unpack_all,
 )
 
-__all__ = ["build_inventory", "format_table"]
+__all__ = ["NO_TECH_PART", "build_inventory", "format_table"]
 
 # Имя файла описи внутри рабочей папки.
 _INVENTORY_NAME = "inventory.json"
@@ -56,6 +56,9 @@ _COLUMNS = (36, 14, 8, 24, 12, 12)
 
 # Заголовки столбцов текстовой таблицы.
 _HEADERS = ("файл", "тип", "relevant", "дубль", "скан", "кодировка")
+
+# Предупреждение описи о неполном пакете.
+NO_TECH_PART = "в пакете нет технической части: часть позиций может быть только в ней"
 
 # Подпись столбца предупреждений: всегда последний, поэтому не ограничивается.
 _WARNINGS_HEADER = "предупреждения"
@@ -294,6 +297,11 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         inv.warnings.append("в raw лежит книга расчёта — ей место рядом с raw")
 
     inv = apply_overrides(inv, load_overrides(work / "inventory.overrides.json"))
+    # Импорт внутри функции: проверка состава сама зависит от описи.
+    from tender.composition import check_composition
+
+    if not check_composition(inv).has_tech_part:
+        inv.warnings.append(NO_TECH_PART)
 
     save_inventory(inv, inv_path)
     return inv
@@ -321,6 +329,20 @@ def _row(record: DocumentRecord) -> list[str]:
     ]
 
 
+def _unread_lines(inv: Inventory) -> list[str]:
+    """Строки «файл: причина» о документах, которые программа не прочтёт или не узнала."""
+    from tender.composition import check_composition
+
+    found = check_composition(inv)
+    lines = [f"  - {item.title}: {item.reason}" for item in found.unread]
+    lines += [
+        f"  - {item.title}: программа не поняла, что это, документ не участвует"
+        for item in found.unknown
+        if not item.will_read
+    ]
+    return ["Не будут прочитаны:", *lines] if lines else []
+
+
 def format_table(inv: Inventory) -> str:
     """Текстовая таблица описи без внешних библиотек.
 
@@ -328,8 +350,8 @@ def format_table(inv: Inventory) -> str:
         inv: Опись пакета тендера.
 
     Returns:
-        Таблица документов, итог по типам, число релевантных документов и
-        предупреждения самой описи.
+        Таблица документов, итог по типам, число релевантных документов,
+        предупреждения самой описи и список непрочитанных документов с причиной.
     """
     rows = [_row(record) for record in inv.documents]
 
@@ -356,5 +378,6 @@ def format_table(inv: Inventory) -> str:
         lines.append("Предупреждения описи:")
         for warning in inv.warnings:
             lines.append(f"  - {warning}")
+    lines.extend(_unread_lines(inv))
 
     return "\n".join(lines)

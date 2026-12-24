@@ -24,6 +24,7 @@ __all__ = [
     "detect_frames",
     "detect_roles",
     "find_tables",
+    "join_lines",
     "markdown_tables",
 ]
 
@@ -985,7 +986,7 @@ def _is_lower(char: str) -> bool:
     return char.islower()
 
 
-def _join_lines(lines: list[str]) -> str:
+def join_lines(lines: list[str]) -> str:
     """Склеить строки ячейки: перенос с дефисом и строчным продолжением без дефиса.
 
     Args:
@@ -1013,7 +1014,7 @@ def _cell_text_of(words: list[Word]) -> str:
     for line in group_rows(words):
         lines.append(" ".join(word.text for word in line))
     # OCR режет «4х1,5» на «4х1» и «,5»: дробная часть приклеивается к числу.
-    return _SPLIT_DECIMAL_RE.sub(r"\1\2", _join_lines(lines))
+    return _SPLIT_DECIMAL_RE.sub(r"\1\2", join_lines(lines))
 
 
 def _column_words(words: list[Word], bounds: list[tuple[float, float]]) -> list[list[Word]]:
@@ -1373,7 +1374,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
         for line in group_lines(near or words, tol=_ROW_LINE_TOL)
     ]
     if near:
-        return _join_lines(lines)
+        return join_lines(lines)
     return lines[-1] if lines and _FAR_CAPTION_RE.search(lines[-1].lower()) else ""
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
+from tender.assemble.cleanup import clean_positions
 from tender.extract.docx_tables import extract
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_unit
@@ -156,6 +157,76 @@ def test_requirement_table_adds_characteristics(tmp_path: Path) -> None:
     assert characteristics is not None
     assert "Степень защиты: IP54" in characteristics
     assert "Рабочее напряжение: 230 В" in characteristics
+
+
+def test_requirement_column_numbers_are_not_characteristics(tmp_path: Path) -> None:
+    """Номера граф под шапкой таблицы требований в характеристики не идут."""
+
+    def build(document: Document) -> None:
+        _table(document, _positional_rows())
+        document.add_paragraph("Требования к шкафу ШЭ")
+        _table(
+            document,
+            [
+                ("Наименование параметра", "Требуемое значение", "Предложение участника"),
+                ("1", "2", "3"),
+                ("Степень защиты", "IP54", ""),
+                ("Число вводов", "2", ""),
+            ],
+        )
+
+    path = _write_doc(tmp_path / "spec.docx", build)
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert result.positions[0].characteristics == "Степень защиты: IP54\nЧисло вводов: 2"
+
+
+def test_required_products_without_quantity(tmp_path: Path) -> None:
+    """Изделия таблицы требований без количества читаются с пометкой, параметры не теряют изделие."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("№ п/п", "Наименование продукции", "Наименование параметра", "Требуемое значение"),
+                ("1", "2", "3", "4"),
+                ("1", "Насос НЦ-5", "Напор, м", "30"),
+                ("1", "Насос НЦ-5", "Подача, м3/ч", "5"),
+                ("2", "Бак", "Объём, л", "200"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [(p.name, p.quantity) for p in result.positions] == [("Насос НЦ-5", None), ("Бак", None)]
+    kept, rejected = clean_positions(result.positions)
+    assert not kept
+    assert {item.reason for item in rejected} == {"таблица требований без количества"}
+
+
+def test_products_with_parameters_and_quantity(tmp_path: Path) -> None:
+    """Если в такой таблице есть количество, это обычная спецификация."""
+    path = _write_doc(
+        tmp_path / "spec.docx",
+        lambda document: _table(
+            document,
+            [
+                ("Наименование", "Наименование параметра", "Требуемое значение", "Ед. изм.", "Кол-во"),
+                ("Насос НЦ-5", "Напор, м", "30", "шт", "2"),
+                ("Насос НЦ-5", "Подача, м3/ч", "5", "шт", "2"),
+                ("Бак", "Объём, л", "200", "шт", "1"),
+            ],
+        ),
+    )
+
+    result = extract(make_doc("files/spec.docx"), path)
+
+    assert [(p.name, p.quantity, p.unit, p.flags) for p in result.positions] == [
+        ("Насос НЦ-5", 2, "шт", []),
+        ("Бак", 1, "шт", []),
+    ]
 
 
 def test_signal_table_is_skipped(tmp_path: Path) -> None:

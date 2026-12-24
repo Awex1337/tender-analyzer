@@ -88,6 +88,19 @@ def test_restore_refuses_occupied_place(slug: str) -> None:
     assert len(list_trash()) == 1
 
 
+def test_restore_ignores_leftover_work_folder(slug: str) -> None:
+    """Рабочая папка, созданная после удаления, не мешает вернуть тендер."""
+    delete_tender(slug)
+    work_dir(slug).mkdir(parents=True)
+    (work_dir(slug) / "new.json").write_text("{}", encoding="utf-8")
+    item = list_trash()[0]
+    assert restore_tender(item.name) == slug
+    assert all(path.is_file() for path in places(slug))
+    assert not (work_dir(slug) / "new.json").exists()
+    assert (gold_dir().parent / "trash" / item.name / "leftover" / "new.json").is_file()
+    assert list_trash() == []
+
+
 def test_delete_stops_queued_job(slug: str) -> None:
     """Задача в очереди останавливается до удаления."""
     submit(slug)

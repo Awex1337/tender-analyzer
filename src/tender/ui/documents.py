@@ -37,7 +37,7 @@ from tender.ui.progress import start_button, worker_warning
 from tender.ui.state import DOCUMENTS, go, is_draft, set_error
 from tender.ui.style import muted, note_box, page_title
 from tender.used_documents import is_outdated, remember_used
-from tender.workspace import create_tender, list_tenders, rename_tender
+from tender.workspace import create_tender, list_tenders, rename_tender, require_tender
 
 __all__ = ["TYPE_LABELS", "render", "set_relevant", "set_type"]
 
@@ -115,6 +115,7 @@ def set_relevant(slug: str, path: str, relevant: bool) -> None:
 def _change(slug: str, action: Callable[[], None]) -> None:
     """Изменить опись, если обработка не идёт; ошибку показать на экране."""
     try:
+        require_tender(slug)
         status = latest_status(slug)
         if status is not None and status.active:
             raise ValueError("Дождитесь окончания обработки или остановите её")

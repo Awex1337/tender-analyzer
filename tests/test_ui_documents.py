@@ -21,6 +21,7 @@ from tender.ingest.overrides import load_overrides
 from tender.jobs.queue import JobStatus, latest_status, submit, write_status
 from tender.tender_files import raw_files, removed_files
 from tender.ui.documents import set_relevant, set_type
+from tender.trash import delete_tender, list_trash, restore_tender
 from tender.used_documents import is_outdated, save_used
 
 SLUG = "t"
@@ -194,6 +195,27 @@ def test_remove_and_restore_file(tender_dir: Path) -> None:
     at.button(key="file-restore-0").click().run()
     assert not at.exception
     assert raw_files(SLUG) == ["а.docx", "б.xlsx"]
+
+
+@pytest.mark.parametrize("action", ["type", "relevant", "remove", "start"])
+def test_deleted_tender_is_not_recreated(tender_dir: Path, action: str) -> None:
+    """Тендер удалили в другой вкладке: действия в этой ничего не создают."""
+    at = open_documents()
+    if action == "start":
+        at.button(key="job-rerun").click().run()
+    delete_tender(SLUG)
+    if action == "type":
+        type_boxes(at)[0].set_value(DocType.VOR).run()
+    elif action == "relevant":
+        at.checkbox[1].uncheck().run()
+    elif action == "remove":
+        at.button(key="danger-remove-0").click().run()
+    else:
+        at.button(key="rerun-confirm").click().run()
+    assert not at.exception
+    assert any("Тендер удалён" in error.value for error in at.error)
+    assert not work_dir(SLUG).exists()
+    assert restore_tender(list_trash()[0].name) == SLUG
 
 
 def test_fields_follow_their_file(tender_dir: Path) -> None:

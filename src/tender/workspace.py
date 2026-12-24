@@ -209,6 +209,14 @@ def list_tenders() -> list[TenderInfo]:
     return result
 
 
+def require_tender(slug: str) -> None:
+    """Отказать, если тендера уже нет: например, его удалили в другой вкладке."""
+    if not (tenders_dir() / slug / _RAW_NAME).is_dir():
+        raise ValueError(
+            "Тендер удалён. Вернуть его можно из корзины на экране «Тендеры»"
+        )
+
+
 def _unique_slug(slug: str) -> str:
     """Слаг, свободного от каталога: ``slug``, ``slug-2``, ``slug-3`` и т. д.
 
@@ -312,6 +320,7 @@ def rename_tender(slug: str, title: str) -> None:
     name = title.strip()
     if not name:
         raise ValueError("Введите название тендера")
+    require_tender(slug)
     folder = tenders_dir() / slug
     path = folder / _INFO_NAME
     _, created = _read_info(path)

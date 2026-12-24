@@ -21,6 +21,7 @@ from tender.workspace import TRASH_SEPARATOR, list_tenders, tenders_dir, trash_d
 __all__ = ["TrashItem", "delete_tender", "edit_count", "list_trash", "restore_tender"]
 
 _INFO_NAME = "info.json"
+_LEFTOVER_NAME = "leftover"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,14 +125,25 @@ def list_trash() -> list[TrashItem]:
 
 
 def restore_tender(name: str) -> str:
-    """Вернуть тендер из корзины на прежнее место; вернуть его слаг."""
+    """Вернуть тендер из корзины на прежнее место; вернуть его слаг.
+
+    Рабочая папка без самого тендера место не занимает: такую могла оставить
+    вкладка, открытая до удаления. Она переезжает в корзину и остаётся там.
+    """
     item = next((item for item in list_trash() if item.name == name), None)
     if item is None:
         raise ValueError("Тендера нет в корзине")
     folder = trash_dir() / name
     moves = [(kept, place) for place, kept in _places(item.slug, folder)]
-    if any(kept.exists() and place.exists() for kept, place in moves):
+    work = work_dir(item.slug)
+    leftover = work.exists() and not (tenders_dir() / item.slug).exists()
+    if any(
+        kept.exists() and place.exists() and not (leftover and place == work)
+        for kept, place in moves
+    ):
         raise ValueError(f"Тендер с папкой «{item.slug}» уже есть, вернуть некуда")
+    if leftover:
+        moves.insert(0, (work, folder / _LEFTOVER_NAME))
     _move_all(moves)
     (folder / _INFO_NAME).unlink()
     if not any(folder.iterdir()):

@@ -17,6 +17,7 @@ from tender.jobs.queue import (
 )
 from tender.ui.state import PROCESSING, go, set_error
 from tender.ui.style import page_title
+from tender.workspace import require_tender
 
 __all__ = ["elapsed", "log_tail", "render", "start_button", "step_states", "worker_warning"]
 
@@ -96,6 +97,7 @@ def step_states(status: JobStatus) -> list[tuple[str, str, str]]:
 def _start(slug: str) -> None:
     """Поставить тендер в очередь; ошибку показать на следующем запуске."""
     try:
+        require_tender(slug)
         submit(slug)
     except ValueError as error:
         set_error(error)

@@ -35,8 +35,10 @@ CONFLICT_TEXT = "Количества в документах расходятс
 _CHANGED_TEXT = "Перечень изменился в другой вкладке. Обновите страницу."
 
 
-def _fields(prefix: str, ident: str, position: Position | None) -> None:
-    """Поля строки: наименование, марка, единица, количество, категория, примечание."""
+def _fields(
+    prefix: str, ident: str, position: Position | None, category: Category | None
+) -> None:
+    """Поля строки; ``position`` заполняет их, ``category`` выбирает категорию."""
     st.text_input(
         "Наименование", value=position.name if position else "", key=f"{prefix}-name-{ident}"
     )
@@ -52,14 +54,13 @@ def _fields(prefix: str, ident: str, position: Position | None) -> None:
         value=format_quantity(position.quantity) if position else "",
         key=f"{prefix}-quantity-{ident}",
     )
-    category, note = st.columns([1, 2])
+    left, note = st.columns([1, 2])
     options = list(CATEGORY_LABELS)
-    current = (position.category if position else None) or DEFAULT_CATEGORY
-    category.selectbox(
+    left.selectbox(
         "Категория",
         options,
         key=f"{prefix}-category-{ident}",
-        index=options.index(current),
+        index=options.index(category or DEFAULT_CATEGORY),
         format_func=CATEGORY_LABELS.__getitem__,
     )
     note.text_input(
@@ -187,7 +188,8 @@ def _insert_dialog(slug: str, anchor: Row | None, above: bool) -> None:
     else:
         st.caption(f"Строка встанет {'выше' if above else 'ниже'} строки «{anchor.position.name}».")
     ident = str(st.session_state.get("table-no", 0))
-    _fields("add", ident, None)
+    # Рядом с оборудованием обычно вставляют оборудование; сменить категорию можно в поле.
+    _fields("add", ident, None, anchor.position.category if anchor else None)
     if not st.button("Добавить", type="primary", key="add-save"):
         return
 
@@ -272,7 +274,7 @@ def render_form(slug: str, row: Row, table_no: int) -> None:
     position = row.position
 
     st.subheader("Правка строки")
-    _fields("edit", row_id, position)
+    _fields("edit", row_id, position, position.category)
 
     if position.qty_conflict:
         st.warning(

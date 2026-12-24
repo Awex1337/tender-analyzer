@@ -279,6 +279,14 @@ def test_saved_row_is_open_without_tick(data_dir: Path) -> None:
     assert (selection["rows"], selection["cells"]) == ([], [[1, "Наименование"]])
 
 
+def test_new_row_takes_category_of_neighbour(data_dir: Path) -> None:
+    """Рядом с оборудованием вставляется оборудование, рядом с материалом — материал."""
+    at = insert(select_row(open_positions(data_dir), 1), "insert-below", "Агрегат")
+    insert(select_row(at, 0), "insert-above", "Лист")
+    added = {item["name"]: item["category"] for item in read_edits(data_dir)["added"]}
+    assert added == {"Агрегат": "equipment", "Лист": "material"}
+
+
 def test_insert_without_name_reports_error(data_dir: Path) -> None:
     """Пустое наименование: ошибка в окне, ничего не записано."""
     at = open_positions(data_dir)

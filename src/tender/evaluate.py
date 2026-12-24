@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
@@ -10,6 +11,7 @@ from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 from tender.normalize import _HOMOGLYPH_TABLE, norm_text, norm_unit, numeric_tokens
 from tender.pdf.layout import fix_mojibake
 from tender.schema import Position, PositionList
+from tender.word_match import NameParts, compare_names, split_name
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
 
@@ -91,12 +93,31 @@ _FIRE_CLASS_RE = re.compile(r"нг\s*(?:\([^)]{1,4}\))?[\s-]*(?:нг)?[\s-]*(fr)
 _OTHER_QTY_RE = re.compile(r"то же количество: ([\d.]+(?:e[+-]?\d+)?) (\S+)")
 
 
+# Сколько слов длинного названия должно найтись в коротком, когда слов поровну не вышло.
+_WORDS_COVERAGE_MIN = 0.5
+
+# Количество, дописанное в конец названия: «название – 2 шт.», «название (2 шт)».
+_QTY_TAIL_RE = re.compile(
+    r"(?:\s*[–—-]\s+|[\s(]+[–—-]?)(\d+(?:[.,]\d+)?)\s*([^\W\d_][^\s()]*)\s*\)?[\s.;]*$"
+)
+
+# Перед числом стоит начало размера или дроби («2 х 5 м», «0 , 1 м»): это не количество.
+_UNFINISHED_NUMBER_RE = re.compile(r"(?:\d\s*[xх×*]|\d\s+[.,])$", re.IGNORECASE)
+
+
 class QuantityMismatch(BaseModel):
     """A matched pair whose quantities disagree."""
 
     gold: Position
     pred: Position
     score: float
+
+
+class WordPair(BaseModel):
+    """Пара, которая сошлась только с точностью до падежа или опечатки."""
+
+    gold: Position
+    pred: Position
 
 
 class EvalReport(BaseModel):
@@ -119,6 +140,8 @@ class EvalReport(BaseModel):
     extra: int
     # Из них найдено по количеству и признаку материала, а не по названию.
     matched_by_quantity: int = 0
+    # Пары, найденные с точностью до падежа и опечатки: их стоит просмотреть глазами.
+    word_pairs: list[WordPair] = Field(default_factory=list)
 
 
 def _position_text(position: Position) -> str:
@@ -312,6 +335,71 @@ def _match(
     return pairs
 
 
+def _words_score(
+    gold: Position, pred: Position, gold_parts: NameParts, pred_parts: NameParts
+) -> float | None:
+    """Оценка пары, где названия отличаются падежом или опечаткой, или ``None``.
+
+    Марки, сечения и числа совпадают точно (:func:`compare_names`). Если слова в обоих
+    названиях одни и те же и отличаются только окончаниями, этого достаточно. Опечатка
+    или лишнее слово прощаются, когда совпали ещё количество и единица.
+    """
+    found = compare_names(gold_parts, pred_parts)
+    if found is None:
+        return None
+    paired = found.same + found.typos
+    # Одно общее слово без марки или размера ничего не доказывает.
+    if paired < 2 and not gold_parts.codes:
+        return None
+    supply = _same_supply(gold, pred)
+    if found.typos or found.unpaired:
+        coverage = paired / (paired + found.unpaired)
+        # Слов с опечаткой не больше, чем верных свидетелей: слов и кодов.
+        witnesses = found.same + len(gold_parts.codes)
+        if not supply or coverage < _WORDS_COVERAGE_MIN or found.typos > witnesses:
+            return None
+    return 100.0 * supply - 10.0 * found.typos - found.unpaired
+
+
+def _name_without_quantity(position: Position) -> str:
+    """Название с маркой без количества в конце, если оно повторяет количество самой строки.
+
+    Другое число или другая единица остаются в названии: это может быть характеристика.
+    """
+    text = f"{position.name} {position.mark or ''}".rstrip()
+    tail = _QTY_TAIL_RE.search(text)
+    if tail is None or position.unit is None:
+        return text
+    rest = text[: tail.start()].rstrip()
+    if not rest or _UNFINISHED_NUMBER_RE.search(rest):
+        return text
+    same_quantity = _quantities_agree(position.quantity, float(tail[1].replace(",", ".")))
+    if not same_quantity or norm_unit(tail[2]) != norm_unit(position.unit):
+        return text
+    return rest
+
+
+def _match_by_words(
+    gold_positions: list[Position],
+    pred_positions: list[Position],
+    pairs: list[tuple[int, int, float]],
+) -> list[tuple[int, int, float]]:
+    """Пары, которые не сошлись по названию из-за падежа или опечатки."""
+    gold_parts = [split_name(_name_without_quantity(p)) for p in gold_positions]
+    pred_parts = [split_name(_name_without_quantity(p)) for p in pred_positions]
+    return _match_rest(
+        gold_positions,
+        pred_positions,
+        pairs,
+        lambda gold_idx, pred_idx: _words_score(
+            gold_positions[gold_idx],
+            pred_positions[pred_idx],
+            gold_parts[gold_idx],
+            pred_parts[pred_idx],
+        ),
+    )
+
+
 def _evidence_text(position: Position, extra: str = "") -> str:
     """Текст позиции для второй ступени: кириллица, единый знак размера и точка в числах."""
     text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''} {extra}"))
@@ -393,15 +481,32 @@ def _match_by_evidence(
     pred_positions: list[Position],
     pairs: list[tuple[int, int, float]],
 ) -> list[tuple[int, int, float]]:
-    """Пары второй ступени среди позиций, которые не сошлись по названию."""
+    """Пары среди позиций, которые не сошлись по названию: по количеству и материалу."""
+    return _match_rest(
+        gold_positions,
+        pred_positions,
+        pairs,
+        lambda gold_idx, pred_idx: _evidence_score(
+            gold_positions[gold_idx], pred_positions[pred_idx]
+        ),
+    )
+
+
+def _match_rest(
+    gold_positions: list[Position],
+    pred_positions: list[Position],
+    pairs: list[tuple[int, int, float]],
+    score_of: Callable[[int, int], float | None],
+) -> list[tuple[int, int, float]]:
+    """Свести один к одному позиции, которых нет в ``pairs``, начиная с лучшей оценки."""
     taken_gold = {gold_idx for gold_idx, _, _ in pairs}
     taken_pred = {pred_idx for _, pred_idx, _ in pairs}
     candidates = sorted(
         (-score, gold_idx, pred_idx)
-        for gold_idx, gold in enumerate(gold_positions)
+        for gold_idx in range(len(gold_positions))
         if gold_idx not in taken_gold
-        for pred_idx, pred in enumerate(pred_positions)
-        if pred_idx not in taken_pred and (score := _evidence_score(gold, pred)) is not None
+        for pred_idx in range(len(pred_positions))
+        if pred_idx not in taken_pred and (score := score_of(gold_idx, pred_idx)) is not None
     )
     found: list[tuple[int, int, float]] = []
     for score, gold_idx, pred_idx in candidates:
@@ -443,10 +548,13 @@ def _ratio(numerator: int, denominator: int) -> float:
 def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> EvalReport:
     """Compare the prediction ``pred`` against the reference estimate ``gold``.
 
-    Сначала позиции сходятся по названию, затем оставшиеся — по количеству и материалу
+    Сначала позиции сходятся по названию, затем оставшиеся — с точностью до падежа и
+    опечатки (:func:`_words_score`), последними — по количеству и материалу
     (:func:`_evidence_score`).
     """
     pairs = _match(gold.positions, pred.positions, threshold)
+    by_words = _match_by_words(gold.positions, pred.positions, pairs)
+    pairs += by_words
     by_evidence = _match_by_evidence(gold.positions, pred.positions, pairs)
     pairs += by_evidence
     matched_gold = {gold_idx for gold_idx, _, _ in pairs}
@@ -515,6 +623,10 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
         category_coverage=_ratio(category_filled, category_comparable),
         extra=pred_count - matched,
         matched_by_quantity=len(by_evidence),
+        word_pairs=[
+            WordPair(gold=gold.positions[gold_idx], pred=pred.positions[pred_idx])
+            for gold_idx, pred_idx, _ in by_words
+        ],
     )
 
 
@@ -582,6 +694,7 @@ def report_markdown(report: EvalReport, max_rows: int | None = 30) -> str:
             ["Позиций в эталоне", str(report.gold_count)],
             ["Позиций в результате", str(report.pred_count)],
             ["Сопоставлено", str(report.matched)],
+            ["— из них с точностью до падежа и опечатки", str(len(report.word_pairs))],
             ["— из них по количеству и материалу", str(report.matched_by_quantity)],
             ["Лишние строки", str(len(report.extras))],
             ["Дубликаты в результате", str(report.pred_duplicates)],
@@ -592,6 +705,22 @@ def report_markdown(report: EvalReport, max_rows: int | None = 30) -> str:
         [_display_name(p), _format_quantity(p.quantity), p.unit or _BLANK]
         for p in positions
     ]
+    # Раздел есть только при таких парах и всегда целиком: его проверяют глазами.
+    if report.word_pairs:
+        lines += _render_table(
+            "Сошлись с точностью до падежа и опечатки",
+            ("Наименование эталона", "Наименование результата", "Количество эталона", "Количество результата"),
+            [
+                [
+                    _display_name(item.gold),
+                    _display_name(item.pred),
+                    _format_quantity(item.gold.quantity),
+                    _format_quantity(item.pred.quantity),
+                ]
+                for item in report.word_pairs
+            ],
+            None,
+        )
     lines += _render_table(
         "Не найдено",
         ("Наименование", "Количество", "Единица"),

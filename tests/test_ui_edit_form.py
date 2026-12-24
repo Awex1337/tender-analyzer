@@ -270,6 +270,15 @@ def test_insert_above_and_below(data_dir: Path) -> None:
     assert names(at)[0] == "Первая"
 
 
+def test_saved_row_is_open_without_tick(data_dir: Path) -> None:
+    """После «Сохранить» строка открыта, но галочки на ней нет: снимать нечего."""
+    at = select_row(open_positions(data_dir), 1)
+    at.button(key="edit-save-0-1").click().run()
+    assert at.text_input(key="edit-name-1-1").value == "Насос"
+    selection = json.loads(at.dataframe[0].proto.selection_default)["selection"]
+    assert (selection["rows"], selection["cells"]) == ([], [[1, "Наименование"]])
+
+
 def test_insert_without_name_reports_error(data_dir: Path) -> None:
     """Пустое наименование: ошибка в окне, ничего не записано."""
     at = open_positions(data_dir)

@@ -188,6 +188,27 @@ def test_click_on_cell_opens_row(app: tuple[AppTest, Path]) -> None:
     assert "edit-name-0-1" not in [field.key for field in at.text_input]
 
 
+def test_nothing_is_chosen_after_last_tick_removed(app: tuple[AppTest, Path]) -> None:
+    """Сняли последнюю галочку: старая ячейка не считается выбором, новая считается."""
+    at, _ = app
+
+    def select(rows: list[int], cells: list[list]) -> None:
+        at.session_state["positions-0"] = {
+            "selection": {"rows": rows, "columns": [], "cells": cells}
+        }
+        at.run()
+        assert not at.exception
+
+    select([2], [[0, "Наименование"]])
+    select([], [[0, "Наименование"]])
+    for _ in range(2):
+        assert at.button(key="danger-rows-delete").disabled
+        assert not any("Выбрано строк" in element.value for element in at.markdown)
+        at.run()
+    select([], [[0, "Марка"]])
+    assert at.text_input(key="edit-name-0-0").value == "Балка"
+
+
 def test_link_to_rejected(app: tuple[AppTest, Path]) -> None:
     """Число отброшенных строк ведёт на экран «Не вошло в перечень»."""
     at, _ = app

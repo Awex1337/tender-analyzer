@@ -217,38 +217,54 @@ def _problems(found: Problems) -> None:
             st.html(f'<div class="ta-name">{title}</div>{lines}')
 
 
-def _opened(table_no: int) -> int | None:
-    """Номер строки, на ячейку которой нажали, если галочек нет."""
-    selection = st.session_state.get(f"positions-{table_no}", {}).get("selection", {})
-    cells = selection.get("cells")
-    return cells[0][0] if cells and not selection.get("rows") else None
+def _clicked(selection: dict, table_no: int) -> int | None:
+    """Номер строки, на ячейку которой нажали; ``None``, если работают галочки.
+
+    Streamlit помнит ячейку и после галочек. Когда последнюю галочку сняли,
+    старая ячейка выбором не считается: иначе «Удалить» убрало бы строку,
+    которую пользователь не выбирал.
+    """
+    cells = [tuple(cell) for cell in selection.get("cells", [])]
+    seen_table, had_rows, ignored = st.session_state.get("table-cell", (None, False, None))
+    if seen_table != table_no:
+        had_rows, ignored = False, None
+    has_rows = bool(selection.get("rows"))
+    if not has_rows:
+        if had_rows:
+            ignored = cells
+        elif cells != ignored:
+            ignored = None
+    st.session_state["table-cell"] = (table_no, has_rows, ignored)
+    return cells[0][0] if cells and not has_rows and cells != ignored else None
 
 
-def _chosen(event: object, visible: list[Row]) -> list[Row]:
-    """Строки с галочками; если их нет — строка, на которую нажали."""
-    numbers = sorted(event.selection.rows) or [cell[0] for cell in event.selection.cells]
-    return [visible[number] for number in numbers if number < len(visible)]
+def _default_selection(visible: list[Row], table_no: int) -> dict:
+    """Строка, которую надо открыть в новой таблице: её только что вставили или исправили.
 
-
-def _default_selection(visible: list[Row], table_no: int) -> dict | None:
-    """Строка, которую надо выбрать в новой таблице: её только что вставили или исправили."""
+    Она открывается как по нажатию, без галочки: если галочку поставить здесь,
+    Streamlit после её снятия сам выбирает первую ячейку таблицы.
+    """
     number, target = st.session_state.get("table-select", (None, None))
-    if number != table_no:
-        return None
     rows = [i for i, row in enumerate(visible) if (row.index, row.added_no) == target]
-    return {"selection": {"rows": rows}}
+    cells = [(rows[0], COLUMNS[0])] if number == table_no and rows else []
+    return {"rows": [], "columns": [], "cells": cells}
 
 
 def _table(visible: list[Row]) -> list[Row]:
     """Таблица отобранных строк; возвращает выбранные."""
     table_no = st.session_state.get("table-no", 0)
-    event = st.dataframe(
-        styled(table_frame(visible), visible, _opened(table_no)),
+    default = _default_selection(visible, table_no)
+    # Выбор берётся до таблицы: строку, на которую нажали, красит сама таблица.
+    state = st.session_state.get(f"positions-{table_no}", {"selection": default})
+    selection = state["selection"]
+    clicked = _clicked(selection, table_no)
+    st.dataframe(
+        styled(table_frame(visible), visible, clicked),
         key=f"positions-{table_no}",
         hide_index=True,
         on_select="rerun",
         selection_mode=["multi-row", "single-cell"],
-        selection_default=_default_selection(visible, table_no),
+        selection_default={"selection": default},
         row_height=_ROW_HEIGHT,
         height=_ROW_HEIGHT * (min(len(visible), _VISIBLE_ROWS) + 1) + 3,
         column_config={
@@ -258,7 +274,8 @@ def _table(visible: list[Row]) -> list[Row]:
             for name in COLUMNS
         },
     )
-    return _chosen(event, visible)
+    numbers = sorted(selection["rows"]) or ([] if clicked is None else [clicked])
+    return [visible[number] for number in numbers if number < len(visible)]
 
 
 def _details(slug: str, row: Row, stale: bool) -> None:

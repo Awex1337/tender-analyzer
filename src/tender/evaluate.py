@@ -96,6 +96,14 @@ _OTHER_QTY_RE = re.compile(r"то же количество: ([\d.]+(?:e[+-]?\d+
 # Сколько слов длинного названия должно найтись в коротком, когда слов поровну не вышло.
 _WORDS_COVERAGE_MIN = 0.5
 
+# Количество, дописанное в конец названия: «название – 2 шт.», «название (2 шт)».
+_QTY_TAIL_RE = re.compile(
+    r"(?:\s*[–—-]\s+|[\s(]+[–—-]?)(\d+(?:[.,]\d+)?)\s*([^\W\d_][^\s()]*)\s*\)?[\s.;]*$"
+)
+
+# Перед числом стоит начало размера или дроби («2 х 5 м», «0 , 1 м»): это не количество.
+_UNFINISHED_NUMBER_RE = re.compile(r"(?:\d\s*[xх×*]|\d\s+[.,])$", re.IGNORECASE)
+
 
 class QuantityMismatch(BaseModel):
     """A matched pair whose quantities disagree."""
@@ -353,14 +361,32 @@ def _words_score(
     return 100.0 * supply - 10.0 * found.typos - found.unpaired
 
 
+def _name_without_quantity(position: Position) -> str:
+    """Название с маркой без количества в конце, если оно повторяет количество самой строки.
+
+    Другое число или другая единица остаются в названии: это может быть характеристика.
+    """
+    text = f"{position.name} {position.mark or ''}".rstrip()
+    tail = _QTY_TAIL_RE.search(text)
+    if tail is None or position.unit is None:
+        return text
+    rest = text[: tail.start()].rstrip()
+    if not rest or _UNFINISHED_NUMBER_RE.search(rest):
+        return text
+    same_quantity = _quantities_agree(position.quantity, float(tail[1].replace(",", ".")))
+    if not same_quantity or norm_unit(tail[2]) != norm_unit(position.unit):
+        return text
+    return rest
+
+
 def _match_by_words(
     gold_positions: list[Position],
     pred_positions: list[Position],
     pairs: list[tuple[int, int, float]],
 ) -> list[tuple[int, int, float]]:
     """Пары, которые не сошлись по названию из-за падежа или опечатки."""
-    gold_parts = [split_name(f"{p.name} {p.mark or ''}") for p in gold_positions]
-    pred_parts = [split_name(f"{p.name} {p.mark or ''}") for p in pred_positions]
+    gold_parts = [split_name(_name_without_quantity(p)) for p in gold_positions]
+    pred_parts = [split_name(_name_without_quantity(p)) for p in pred_positions]
     return _match_rest(
         gold_positions,
         pred_positions,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tender.evaluate import evaluate, report_markdown
+from tender.evaluate import _name_without_quantity, evaluate, report_markdown
 from tender.schema import Position, PositionList
 from tender.word_match import compare_names, is_typo, same_word, split_name
 
@@ -167,3 +167,47 @@ def test_report_lists_every_word_pair() -> None:
     text = report_markdown(report)
     assert "Сошлись с точностью до падежа и опечатки" in text
     assert "| Лоток малый угловой | Угловых малых лотков | 3 | 3 |" in text
+
+
+@pytest.mark.parametrize(
+    ("name", "quantity", "unit", "expected"),
+    [
+        ("Лоток угловой – 2 шт.", 2, "шт", "Лоток угловой"),
+        ("Лоток угловой - 2шт", 2, "шт.", "Лоток угловой"),
+        ("Лоток угловой (2 шт)", 2, "шт", "Лоток угловой"),
+        ("Лоток угловой УЛ-7, 2 к-т.", 2, "компл", "Лоток угловой УЛ-7,"),
+        ("Шнур учебный – 7,5 м", 7.5, "м", "Шнур учебный"),
+    ],
+)
+def test_quantity_at_the_end_is_not_the_name(
+    name: str, quantity: float, unit: str, expected: str
+) -> None:
+    assert _name_without_quantity(_row(name, quantity, unit)) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "quantity", "unit"),
+    [
+        ("Лоток угловой – 2 шт.", 3, "шт"),  # другое число
+        ("Лоток угловой – 2 шт.", 2, "м"),  # другая единица
+        ("Лоток угловой – 2 шт.", None, "шт"),
+        ("Лоток угловой – 2 шт.", 2, None),
+        ("Лоток – 2 шт. угловой", 2, "шт"),  # не в конце
+        ("Реле учебное 24 В", 24, "шт"),
+        ("Автомат учебный 100 А", 100, "шт"),
+        ("Лоток угловой УЛ-2", 2, "шт"),
+        ("Лист учебный 2 х 5 м", 5, "м"),
+        ("Лист учебный 0 , 5 м", 5, "м"),
+        ("Шнур учебный 1,5 м", 5, "м"),
+        ("2 шт.", 2, "шт"),
+    ],
+)
+def test_other_numbers_stay_in_the_name(name: str, quantity: float | None, unit: str | None) -> None:
+    assert _name_without_quantity(_row(name, quantity, unit)) == name
+
+
+def test_position_with_quantity_in_the_name_is_matched() -> None:
+    gold = _row("Лотки малые угловые УЛ – 2 шт.", 2)
+    pred = _row("Угловой лоток малый для учебных щитов УЛ", 2)
+    assert len(_report([gold], [pred]).word_pairs) == 1
+    assert _report([gold.model_copy(update={"quantity": 3.0})], [pred]).matched == 0

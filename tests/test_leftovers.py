@@ -264,6 +264,13 @@ def test_broken_mark_is_recognised() -> None:
     assert [item.row.text[:15] for item in view.check] == ["ПГМ LS- ТР 7х4 "]
 
 
+def test_standard_is_not_a_part_of_name() -> None:
+    """Стандарт в строке не мешает узнать короткое название."""
+    rows = [_row("3 | Штифт | Ш8х20 | шт. / кг | 52 / 0,4 | ГОСТ Р ИСО 1234- 2000")]
+
+    assert len(sort_leftovers(Leftovers(rows=rows), [_position("Штифт", 52, mark="Ш8х20")]).known) == 1
+
+
 def test_same_row_from_two_places_is_one_item() -> None:
     """Повтор строки с другим номером складывается, места видны оба."""
     rows = [_row("1 | Полка | шт. | 4"), _row("8. | Полка | шт. | 4", page=5)]

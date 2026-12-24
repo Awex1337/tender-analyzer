@@ -50,6 +50,9 @@ _ROW_SHARE = 0.4
 _WORD_RE = re.compile(r"[a-zа-яё]{3,}")
 _NUMBER_RE = re.compile(r"\d[\d ]*(?:[.,]\d+)?")
 
+#: Обозначение стандарта названием не считается: в другом томе его часто нет.
+_STANDARD_WORDS = frozenset(norm_text(word) for word in ("гост", "ост", "исо", "iso", "din"))
+
 #: Марка такой длины с цифрой узнаёт позицию сама, даже когда название разорвано.
 _MARK_LENGTH = 6
 
@@ -131,7 +134,8 @@ def plain_text(text: str) -> str:
 
 
 def _stems(text: str) -> set[str]:
-    return {word[:_STEM] for word in _WORD_RE.findall(norm_text(text))}
+    words = _WORD_RE.findall(norm_text(text))
+    return {word[:_STEM] for word in words if word not in _STANDARD_WORDS}
 
 
 def _amounts(text: str) -> set[float]:

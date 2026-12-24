@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from tender.extract.base import LeftGap, LeftRow, LeftSheet, Leftovers, snippet
 from tender.extract.numbering import Numbering, label_of
 from tender.pdf.layout import layout_text
-from tender.pdf.quantity_rows import is_quantity_row, quantity_rows, uncovered
+from tender.pdf.quantity_rows import is_amount, is_quantity_row, quantity_rows, uncovered
 from tender.pdf.row_split import has_quantity
 from tender.pdf.spec_pages import is_foreign_title
 from tender.pdf.table import RawTable, compact
@@ -126,7 +126,10 @@ def lost_in_table(cells: list[str], qty: int | None) -> bool:
         cells: Ячейки строки.
         qty: Индекс графы количества.
     """
-    if qty is None or not 0 <= qty < len(cells) or not has_quantity(cells[qty]):
+    if qty is None or not 0 <= qty < len(cells):
+        return False
+    # «50 / 0,05» при единице «шт. / кг» — тоже количество.
+    if not (has_quantity(cells[qty]) or is_amount(cells[qty])):
         return False
     if len(set(distinct_cells(cells))) < 2:  # заголовок на всю ширину: «220 кВ»
         return False

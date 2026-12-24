@@ -112,6 +112,20 @@ def test_skipped_page_is_accounted(tmp_path: Path) -> None:
     ]
 
 
+def test_double_quantity_on_skipped_page(tmp_path: Path) -> None:
+    """Количество через дробь на пропущенной странице тоже видно."""
+    spec = ["Поз.", "Наименование и техническая характеристика", "Ед. изм.", "Кол."]
+    result = _extract_pdf(
+        tmp_path,
+        [(800, [spec, ["1", "Скоба малая", "шт.", "8"]])],
+        [(800, [_HEADER, ["1", "Полка навесная", "шт. / кг", "50 / 0,05"]])],
+        spec_pages=[1],
+        other_table_pages=[2],
+    )
+
+    assert [row.text for row in result.leftovers.rows] == ["1 | Полка навесная | шт. / кг | 50 / 0,05"]
+
+
 def test_scan_without_ocr_is_unread_sheet(tmp_path: Path) -> None:
     """Скан без распознавания попадает в список непрочитанных листов."""
     result = _extract_pdf(tmp_path, [(800, [_HEADER])], scan_pages=[1])
@@ -167,6 +181,9 @@ def test_xlsx_sheet_without_header(tmp_path: Path) -> None:
     ("cells", "lost"),
     [
         (["1", "", "Полка", "4"], True),
+        (["1", "", "Полка", "50 / 0,05"], True),
+        (["1", "", "Полка", "- / 19"], True),
+        (["1", "", "Полка", "см. лист 3"], False),
         (["1", "", "", "4"], False),
         (["Раздел 2", "Раздел 2", "Раздел 2", "Раздел 2"], False),
         (["1", "", "Полка", ""], False),

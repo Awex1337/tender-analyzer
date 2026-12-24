@@ -15,7 +15,7 @@ from tender.pdf.layout import PageLayout, Rule, Word, group_rows
 from tender.pdf.row_split import has_quantity
 from tender.pdf.table import join_lines
 
-__all__ = ["SheetRow", "is_quantity_row", "is_unit", "quantity_rows", "uncovered"]
+__all__ = ["SheetRow", "is_amount", "is_quantity_row", "is_unit", "quantity_rows", "uncovered"]
 
 #: Единицы закупки. Редкие и похожие на обычные слова («блок», «лист», «узел») сюда не входят.
 _UNIT = (
@@ -90,7 +90,7 @@ def _letters(text: str) -> int:
     return max((len(word) for word in re.findall(r"[^\W\d_]+", text)), default=0)
 
 
-def _is_amount(text: str) -> bool:
+def is_amount(text: str) -> bool:
     """True, когда ячейка — количество без единицы: «12», «1 200», «- / 19»."""
     value = text.strip()
     return bool(_PAIR_RE.fullmatch(value)) or (has_quantity(value) and _letters(value) == 0)
@@ -108,7 +108,7 @@ def is_quantity_row(cells: list[str]) -> bool:
         return False
     # Первая графа — номер строки, количеством она быть не может.
     if any(
-        0 < near < len(cells) and _is_amount(cells[near])
+        0 < near < len(cells) and is_amount(cells[near])
         for index in units
         for near in (index + 1, index - 1)
     ):

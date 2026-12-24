@@ -246,3 +246,46 @@ def test_find_tables_from_pdf(tmp_path: Path) -> None:
     assert table.roles == {"name": 0, "unit": 1, "qty": 2}
     assert table.rows == [["Кабель", "шт", "10"], ["Гайка", "шт", "4"]]
     assert table.caption == "Спецификация демонтируемого оборудования"
+
+
+def test_stacked_tables_with_shared_lines_are_read_once() -> None:
+    """Верхняя таблица кончается у шапки нижней: её строки во второй раз не читаются."""
+
+    def table(top: float, *rows: tuple[str, str, str]) -> list[Word]:
+        lines = [("Наименование", "Ед. изм.", "Кол-во"), *rows]
+        return [
+            word(text, x0, x0 + 45.0, top + 20.0 * number, top + 20.0 * number + 10.0)
+            for number, line in enumerate(lines)
+            for x0, text in zip((50.0, 270.0, 340.0), line, strict=True)
+        ]
+
+    sheet = layout(
+        table(50.0, ("Болт", "шт", "10"), ("Шайба", "шт", "20"))
+        + table(110.0, ("Гайка", "шт", "4"), ("Винт", "шт", "6")),
+        h_rules=[h_rule(top) for top in (45.0, 65.0, 85.0, 105.0, 125.0, 145.0, 165.0)],
+        v_rules=[v_rule(x, 45.0, 165.0) for x in (40.0, 260.0, 330.0, 560.0)],
+    )
+
+    upper, lower = find_tables(sheet)
+
+    assert upper.rows == [["Болт", "шт", "10"], ["Шайба", "шт", "20"]]
+    assert lower.rows == [["Гайка", "шт", "4"], ["Винт", "шт", "6"]]
+
+
+def test_stacked_tables_without_lines_are_read_once() -> None:
+    """То же без линий: таблицы стоят вплотную, разрыва между ними нет."""
+
+    def row(top: float, name: str, qty: str) -> list[Word]:
+        return [word(name, 50.0, 150.0, top, top + 10.0), word(qty, 210.0, 250.0, top, top + 10.0)]
+
+    sheet = layout(
+        row(50.0, "Наименование", "Кол-во")
+        + row(75.0, "Болт", "10")
+        + row(110.0, "Наименование", "Кол-во")
+        + row(135.0, "Гайка", "4")
+    )
+
+    upper, lower = find_tables(sheet)
+
+    assert upper.rows == [["Болт", "10"]]
+    assert lower.rows == [["Гайка", "4"]]

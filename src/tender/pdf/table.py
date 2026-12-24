@@ -758,7 +758,6 @@ def _area_bottom(
     layout: PageLayout,
     header_bottom: float,
     v_rules: list[Rule],
-    headers: list[TableFrame],
     x0: float,
     x1: float,
 ) -> float:
@@ -766,14 +765,13 @@ def _area_bottom(
 
     С вертикальными линиями область доходит до самого низа этих линий; без них — до
     разрыва между соседними строками текста больше :data:`_ROW_GAP`. В любом случае
-    область не опускается ниже ``stamp_top`` и ниже следующего заголовка в той же
-    полосе по x.
+    область не опускается ниже ``stamp_top``. По следующей шапке её обрезает
+    :func:`_end_at_next_header`, когда найдены все шапки листа.
 
     Args:
         layout: Разметка листа.
         header_bottom: Нижняя граница заголовка.
         v_rules: Вертикальные линии, пересекающие полосу заголовка.
-        headers: Рамки всех заголовков листа.
         x0: Левая граница области.
         x1: Правая граница области.
 
@@ -792,16 +790,26 @@ def _area_bottom(
     stamp_overlaps = stamp_left is None or stamp_left < x1
     if layout.stamp_top is not None and layout.stamp_top > header_bottom and stamp_overlaps:
         bottom = min(bottom, layout.stamp_top)
-
-    for other in headers:
-        if not other.columns:
-            continue
-        if other.header_bottom <= header_bottom:
-            continue
-        if other.columns[-1][0] >= x1 or other.columns[0][1] <= x0:
-            continue
-        bottom = min(bottom, other.header_bottom)
     return bottom
+
+
+def _end_at_next_header(headers: list[TableFrame]) -> None:
+    """Обрезать таблицы по шапке следующей таблицы, стоящей ниже в той же полосе по x.
+
+    Вертикальные линии двух таблиц часто общие, и без обрезки строки нижней
+    таблицы попали бы и в верхнюю.
+
+    Args:
+        headers: Рамки всех заголовков листа; область меняется на месте.
+    """
+    for frame in headers:
+        x0, x1, top, bottom = frame.area
+        below = [
+            other.area[2]
+            for other in headers
+            if other.area[2] >= frame.header_bottom and other.area[0] < x1 and other.area[1] > x0
+        ]
+        frame.area = (x0, x1, top, min([bottom, *below]))
 
 
 def _text_bottom(layout: PageLayout, header_bottom: float, x0: float, x1: float) -> float:
@@ -900,7 +908,7 @@ def _frame_of(
     if len(roles) < _MIN_ROLES:
         return None
 
-    bottom = _area_bottom(layout, header_bottom, v_rules, headers, x0, x1)
+    bottom = _area_bottom(layout, header_bottom, v_rules, x0, x1)
 
     return TableFrame(
         page=layout.number,
@@ -955,6 +963,7 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
         headers.append(frame)
 
     headers.sort(key=lambda item: (item.header_bottom, item.columns[0][0] if item.columns else 0.0))
+    _end_at_next_header(headers)
     return headers
 
 

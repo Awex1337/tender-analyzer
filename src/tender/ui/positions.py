@@ -1,166 +1,162 @@
-"""Экран «Перечень»: таблица позиций, фильтры и выбор строки.
+"""Экран «Перечень»: таблица позиций, отбор, правка и выгрузка.
 
-Таблица собирается из ``result.json`` и правок пользователя; цвет строки
-подсвечивает расхождение количеств, спорность и оборудование Заказчика.
-Выбор строки показывает её источник и форму правки; ниже — добавление новой
-строки и подготовка книги перечня к скачиванию.
+Таблица собирается из ``result.json`` и правок пользователя. Строки отмечаются
+галочками или нажатием на ячейку; действия с ними стоят над таблицей, под ней —
+форма правки и место в документе, откуда строка взята.
 """
 
 from __future__ import annotations
 
+import html
 import json
-from tender.safe_store import check_ready
+
 import pandas as pd
 import streamlit as st
 
 from tender.config import work_dir
 from tender.edited_export import build_edited_xlsx
 from tender.edits import Edits, open_edits, transfer_saved
-from tender.review import (
-    check_reasons,
-    first_source,
-    name_with_mark,
-    needs_check,
-    source_place,
-    unit_or_dash,
-)
-from tender.ui.edit_form import render_add, render_form
-from tender.ui.rows import build_rows, filter_rows, format_quantity, row_color, row_mark
+from tender.problems import Problems, find_problems
+from tender.review import check_reasons, first_source, needs_check, note_text, source_place, unit_or_dash
+from tender.safe_store import check_ready
+from tender.schema import Position
+from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
+from tender.ui.edit_store import bump, update_journal
+from tender.ui.extra import rejected_rows
+from tender.ui.rows import Row, build_rows, filter_rows, format_quantity, row_color, row_mark
 from tender.ui.source_view import render_source
-from tender.ui.state import set_error
-from tender.schema import Category, Position
+from tender.ui.state import REJECTED, go, set_error
+from tender.ui.style import page_title
 
-__all__ = ["CATEGORY_LABELS", "bump", "table_frame", "styled", "render"]
+__all__ = ["render", "styled", "table_frame"]
 
-# Подписи категорий позиций в фильтре и в таблице.
-CATEGORY_LABELS: dict[Category, str] = {
-    Category.EQUIPMENT: "Оборудование",
-    Category.MATERIAL: "Материал",
-}
-
-# Порядок и названия столбцов таблицы перечня.
+# Порядок и названия столбцов таблицы перечня; после «Проверить» — сведения, видные при прокрутке.
 COLUMNS: tuple[str, ...] = (
-    "№",
     "Наименование",
+    "Марка",
     "Ед.",
     "Кол-во",
-    "Что проверить",
+    "Проверить",
+    "Правка",
     "Категория",
     "Группа",
     "Примечание",
     "Источник",
-    "Правка",
 )
 
-# Цвет текста на подсвеченной строке: тёмный, чтобы читаться и в тёмной теме.
-TEXT_COLOR = "#212529"
+# Ширина столбцов в точках.
+_WIDTHS: dict[str, int] = {
+    "Наименование": 300,
+    "Марка": 150,
+    "Ед.": 60,
+    "Кол-во": 80,
+    "Проверить": 260,
+    "Правка": 100,
+    "Категория": 120,
+}
 
-# MIME-тип книги Excel и имя файла выгрузки.
+# Высота строки таблицы и сколько строк видно без прокрутки.
+_ROW_HEIGHT = 38
+_VISIBLE_ROWS = 14
+
+# Фон строки, на ячейку которой нажали: галочкой её Streamlit не отмечает.
+_OPENED_COLOR = "#263a5e"
+
+# MIME-тип книги Excel.
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-# Предупреждение о неперенесённых правках и подсказка о сборке книги.
+# Предупреждение о неперенесённых правках.
 LOST_TEXT = "Проверьте перенос. Изменилась строка или нет однозначной пары. История правок: "
-PREPARE_HINT = "Книга собрана: можно скачать."
+
+# Что показать, если модель при обработке не работала.
+_LLM_TEXTS = {
+    "none": "Обработка шла без модели: часть позиций и категорий могла определиться хуже.",
+    "broken": "Связь с моделью прерывалась: часть позиций и категорий могла определиться хуже.",
+}
 
 
-def bump() -> None:
-    """Сменить номер таблицы: новый ключ виджета сбрасывает выбор строки."""
-    st.session_state["table-no"] = st.session_state.get("table-no", 0) + 1
+def _sentence(text: str) -> str:
+    """Текст с заглавной буквы."""
+    return text[:1].upper() + text[1:]
 
 
-def table_frame(rows: list) -> pd.DataFrame:
+def table_frame(rows: list[Row]) -> pd.DataFrame:
     """Таблица перечня из строк главного экрана; пропуски заменяются пустой строкой."""
-    data: dict[str, list[str]] = {name: [] for name in COLUMNS}
-    for number, row in enumerate(rows, start=1):
-        position = row.position
-        data["№"].append(str(number))
-        data["Наименование"].append(name_with_mark(position))
-        data["Ед."].append(unit_or_dash(position))
-        data["Кол-во"].append(format_quantity(position.quantity))
-        data["Что проверить"].append("; ".join(check_reasons(position)))
-        data["Категория"].append(CATEGORY_LABELS.get(position.category, ""))
-        data["Группа"].append(position.group or "")
-        data["Примечание"].append(position.note or "")
-        data["Источник"].append(source_place(first_source(position)))
-        data["Правка"].append(row_mark(row))
-    return pd.DataFrame(data, columns=list(COLUMNS))
+    return pd.DataFrame(
+        [
+            (
+                row.position.name,
+                row.position.mark or "",
+                unit_or_dash(row.position),
+                format_quantity(row.position.quantity),
+                _sentence("; ".join(check_reasons(row.position))),
+                _sentence(row_mark(row)),
+                CATEGORY_LABELS.get(row.position.category, ""),
+                row.position.group or "",
+                note_text(row.position),
+                source_place(first_source(row.position)),
+            )
+            for row in rows
+        ],
+        columns=list(COLUMNS),
+    )
 
 
-def styled(frame: pd.DataFrame, rows: list) -> pd.Styler:
-    """Подсветка строк таблицы цветом признака позиции."""
-    colors: list[str | None] = [row_color(row) for row in rows]
+def styled(frame: pd.DataFrame, rows: list[Row], opened: int | None = None) -> pd.Styler:
+    """Цвет причины проверки; строка Заказчика серая целиком, открытая — на синем фоне."""
 
     def paint(series: pd.Series) -> list[str]:
-        number = series.name
-        if not isinstance(number, int) or not 0 <= number < len(colors):
-            return [""] * len(series)
-        color = colors[number]
-        if color is None:
-            return [""] * len(series)
-        return [f"background-color: {color}; color: {TEXT_COLOR}"] * len(series)
+        row = rows[series.name]
+        base = f"background-color: {_OPENED_COLOR};" if series.name == opened else ""
+        color = row_color(row)
+        whole = not needs_check(row.position)
+        return [
+            f"{base}color: {color}" if color and (whole or column == "Проверить") else base
+            for column in series.index
+        ]
 
     return frame.style.apply(paint, axis=1)
 
 
-def _filters(slug: str, positions: list[Position]) -> tuple[bool, object | None, object | None, str]:
-    """Виджеты отбора в четыре колонки и их текущие значения.
+def _filters(slug: str, positions: list[Position]) -> list[object]:
+    """Поля отбора: только спорные, категория, группа, текст.
 
-    Каждый виджет сбрасывает номер таблицы через ``bump``, поэтому выбор
+    Каждое поле сбрасывает номер таблицы через ``bump``, поэтому выбор
     строки не остаётся от прошлых условий отбора.
     """
-    cols = st.columns(4)
-    with cols[0]:
-        only_check: bool = bool(
-            st.toggle("Только требующие проверки", key="filter-check", on_change=bump)
-        )
-    with cols[1]:
-        category: object | None = st.selectbox(
+    text, category, group, check = st.columns([3, 2, 2, 2.4], vertical_alignment="bottom")
+    groups = sorted({position.group for position in positions if position.group})
+    return [
+        check.checkbox("Только требующие проверки", key="filter-check", on_change=bump),
+        category.selectbox(
             "Категория",
-            [None, Category.EQUIPMENT, Category.MATERIAL],
+            ["", *CATEGORY_LABELS],
             key="filter-category",
-            format_func=lambda value: "все" if value is None else CATEGORY_LABELS[value],
+            format_func=lambda value: CATEGORY_LABELS.get(value, "Все"),
             on_change=bump,
         )
-    with cols[2]:
-        groups = sorted({position.group for position in positions if position.group})
-        group: object | None = st.selectbox(
+        or None,
+        group.selectbox(
             "Группа",
-            [None, *groups],
+            ["", *groups],
             key=f"filter-group-{slug}",
-            format_func=lambda value: "все" if value is None else value,
+            format_func=lambda value: value or "Все",
             on_change=bump,
         )
-    with cols[3]:
-        text: str = str(st.text_input("Поиск", key="filter-text", on_change=bump))
-    return only_check, category, group, text
+        or None,
+        text.text_input("Поиск по названию и марке", key="filter-text", on_change=bump),
+    ]
 
 
 def _transfer(slug: str) -> None:
-    """Перенести сохранённые правки на заново собранный перечень.
-
-    Неперенесённые строки запоминаются по наименованию, чтобы показать их
-    предупреждением при следующем запуске.
-    """
+    """Перенести сохранённые правки на заново собранный перечень."""
     try:
         transfer_saved(work_dir(slug))
     except (ValueError, OSError) as error:
         set_error(error)
         return
+    update_journal(slug)
     bump()
-
-
-def _prepare(slug: str, signature: str) -> None:
-    """Собрать книгу перечня и запомнить её вместе с подписью правок.
-
-    Подпись входит в ключ кэша: после любой новой правки кнопка скачивания
-    исчезает, пока книга не будет собрана заново.
-    """
-    try:
-        data = build_edited_xlsx(slug)
-    except (ValueError, OSError) as error:
-        set_error(error)
-        return
-    st.session_state["xlsx"] = (signature, data)
 
 
 def _lost_warning(slug: str) -> None:
@@ -175,61 +171,111 @@ def _lost_warning(slug: str) -> None:
                 st.json(rows)
 
 
-def _download(slug: str, signature: str) -> None:
-    """Кнопка скачивания книги, если она собрана для текущих правок."""
+def _download(slug: str, edits: Edits) -> None:
+    """Кнопка скачивания книги; книга собирается заново только после правки."""
+    signature = (slug, edits.base, edits.model_dump_json())
     saved = st.session_state.get("xlsx")
-    if not isinstance(saved, tuple) or len(saved) != 2:
-        return
-    current, data = saved
-    if current != signature:
-        return
+    if saved is None or saved[0] != signature:
+        try:
+            saved = (signature, build_edited_xlsx(slug))
+        except (ValueError, OSError) as error:
+            st.error(str(error))
+            return
+        st.session_state["xlsx"] = saved
     st.download_button(
         "Скачать xlsx",
-        data,
+        saved[1],
         file_name=f"{slug}.xlsx",
         mime=XLSX_MIME,
         key="download-xlsx",
+        type="primary",
+        on_click="ignore",
     )
-    st.caption(PREPARE_HINT)
 
 
-def _render_details(slug: str, selected: object, table_no: int, stale: bool) -> None:
-    """Карточка выбранной строки: слева форма правки, справа источник позиции."""
-    left, right = st.columns(2)
-    with left:
+def _problems(found: Problems) -> None:
+    """Сводка над перечнем: из каких документов ничего не взято и как работала модель."""
+    if found.llm != "ok":
+        st.warning(_LLM_TEXTS[found.llm])
+    parts = [
+        ("не прочитано", "Не прочитаны", found.unread),
+        ("прочитано, но позиций нет", "Прочитаны, но позиций в них не нашлось", found.empty),
+        ("пропущено как копии", "Пропущены: это копии других документов", found.copies),
+    ]
+    counts = [f"{short} {len(items)}" for short, _, items in parts if items]
+    if not counts:
+        return
+    with st.expander(f"Документы, из которых ничего не взято: {', '.join(counts)}"):
+        for _, title, items in parts:
+            if not items:
+                continue
+            lines = "".join(
+                f'<div class="ta-file">{html.escape(path)}'
+                f'<span class="ta-muted">{html.escape(f": {note}" if note else "")}</span></div>'
+                for path, note in items
+            )
+            st.html(f'<div class="ta-name">{title}</div>{lines}')
+
+
+def _opened(table_no: int) -> int | None:
+    """Номер строки, на ячейку которой нажали, если галочек нет."""
+    selection = st.session_state.get(f"positions-{table_no}", {}).get("selection", {})
+    cells = selection.get("cells")
+    return cells[0][0] if cells and not selection.get("rows") else None
+
+
+def _chosen(event: object, visible: list[Row]) -> list[Row]:
+    """Строки с галочками; если их нет — строка, на которую нажали."""
+    numbers = sorted(event.selection.rows) or [cell[0] for cell in event.selection.cells]
+    return [visible[number] for number in numbers if number < len(visible)]
+
+
+def _default_selection(visible: list[Row], table_no: int) -> dict | None:
+    """Строка, которую надо выбрать в новой таблице: её только что вставили или исправили."""
+    number, target = st.session_state.get("table-select", (None, None))
+    if number != table_no:
+        return None
+    rows = [i for i, row in enumerate(visible) if (row.index, row.added_no) == target]
+    return {"selection": {"rows": rows}}
+
+
+def _table(visible: list[Row]) -> list[Row]:
+    """Таблица отобранных строк; возвращает выбранные."""
+    table_no = st.session_state.get("table-no", 0)
+    event = st.dataframe(
+        styled(table_frame(visible), visible, _opened(table_no)),
+        key=f"positions-{table_no}",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode=["multi-row", "single-cell"],
+        selection_default=_default_selection(visible, table_no),
+        row_height=_ROW_HEIGHT,
+        height=_ROW_HEIGHT * (min(len(visible), _VISIBLE_ROWS) + 1) + 3,
+        column_config={
+            name: st.column_config.TextColumn(
+                width=_WIDTHS.get(name), alignment="right" if name == "Кол-во" else None
+            )
+            for name in COLUMNS
+        },
+    )
+    return _chosen(event, visible)
+
+
+def _details(slug: str, row: Row, stale: bool) -> None:
+    """Карточки выбранной строки: слева форма правки, справа источник позиции."""
+    left, right = st.columns([3, 2])
+    with left.container(border=True, key="table-edit"):
         if stale:
             st.info("Сначала перенесите правки.")
         else:
-            render_form(slug, selected, table_no, bump)
-    with right:
-        render_source(slug, selected.position)
-
-
-def _table(slug: str, visible: list, stale: bool) -> None:
-    """Таблица отобранных строк и карточка выбранной строки."""
-    frame = styled(table_frame(visible), visible)
-    event = st.dataframe(
-        frame,
-        key=f"positions-{st.session_state.get('table-no', 0)}",
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-    )
-
-    selected = None
-    for number in event.selection.rows:
-        if number < len(visible):
-            selected = visible[number]
-            break
-    if selected is None:
-        st.caption("Выберите строку, чтобы увидеть источник и исправить её.")
-    else:
-        _render_details(slug, selected, st.session_state.get("table-no", 0), stale)
+            render_form(slug, row, st.session_state.get("table-no", 0))
+    with right.container(border=True, key="table-source"):
+        render_source(slug, row.position)
 
 
 def render(slug: str | None) -> None:
-    """Таблица перечня тендера ``slug``, фильтры и выбор строки."""
-    st.header("Перечень")
+    """Перечень тендера ``slug``: сводка, отбор, таблица и правка строки."""
+    title = page_title("Перечень", "positions")
     if not slug or not (work_dir(slug) / "result.json").is_file():
         st.info("Перечня ещё нет: сначала обработайте тендер.")
         return
@@ -240,40 +286,41 @@ def render(slug: str | None) -> None:
 
     try:
         check_ready(work_dir(slug), for_export=True)
-        positions, edits, stale = open_edits(work_dir(slug))
+        positions, saved, stale = open_edits(work_dir(slug))
     except ValueError as error:
         st.warning(str(error))
         return
+    edits = Edits(base=saved.base) if stale else saved
+    rows = build_rows(positions, edits)
+    checked = sum(needs_check(row.position) for row in rows)
+    with st.container(horizontal=True, vertical_alignment="center", key="positions-summary"):
+        st.markdown(f"Позиций {len(rows)}, проверить {checked}.", width="content")
+        st.button(
+            f"Не вошло в перечень: {len(rejected_rows(work_dir(slug)))}",
+            key="link-rejected",
+            type="tertiary",
+            on_click=go,
+            args=(REJECTED,),
+        )
+
     if stale:
         st.warning("Перечень собран заново, правки относятся к прежней сборке.")
-        st.button(
-            "Перенести правки",
-            key="transfer-edits",
-            on_click=_transfer,
-            args=(slug,),
-        )
-        edits = Edits(base=edits.base)
-    _lost_warning(slug)
-
-    rows = build_rows(positions, edits)
-    checked = sum(1 for row in rows if needs_check(row.position))
-    st.write(f"Позиций {len(rows)}, проверить {checked}")
-
-    only_check, category, group, text = _filters(slug, positions)
-    visible = filter_rows(rows, only_check, category, group, text)
-
-    if not visible:
-        st.info("Нет строк по этим условиям.")
+        st.button("Перенести правки", key="transfer-edits", on_click=_transfer, args=(slug,))
     else:
-        _table(slug, visible, stale)
+        with title:
+            _download(slug, edits)
+    _lost_warning(slug)
+    _problems(find_problems(slug))
 
-    if not stale:
-        render_add(slug, st.session_state.get("table-no", 0), bump)
-        signature = (slug, edits.base, edits.model_dump_json())
-        st.button(
-            "Подготовить xlsx",
-            key="prepare-xlsx",
-            on_click=_prepare,
-            args=(slug, signature),
-        )
-        _download(slug, signature)
+    visible = filter_rows(rows, *_filters(slug, positions))
+    # Действия стоят над таблицей, а выбранные строки известны только после неё.
+    toolbar = st.container()
+    chosen: list[Row] = []
+    if visible:
+        chosen = _table(visible)
+    else:
+        st.info("Нет строк по этим условиям.")
+    with toolbar:
+        render_toolbar(slug, chosen, edits, stale=stale)
+    if len(chosen) == 1:
+        _details(slug, chosen[0], stale)

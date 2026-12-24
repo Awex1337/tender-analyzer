@@ -121,13 +121,13 @@ def test_build_rows_keeps_order_and_skips_deleted() -> None:
 def test_row_color_priority() -> None:
     """Расхождение количеств важнее спорности, спорность важнее Заказчика."""
     conflict = Row(index=0, added_no=None, position=make_position(qty_conflict=True, confidence=0.1))
-    assert row_color(conflict) == "#ffe3e3"
+    assert row_color(conflict) == "#ff8f85"
 
     weak = Row(index=0, added_no=None, position=make_position(confidence=0.1))
-    assert row_color(weak) == "#fff3bf"
+    assert row_color(weak) == "#f7d98b"
 
     customer = Row(index=0, added_no=None, position=make_position(customer_supplied=True))
-    assert row_color(customer) == "#e9ecef"
+    assert row_color(customer) == "#b3aea0"
 
     plain = Row(index=0, added_no=None, position=make_position())
     assert row_color(plain) is None

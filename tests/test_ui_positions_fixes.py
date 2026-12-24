@@ -1,4 +1,4 @@
-"""Проверки экрана «Перечень»: подпись книги и действия при пустом отборе."""
+"""Проверка экрана «Перечень»: действия при пустом отборе."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from tender.schema import Position, PositionList, save_positions
 
 SLUG = "t"
 
-PREPARE_HINT = "Книга собрана: можно скачать."
 NO_ROWS_TEXT = "Нет строк по этим условиям."
 
 
@@ -39,16 +38,6 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _buttons(at: AppTest, key: str) -> list:
-    """Кнопки приложения с ключом ``key``; пустой список, если их нет."""
-    return [button for button in at.button if button.key == key]
-
-
-def _download_buttons(at: AppTest, key: str) -> list:
-    """Кнопки скачивания приложения с ключом ``key``; пустой список, если их нет."""
-    return [button for button in at.get("download_button") if button.key == key]
-
-
 def _screen(data_dir: Path) -> AppTest:
     """Приложение на экране «Перечень» с выбранным тендером ``SLUG``."""
     at = AppTest.from_file(
@@ -62,30 +51,12 @@ def _screen(data_dir: Path) -> AppTest:
     return at
 
 
-def test_hint_follows_download_button(data_dir: Path) -> None:
-    """Подпись книги видна только вместе с кнопкой скачивания."""
-    at = _screen(data_dir)
-
-    at.button(key="prepare-xlsx").click().run()
-    assert not at.exception
-    assert not at.error
-    assert len(_download_buttons(at, "download-xlsx")) == 1
-    assert PREPARE_HINT in at.caption.values
-
-    at.text_input(key="add-name-0").set_value("Новая")
-    at.button(key="add-save-0").click().run()
-    assert not at.exception
-    assert not at.error
-    assert _download_buttons(at, "download-xlsx") == []
-    assert PREPARE_HINT not in at.caption.values
-
-
-def test_add_and_prepare_without_visible_rows(data_dir: Path) -> None:
-    """Добавление строки и подготовка книги работают при пустом отборе."""
+def test_add_and_download_without_visible_rows(data_dir: Path) -> None:
+    """Добавить строку и скачать книгу можно и при пустом отборе."""
     at = _screen(data_dir)
 
     at.text_input(key="filter-text").set_value("ййййй").run()
     assert not at.exception
     assert NO_ROWS_TEXT in at.info.values
-    assert len(_buttons(at, "prepare-xlsx")) == 1
-    assert [button for button in at.button if button.key.startswith("add-save-")]
+    assert [button.key for button in at.download_button] == ["download-xlsx"]
+    assert not at.button(key="insert-end").disabled

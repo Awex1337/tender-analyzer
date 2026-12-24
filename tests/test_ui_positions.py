@@ -9,22 +9,23 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import tender.ui
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory
 from tender.schema import Category, Position, PositionList, save_positions
 
 _SLUG = "test"
 
 # Ожидаемый порядок столбцов таблицы перечня.
 COLUMNS: tuple[str, ...] = (
-    "№",
     "Наименование",
+    "Марка",
     "Ед.",
     "Кол-во",
-    "Что проверить",
+    "Проверить",
+    "Правка",
     "Категория",
     "Группа",
     "Примечание",
     "Источник",
-    "Правка",
 )
 
 # Сообщение, когда перечень ещё не собран.
@@ -117,16 +118,21 @@ def test_shows_count_and_table(app: tuple[AppTest, Path]) -> None:
     assert len(frame) == 4
     assert tuple(frame.columns) == COLUMNS
     assert frame["Наименование"].tolist() == [
-        "Балка Б1",
+        "Балка",
         "Кабель",
         "Насос",
         "Лист стальной",
+    ]
+    assert frame["Марка"].tolist() == ["Б1", "", "", ""]
+    assert frame["Проверить"].tolist()[:2] == [
+        "Количества в документах расходятся",
+        "Прочитано со скана",
     ]
     assert frame["Ед."].tolist() == ["т", "м", "шт", "т"]
     assert frame["Кол-во"].tolist() == ["1,5", "120", "2", "3"]
     assert frame["Категория"].tolist() == ["Материал", "Материал", "Оборудование", "Материал"]
     assert frame["Группа"].tolist() == ["Металл", "Электрика", "Оборудование", "Металл"]
-    assert frame["Примечание"].tolist() == ["", "", "поставка Заказчика", ""]
+    assert frame["Примечание"].tolist() == ["", "", "поставка Заказчика; оборудование Заказчика", ""]
 
 
 def test_check_filter_leaves_two_rows(app: tuple[AppTest, Path]) -> None:
@@ -134,7 +140,7 @@ def test_check_filter_leaves_two_rows(app: tuple[AppTest, Path]) -> None:
     at, _ = app
     before = at.session_state.get("table-no", 0)
 
-    at.toggle(key="filter-check").set_value(True).run()
+    at.checkbox(key="filter-check").check().run()
     assert not at.exception
     assert len(at.dataframe[0].value) == 2
     assert at.session_state["table-no"] == before + 1
@@ -160,9 +166,48 @@ def test_selection_shows_source_panel(app: tuple[AppTest, Path]) -> None:
     assert not at.exception
     assert [element.value for element in at.subheader] == [
         "Правка строки",
-        "Откуда взято",
+        "Откуда взята",
     ]
     assert any("Источника нет" in element.value for element in at.info)
+
+
+def test_click_on_cell_opens_row(app: tuple[AppTest, Path]) -> None:
+    """Нажатие на ячейку открывает строку; если есть галочки, выбраны они."""
+    at, _ = app
+    at.session_state["positions-0"] = {
+        "selection": {"rows": [], "columns": [], "cells": [[1, "Марка"]]}
+    }
+    at.run()
+    assert at.text_input(key="edit-name-0-1").value == "Кабель"
+    at.session_state["positions-0"] = {
+        "selection": {"rows": [0, 2], "columns": [], "cells": [[1, "Марка"]]}
+    }
+    at.run()
+    assert not at.exception
+    assert any("Выбрано строк: 2" in element.value for element in at.markdown)
+    assert "edit-name-0-1" not in [field.key for field in at.text_input]
+
+
+def test_link_to_rejected(app: tuple[AppTest, Path]) -> None:
+    """Число отброшенных строк ведёт на экран «Не вошло в перечень»."""
+    at, _ = app
+    button = at.button(key="link-rejected")
+    assert button.label == "Не вошло в перечень: 0"
+    button.click().run()
+    assert at.header[0].value == "Не вошло в перечень"
+
+
+def test_problems_summary(app: tuple[AppTest, Path]) -> None:
+    """Над перечнем видно, какие документы не прочитаны."""
+    at, work = app
+    documents = [
+        DocumentRecord(path="чертёж.dwg", ext=".dwg", size=1, sha256="1",
+                       doc_type=DocType.SPEC_DRAWING, relevant=True),
+    ]
+    save_inventory(Inventory(tender=_SLUG, created_at="2026-01-01T00:00:00", documents=documents), work / "inventory.json")
+    at.run()
+    assert not at.exception
+    assert "не прочитано 1" in at.expander[0].label
 
 
 def test_without_result_shows_info(

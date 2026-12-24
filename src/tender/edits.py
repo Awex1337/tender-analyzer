@@ -15,12 +15,13 @@ from uuid import uuid4
 from tender.safe_store import check_ready, publish
 from pathlib import Path
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from tender.schema import Position, PositionList, RejectedPosition, SourceRef, load_positions
 
 __all__ = [
     "DELETED_REASON",
+    "AddedPosition",
     "RowEdit",
     "Edits",
     "position_key",
@@ -30,6 +31,9 @@ __all__ = [
     "load_edits",
     "save_edits",
     "set_row",
+    "delete_rows",
+    "insert_position",
+    "row_order",
     "applied",
     "final_positions",
     "open_edits",
@@ -49,13 +53,48 @@ class RowEdit(BaseModel):
     deleted: bool = False
 
 
+class AddedPosition(Position):
+    """Строка, которой нет в собранном перечне: вписана вручную или возвращена из отброшенных.
+
+    Attributes:
+        after_row: Номер строки собранного перечня, после которой стоит эта;
+            ``-1`` — перед первой, ``None`` — в самом конце. Несколько строк с
+            одним местом идут по порядку в ``Edits.added``.
+        deleted: Строку удалили; она остаётся в правках, чтобы её можно было вернуть.
+        origin: Отброшенная позиция, если строку вернули из «Не вошло в перечень».
+    """
+
+    after_row: int | None = None
+    deleted: bool = False
+    origin: Position | None = None
+
+    @classmethod
+    def of(cls, position: Position, **extra: object) -> AddedPosition:
+        """Добавленная строка из обычной позиции."""
+        return cls.model_validate({**position.model_dump(), **extra})
+
+    def plain(self) -> Position:
+        """Обычная позиция без сведений о месте и удалении."""
+        return Position.model_validate(self.model_dump(include=set(Position.model_fields)))
+
+
 class Edits(BaseModel):
     """Все правки пользователя к одному собранному перечню."""
 
     base: str
     _revision: tuple[bytes | None] | None = PrivateAttr(default=None)
     rows: list[RowEdit] = Field(default_factory=list)
-    added: list[Position] = Field(default_factory=list)
+    added: list[AddedPosition] = Field(default_factory=list)
+
+    @field_validator("added", mode="before")
+    @classmethod
+    def _wrap_positions(cls, value: object) -> object:
+        """Обычные позиции становятся добавленными строками в конце перечня."""
+        if not isinstance(value, list):
+            return value
+        return [
+            AddedPosition.of(item) if type(item) is Position else item for item in value
+        ]
 
 
 def result_version(path: str | Path) -> str:
@@ -118,6 +157,20 @@ def set_row(
     )):
         raise ValueError("Сначала согласуйте расхождение количества с книгой.")
     result = edits.model_copy(deep=True)
+    _update_row(result, index, before, after=after, checked=checked, deleted=deleted)
+    return result
+
+
+def _update_row(
+    result: Edits,
+    index: int,
+    before: Position,
+    *,
+    after: Position | None = None,
+    checked: bool | None = None,
+    deleted: bool | None = None,
+) -> None:
+    """Изменить запись строки прямо в ``result``."""
     row = next((item for item in result.rows if item.index == index), None)
     if row is None:
         row = RowEdit(index=index, before=before.model_copy(deep=True))
@@ -135,7 +188,93 @@ def set_row(
     if _is_empty(row):
         result.rows = [item for item in result.rows if item.index != index]
     result.rows.sort(key=lambda item: item.index)
+
+
+def delete_rows(
+    edits: Edits,
+    positions: list[Position],
+    indices: list[int],
+    added: list[int],
+    *,
+    deleted: bool = True,
+) -> Edits:
+    """Удалить или вернуть несколько строк: собранных и добавленных.
+
+    Args:
+        edits: Правки; не меняются.
+        positions: Собранный перечень.
+        indices: Номера строк собранного перечня.
+        added: Номера строк в ``edits.added``.
+        deleted: ``False`` возвращает удалённые строки.
+    """
+    if any(not 0 <= number < len(positions) for number in indices) or any(
+        not 0 <= number < len(edits.added) for number in added
+    ):
+        raise ValueError("Строк уже нет в перечне. Обновите страницу.")
+    result = edits.model_copy(deep=True)
+    for index in indices:
+        _update_row(result, index, positions[index], deleted=deleted)
+    for number in added:
+        result.added[number].deleted = deleted
     return result
+
+
+def insert_position(
+    edits: Edits,
+    position: Position,
+    *,
+    index: int | None = None,
+    added_no: int | None = None,
+    above: bool = False,
+) -> tuple[Edits, int]:
+    """Вставить строку рядом с выбранной; без выбранной — в конец перечня.
+
+    Args:
+        edits: Правки; не меняются.
+        position: Новая строка.
+        index: Выбрана строка собранного перечня с этим номером.
+        added_no: Выбрана добавленная строка с этим номером.
+        above: Вставить выше выбранной, а не ниже.
+
+    Returns:
+        Новые правки и номер вставленной строки в ``added``.
+    """
+    result = edits.model_copy(deep=True)
+    number = len(result.added)
+    after_row: int | None = None
+    if added_no is not None:
+        if not 0 <= added_no < len(result.added):
+            raise ValueError("Строки уже нет в перечне. Обновите страницу.")
+        after_row = result.added[added_no].after_row
+        number = added_no if above else added_no + 1
+    elif index is not None:
+        after_row = index - 1 if above else index
+        if not above:
+            # Сразу под выбранной строкой, то есть раньше остальных с тем же местом.
+            number = 0
+    result.added.insert(number, AddedPosition.of(position, after_row=after_row))
+    return result, number
+
+
+def row_order(count: int, edits: Edits) -> list[tuple[int | None, int | None]]:
+    """Порядок строк перечня: пары «номер в собранном, номер в ``added``».
+
+    Удалённые строки остаются в списке: отбирает их вызывающий код.
+    """
+    places: dict[int | None, list[int]] = {}
+    for number, item in enumerate(edits.added):
+        place = item.after_row
+        if place is not None and not -1 <= place < count:
+            place = None
+        places.setdefault(place, []).append(number)
+
+    order: list[tuple[int | None, int | None]] = []
+    order.extend((None, number) for number in places.get(-1, []))
+    for index in range(count):
+        order.append((index, None))
+        order.extend((None, number) for number in places.get(index, []))
+    order.extend((None, number) for number in places.get(None, []))
+    return order
 
 
 def applied(before: Position, row: RowEdit) -> Position:
@@ -168,7 +307,15 @@ def final_positions(
     by_index: dict[int, RowEdit] = {row.index: row for row in edits.rows}
     kept: list[Position] = []
     rejected: list[RejectedPosition] = []
-    for index, position in enumerate(positions):
+    for index, added_no in row_order(len(positions), edits):
+        if index is None:
+            added = edits.added[added_no]
+            if added.deleted:
+                rejected.append(RejectedPosition(position=added.plain(), reason=DELETED_REASON))
+            else:
+                kept.append(added.plain())
+            continue
+        position = positions[index]
         row = by_index.get(index)
         if row is None:
             kept.append(position.model_copy(deep=True))
@@ -181,7 +328,6 @@ def final_positions(
             )
             continue
         kept.append(applied(position, row))
-    kept.extend(position.model_copy(deep=True) for position in edits.added)
     return kept, rejected
 
 
@@ -215,6 +361,49 @@ def position_key(p: Position) -> tuple:
 EDITABLE = ("name", "mark", "unit", "quantity", "note", "category")
 
 
+def _moved_added(
+    added: list[AddedPosition], old: list[Position], positions: list[Position]
+) -> list[AddedPosition]:
+    """Добавленные строки с местом в новой сборке.
+
+    Место ищется по ближайшей строке прежнего перечня, которая есть и в новом:
+    сначала выше, потом ниже. Если такой нет, строка встаёт в конец.
+    """
+    old_keys = [position_key(item) for item in old]
+    counts = Counter(old_keys)
+    new_keys = [position_key(item) for item in positions]
+    counts_new = Counter(new_keys)
+    unique = {key: i for i, key in enumerate(new_keys) if counts_new[key] == 1}
+
+    def new_index(index: int) -> int | None:
+        if not 0 <= index < len(old_keys) or counts[old_keys[index]] != 1:
+            return None
+        return unique.get(old_keys[index])
+
+    def moved(place: int | None) -> int | None:
+        if place is None:
+            return None
+        if place == -1:
+            return -1
+        for distance in range(len(old_keys)):
+            above = new_index(place - distance)
+            if above is not None:
+                return above
+            below = new_index(place + 1 + distance)
+            if below is not None:
+                return below - 1
+        return None
+
+    # Порядок строк с разными местами сохраняется, даже если место стало общим.
+    ordered = sorted(
+        added, key=lambda item: len(old) if item.after_row is None else item.after_row
+    )
+    return [
+        item.model_copy(deep=True, update={"after_row": moved(item.after_row)})
+        for item in ordered
+    ]
+
+
 def transfer_edits(
     edits: Edits, positions: list[Position], base: str, *,
     previous: list[Position] | None = None,
@@ -225,7 +414,7 @@ def transfer_edits(
     edited = Counter(position_key(row.before) for row in edits.rows)
     counts_new = Counter(map(position_key, positions))
     indices = {position_key(p): i for i, p in enumerate(positions)}
-    result = Edits(base=base, added=[p.model_copy(deep=True) for p in edits.added])
+    result = Edits(base=base, added=_moved_added(edits.added, previous or [], positions))
     lost = []
     for row in edits.rows:
         before = row.before

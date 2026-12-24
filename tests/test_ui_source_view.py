@@ -187,14 +187,14 @@ def test_no_sources_shows_info(data_dir: Path) -> None:
     assert any("Источника нет" in w for w in infos)
 
 
-def test_snippet_shown_in_code(data_dir: Path) -> None:
-    """Исходный текст показывается в st.code."""
+def test_snippet_shown(data_dir: Path) -> None:
+    """Виден исходный текст строки."""
     _write_result(data_dir)
     at = _open_app(data_dir)
     at = _select_row(at, 0)
     assert not at.exception
-    codes = [str(c.value) for c in at.code]
-    assert any("Балка Б1" in c for c in codes)
+    blocks = [str(block.proto.body) for block in at.get("html")]
+    assert any("ta-snippet" in block and "Балка Б1" in block for block in blocks)
 
 
 def test_broken_docx_shows_warning(data_dir: Path) -> None:

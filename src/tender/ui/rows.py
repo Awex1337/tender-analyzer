@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from tender.edits import Edits, RowEdit, applied
+from tender.edits import Edits, RowEdit, applied, row_order
 from tender.normalize import norm_text
 from tender.review import name_with_mark, needs_check
 from tender.schema import Position
@@ -24,10 +24,10 @@ __all__ = [
     "format_quantity",
 ]
 
-# Цвета подсветки строк: расхождение количеств, спорная позиция, оборудование Заказчика.
-QTY_CONFLICT_COLOR = "#ffe3e3"
-NEEDS_CHECK_COLOR = "#fff3bf"
-CUSTOMER_COLOR = "#e9ecef"
+# Цвет причины проверки: расхождение количеств и остальное; цвет строки Заказчика.
+QTY_CONFLICT_COLOR = "#ff8f85"
+NEEDS_CHECK_COLOR = "#f7d98b"
+CUSTOMER_COLOR = "#b3aea0"
 
 MARK_ADDED = "добавлено"
 MARK_EDITED = "изменено"
@@ -57,14 +57,20 @@ class Row:
 
 
 def build_rows(positions: list[Position], edits: Edits) -> list[Row]:
-    """Строки в исходном порядке плюс добавленные позиции; удалённые пропущены.
+    """Строки перечня по порядку, добавленные на своих местах; удалённые пропущены.
 
     Для строки с правкой позиция берётся из ``applied``, ``edited`` равен
     ``row_edit.after is not None``, ``checked`` — ``row_edit.checked``.
     """
     by_index: dict[int, RowEdit] = {row.index: row for row in edits.rows}
     rows: list[Row] = []
-    for index, position in enumerate(positions):
+    for index, added_no in row_order(len(positions), edits):
+        if index is None:
+            added = edits.added[added_no]
+            if not added.deleted:
+                rows.append(Row(index=None, added_no=added_no, position=added.plain()))
+            continue
+        position = positions[index]
         row = by_index.get(index)
         if row is None:
             rows.append(Row(index=index, added_no=None, position=position))
@@ -80,8 +86,6 @@ def build_rows(positions: list[Position], edits: Edits) -> list[Row]:
                 checked=row.checked,
             )
         )
-    for added_no, position in enumerate(edits.added):
-        rows.append(Row(index=None, added_no=added_no, position=position))
     return rows
 
 
@@ -121,7 +125,7 @@ def filter_rows(
 
 
 def row_color(row: Row) -> str | None:
-    """Цвет подсветки строки по приоритету: расхождение, спорность, Заказчик."""
+    """Цвет текста строки по приоритету: расхождение, спорность, Заказчик."""
     position = row.position
     if position.qty_conflict:
         return QTY_CONFLICT_COLOR

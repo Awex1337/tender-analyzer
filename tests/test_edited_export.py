@@ -9,7 +9,7 @@ import pytest
 from openpyxl import load_workbook
 
 from tender import config
-from tender.edits import Edits, RowEdit, result_version, save_edits
+from tender.edits import AddedPosition, Edits, RowEdit, result_version, save_edits
 from tender.schema import Category, Position, PositionList, save_positions
 
 
@@ -152,3 +152,37 @@ def test_a8_pending_blocks_export(work):
     (work / ".needs-assembly").touch()
     with pytest.raises(ValueError, match="сборку"):
         build_edited_xlsx("t")
+
+
+def test_inserted_row_keeps_place_in_book(work: Path) -> None:
+    """Вставленная строка стоит в книге рядом со своей соседкой, а не в конце."""
+    from tender.edited_export import build_edited_xlsx
+
+    edits = Edits(
+        base=result_version(work / "result.json"),
+        added=[AddedPosition(**make_position("Новая", 1).model_dump(), after_row=0)],
+    )
+    save_edits(work / "edits.json", edits)
+    out = work.parent / "out.xlsx"
+    out.write_bytes(build_edited_xlsx("t"))
+    text = sheet_text(out, "Мат")
+    assert text.index("Балка") < text.index("Новая") < text.index("Колонна")
+
+
+def test_feedback_shows_returned_rows(work: Path) -> None:
+    """Возвращённая строка отмечена отдельно, удалённая своя в журнал не идёт."""
+    from tender.edited_export import feedback_text
+
+    origin = make_position("Лоток", 1)
+    edits = Edits(
+        base=result_version(work / "result.json"),
+        added=[
+            AddedPosition.of(origin.model_copy(update={"quantity": 9}), origin=origin),
+            AddedPosition(name="Ошибка", deleted=True),
+        ],
+    )
+    save_edits(work / "edits.json", edits)
+    rows = [json.loads(line) for line in feedback_text("t").splitlines()]
+    assert [row["action"] for row in rows] == ["returned"]
+    assert (rows[0]["before"]["quantity"], rows[0]["after"]["quantity"]) == (1, 9)
+    assert "after_row" not in rows[0]["after"]

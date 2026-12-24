@@ -11,7 +11,15 @@ from streamlit.testing.v1 import AppTest
 import tender
 import tender.edits as edits_mod
 import tender.ui.extra as extra_mod
-from tender.edits import DELETED_REASON, open_edits, save_edits, set_row
+from tender.assemble import cleanup, nodes
+from tender.edits import (
+    DELETED_REASON,
+    AddedPosition,
+    final_positions,
+    open_edits,
+    save_edits,
+    set_row,
+)
 from tender.edited_export import STALE_TEXT
 from tender.schema import NodeDetail, Position, RejectedPosition, SourceRef
 
@@ -21,7 +29,6 @@ _APP_FILE = Path(tender.ui.__file__).with_name("app.py")
 _SLUG = "test-extra"
 _SCREEN = "Не вошло в перечень"
 _NO_RESULT_INFO = "Перечня ещё нет: сначала обработайте тендер."
-_ALREADY_RESTORED = "строка уже возвращена в перечень"
 
 
 def _position(name: str, quantity: float | None = 1.0, unit: str | None = "шт") -> Position:
@@ -176,137 +183,166 @@ def test_missing_result_shows_hint(data_dir: Path) -> None:
     assert _NO_RESULT_INFO in [info.value for info in at.info]
 
 
-def test_deleted_row_appears_in_rejected_table(data_dir: Path) -> None:
-    """Строка, удалённая правкой, попадает в таблицу «Отброшено» с причиной."""
+def _html(at: AppTest) -> str:
+    """Разметка экрана одним текстом."""
+    return " ".join(str(block.proto.body) for block in at.get("html"))
+
+
+def _reject(work: Path, items: list[tuple[str, str]]) -> list[RejectedPosition]:
+    """Записать отброшенные строки: наименование и причина."""
+    rows = [RejectedPosition(position=_position(name), reason=reason) for name, reason in items]
+    _write(work / "rejected.json", _dump(rows))
+    return rows
+
+
+def test_every_reason_has_explanation() -> None:
+    """У каждой причины сборки есть группа с объяснением."""
+    known = {reason for group in extra_mod.GROUPS for reason in group.reasons}
+    reasons = {
+        value for name, value in vars(cleanup).items() if name.startswith("_REASON_")
+    } | set(cleanup._FOREIGN_REASONS.values()) | {nodes._HEADING_REASON}
+    assert reasons <= known
+
+
+def test_rows_are_grouped_by_reason(data_dir: Path) -> None:
+    """Строки собраны по причинам с числом и объяснением; незнакомая причина тоже видна."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _reject(
+        work,
+        [("Монтаж", "работа"), ("Итого", "итоговая строка"), ("Дубль", "дубликат"),
+         ("Материалы", "строка-группа")],
+    )
+    groups = extra_mod.group_rows(extra_mod.rejected_rows(work))
+    assert [(group.title, len(rows)) for group, rows in groups] == [
+        ("Заголовки и итоги таблиц", 2),
+        ("Работы", 1),
+        ("Дубликат", 1),
+    ]
+    text = _html(_open_screen(data_dir))
+    assert "Заголовки и итоги таблиц: 2" in text
+    assert "Строка описывает работу" in text
+
+
+def test_long_group_opens_in_parts(data_dir: Path) -> None:
+    """Большая группа показывается частями."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _reject(work, [(f"Монтаж {number}", "работа") for number in range(25)])
+    at = _open_screen(data_dir)
+    assert "Монтаж 19<" in _html(at) and "Монтаж 20<" not in _html(at)
+    at.button(key="rejected-more-0").click().run()
+    assert "Монтаж 24<" in _html(at)
+
+
+def test_restore_one_row(data_dir: Path) -> None:
+    """Возвращённая строка появляется в перечне и уходит с экрана."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    rows = _reject(work, [("Лоток", "работа"), ("Щит", "работа")])
+
+    at = _open_screen(data_dir)
+    at.button(key="link-restore-file-1").click().run()
+    assert not at.exception
+    assert any("Возвращено строк: 1" in item.value for item in at.success)
+    _, edits, _ = open_edits(work)
+    assert edits.added[0].plain() == rows[1].position
+    assert edits.added[0].origin == rows[1].position
+    assert [row[2].position.name for row in extra_mod.rejected_rows(work)] == ["Лоток"]
+
+    # Правка возвращённой строки не показывает её здесь снова.
+    edits.added[0].name = "Щит новый"
+    save_edits(work / "edits.json", edits)
+    assert len(extra_mod.rejected_rows(work)) == 1
+    # Удалённая из перечня видна один раз, среди удалённых.
+    edits = open_edits(work)[1]
+    edits.added[0].deleted = True
+    save_edits(work / "edits.json", edits)
+    assert [row[2].reason for row in extra_mod.rejected_rows(work)] == ["работа", DELETED_REASON]
+
+
+def test_equal_rejected_rows_return_one_by_one(data_dir: Path) -> None:
+    """Из двух одинаковых строк возвращается одна."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _reject(work, [("Лоток", "работа"), ("Лоток", "работа")])
+    at = _open_screen(data_dir)
+    at.button(key="link-restore-file-0").click().run()
+    assert not at.exception
+    assert len(extra_mod.rejected_rows(work)) == 1
+
+
+def test_restore_group(data_dir: Path) -> None:
+    """«Вернуть все» возвращает только свою группу."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _reject(work, [("Лоток", "работа"), ("Итого", "итоговая строка"), ("Щит", "работа")])
+    at = _open_screen(data_dir)
+    at.button(key="restore-group-1").click().run()
+    assert not at.exception
+    assert [item.name for item in open_edits(work)[1].added] == ["Лоток", "Щит"]
+    assert [row[2].position.name for row in extra_mod.rejected_rows(work)] == ["Итого"]
+
+
+def test_restore_deleted_rows(data_dir: Path) -> None:
+    """Удалённые строки, и собранная, и добавленная, встают на прежние места."""
     work = _make_tender(data_dir)
     positions = [_position("Кабель ВВГ"), _position("Лоток ЛПМ")]
     _write_result(work, positions)
-
-    edits = edits_mod.Edits(base=edits_mod.result_version(work / "result.json"))
-    edits = set_row(edits, 0, positions[0], deleted=True)
-    save_edits(work / "edits.json", edits)
-
-    rows = extra_mod.rejected_rows(work)
-    assert len(rows) == 1
-    kind, number, item = rows[0]
-    assert kind == "edit"
-    assert number == 0
-    assert item == RejectedPosition(position=positions[0], reason=DELETED_REASON)
+    edits = open_edits(work)[1]
+    edits.added.append(AddedPosition(name="Своя", after_row=0, deleted=True))
+    save_edits(work / "edits.json", set_row(edits, 1, positions[1], deleted=True))
 
     at = _open_screen(data_dir)
+    assert "Удалено вами: 2" in _html(at)
+    at.button(key="restore-group-0").click().run()
     assert not at.exception
-    table = at.dataframe[0].value
-    assert list(table.columns) == ["Наименование", "Ед.", "Кол-во", "Причина", "Источник"]
-    assert DELETED_REASON in table.iloc[0].tolist()
+    _, saved, _ = open_edits(work)
+    kept, rejected = final_positions(positions, saved)
+    assert [item.name for item in kept] == ["Кабель ВВГ", "Своя", "Лоток ЛПМ"]
+    assert rejected == [] and extra_mod.rejected_rows(work) == []
 
 
-def test_restore_file_row_appends_position(data_dir: Path) -> None:
-    """Возврат строки из ``rejected.json`` добавляет копию позиции в ``edits.added``."""
+def test_restore_twice_reports_error(data_dir: Path) -> None:
+    """Строку уже вернули в другой вкладке: второй раз она не добавляется."""
     work = _make_tender(data_dir)
     _write_result(work, [_position("Кабель ВВГ")])
-    position = _position("Отброшенный кабель", quantity=7.0)
-    _write(work / "rejected.json", _dump([RejectedPosition(position=position, reason="дубликат")]))
-
+    rows = _reject(work, [("Лоток", "работа")])
     at = _open_screen(data_dir)
-    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
-    at.run()
+    save_edits(
+        work / "edits.json",
+        edits_mod.Edits(
+            base=edits_mod.result_version(work / "result.json"), added=[rows[0].position]
+        ),
+    )
+    at.button(key="link-restore-file-0").click().run()
     assert not at.exception
-    at.button(key="restore").click().run()
-    assert not at.exception
-
-    saved = json.loads((work / "edits.json").read_text(encoding="utf-8"))
-    assert saved["added"] == [position.model_dump(mode="json")]
-
-
-def test_restore_twice_reports_already_restored(data_dir: Path) -> None:
-    """Повторный возврат той же строки показывает ошибку, а не падает."""
-    work = _make_tender(data_dir)
-    _write_result(work, [_position("Кабель ВВГ")])
-    position = _position("Отброшенный кабель")
-    _write(work / "rejected.json", _dump([RejectedPosition(position=position, reason="дубликат")]))
-
-    at = _open_screen(data_dir)
-    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
-    at.run()
-    assert not at.exception
-    at.button(key="restore").click().run()
-    assert not at.exception
-
-    # После возврата счётчик строк увеличен: выбор нужно снять заново.
-    at.session_state["rejected-1"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
-    at.run()
-    assert not at.exception
-    at.button(key="restore").click().run()
-
-    assert not at.exception
-    assert _ALREADY_RESTORED in [error.value for error in at.error]
-
-
-def test_restore_deleted_row_clears_flag(data_dir: Path) -> None:
-    """Возврат удалённой строки снимает признак удаления в ``edits.json``."""
-    work = _make_tender(data_dir)
-    positions = [_position("Кабель ВВГ"), _position("Лоток ЛПМ")]
-    _write_result(work, positions)
-
-    edits = edits_mod.Edits(base=edits_mod.result_version(work / "result.json"))
-    edits = set_row(edits, 1, positions[1], deleted=True)
-    save_edits(work / "edits.json", edits)
-
-    at = _open_screen(data_dir)
-    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
-    at.run()
-    assert not at.exception
-    at.button(key="restore").click().run()
-    assert not at.exception
-
-    _, saved, stale = open_edits(work)
-    assert not stale
-    assert [row.index for row in saved.rows if row.deleted] == []
-    assert extra_mod.rejected_rows(work) == []
+    assert any("уже возвращена" in error.value for error in at.error)
+    assert len(open_edits(work)[1].added) == 1
 
 
 def test_restore_with_stale_edits_sets_error(data_dir: Path) -> None:
     """Возврат при устаревших правках показывает ошибку ``STALE_TEXT``."""
     work = _make_tender(data_dir)
-    positions = [_position("Кабель ВВГ")]
-    _write_result(work, positions)
-    _write(work / "rejected.json", _dump([RejectedPosition(position=positions[0], reason="дубликат")]))
-
-    save_edits(work / "edits.json", edits_mod.Edits(base=edits_mod.result_version(work / "result.json")))
-    # Пересборка перечня устаривает сохранённые правки.
+    _write_result(work, [_position("Кабель ВВГ")])
+    _reject(work, [("Лоток", "работа")])
+    save_edits(
+        work / "edits.json", edits_mod.Edits(base=edits_mod.result_version(work / "result.json"))
+    )
     _write_result(work, [_position("Кабель ВВГ", quantity=2.0)])
 
     at = _open_screen(data_dir)
-    at.session_state["rejected-0"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
-    at.run()
-    assert not at.exception
-    at.button(key="restore").click().run()
-
+    at.button(key="link-restore-file-0").click().run()
     assert not at.exception
     assert STALE_TEXT in [error.value for error in at.error]
 
 
 def test_quantity_formatting(data_dir: Path) -> None:
     """Количества выводятся строками, отсутствующее количество — пустой строкой."""
-    work = _make_tender(data_dir)
-    _write_result(work, [_position("Кабель ВВГ")])
-    _fill_lists(work)
-
     assert extra_mod._position_rows([_position("Щит", quantity=12.5)])[0][2] == "12,5"
     assert extra_mod._position_rows([_position("Щит", quantity=None, unit=None)])[0][2] == ""
-    assert extra_mod._rejected_table(
-        [("file", 0, RejectedPosition(position=_position("Кабель", quantity=None), reason="дубликат"))]
-    )[0][2] == ""
+    assert extra_mod._amount(_position("Кабель", quantity=1.5, unit="м")) == "1,5 м"
+    assert extra_mod._amount(_position("Кабель", quantity=None)) == ""
     assert extra_mod._node_table(
         [NodeDetail(node="Узел 1", count=2.0, position=_position("Балка", quantity=None))]
     )[0][4] == ""
-    assert extra_mod._work_table(
-        [type("W", (), {"name": "Монтаж", "unit": None, "quantity": None, "section": None, "file": None})()]
-    )[0][2] == ""
-    assert extra_mod._machine_table(
-        [type("M", (), {"name": "Кран", "mark": None, "quantity": None, "purpose": None, "file": None})()]
-    )[0][2] == ""
-
-    at = _open_screen(data_dir)
-    assert not at.exception
-    assert at.dataframe[0].value.iloc[0].tolist()[2] == "1"

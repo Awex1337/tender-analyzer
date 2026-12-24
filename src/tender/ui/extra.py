@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import html
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from tender.assemble.store import read_json_list
-from tender.edits import DELETED_REASON, open_edits, save_edits, set_row
-from tender.edited_export import STALE_TEXT
+from tender.edits import DELETED_REASON, AddedPosition, Edits, delete_rows, open_edits
 from tender.extract.base import MachineItem, WorkItem
 from tender.review import first_source, name_with_mark, source_place, unit_or_dash
 from tender.schema import NodeDetail, Position, RejectedPosition
+from tender.ui.edit_store import change_edits
 from tender.ui.rows import format_quantity
-from tender.ui.state import set_error
+from tender.ui.style import count_text, muted, page_title
 from tender.workspace import work_dir
 
 _REJECTED_FILE = "rejected.json"
@@ -22,85 +25,192 @@ _NODE_DETAILS_FILE = "node_details.json"
 _WORKS_FILE = "works.json"
 _MACHINES_FILE = "machines.json"
 _DISMANTLED_FILE = "dismantled.json"
-_EDITS_FILE = "edits.json"
 _RESULT_FILE = "result.json"
 
 # Заголовки колонок вкладок экрана.
-_REJECTED_COLUMNS = ["Наименование", "Ед.", "Кол-во", "Причина", "Источник"]
 _NODE_COLUMNS = ["Узел", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
 _WORK_COLUMNS = ["Работа", "Ед.", "Кол-во", "Раздел", "Файл"]
 _MACHINE_COLUMNS = ["Машина", "Марка", "Кол-во", "Назначение", "Файл"]
 _POSITION_COLUMNS = ["Наименование", "Ед.", "Кол-во", "Источник"]
 
 
-def rejected_rows(wd: str | Path) -> list[tuple[str, int, RejectedPosition]]:
-    """Строки, отброшенные файлом или удалённые правками пользователя.
+_INTRO = (
+    "Эти строки программа нашла в документах, но не посчитала оборудованием или материалом "
+    "к поставке. Если она ошиблась, верните строку, и она появится в перечне."
+)
 
-    Возвращает тройки ``(kind, number, item)``: для файла — ``('file', номер,
-    запись)``, для правки — ``('edit', index, запись)``. Удалённые строки
-    добавляются только если правки не устарели.
+# Сколько строк группы показывать сразу и добавлять по кнопке «Показать ещё».
+_PAGE = 20
+
+# Ширина столбцов группы: наименование, количество, источник, «Вернуть».
+_WIDTHS = [4, 1.2, 3, 1]
+
+# Откуда строка: из rejected.json, удалённая из перечня, удалённая добавленная.
+RejectedRow = tuple[str, int, RejectedPosition]
+
+
+@dataclass(frozen=True, slots=True)
+class ReasonGroup:
+    """Причины с одним объяснением для пользователя."""
+
+    title: str
+    why: str
+    reasons: tuple[str, ...]
+
+
+GROUPS: tuple[ReasonGroup, ...] = (
+    ReasonGroup(
+        "Заголовки и итоги таблиц",
+        "Это подписи внутри таблицы, поставлять по ним нечего.",
+        ("заголовок раздела", "строка-группа", "итоговая строка"),
+    ),
+    ReasonGroup(
+        "Заголовки узлов",
+        "Это название узла. В перечень вошли материалы, из которых он состоит.",
+        ("заголовок узла",),
+    ),
+    ReasonGroup(
+        "Уже установлено",
+        "В документе указано, что оборудование существующее.",
+        ("существующее оборудование",),
+    ),
+    ReasonGroup(
+        "Оставлено место",
+        "В документе указано, что под это оборудование только зарезервировано место.",
+        ("место под оборудование",),
+    ),
+    ReasonGroup(
+        "Входит в состав изделия",
+        "Это части шкафа или терминала, они поставляются вместе с ним.",
+        ("состав изделия",),
+    ),
+    ReasonGroup("Работы", "Строка описывает работу, а не поставку.", ("работа",)),
+    ReasonGroup(
+        "Ведомости объёмов работ",
+        "Таблица перечисляет объёмы работ. Материалы к поставке берутся из спецификаций.",
+        ("ведомость объёмов работ",),
+    ),
+    ReasonGroup(
+        "Машины и механизмы",
+        "Это техника подрядчика для работ, её не поставляют.",
+        ("машины и механизмы",),
+    ),
+    ReasonGroup("Отходы", "Это мусор и отходы от работ, их вывозят.", ("отходы",)),
+    ReasonGroup(
+        "Таблицы нагрузок",
+        "Таблица показывает мощность потребителей, а не поставку.",
+        ("таблица нагрузок",),
+    ),
+    ReasonGroup(
+        "Без количества",
+        "Оборудование упомянуто в тексте или в требованиях, но сколько его нужно, не указано.",
+        ("в тексте без количества", "таблица требований без количества"),
+    ),
+    ReasonGroup(
+        "Примечания и обозначения",
+        "Это примечание к таблице или пояснение к чертежу.",
+        ("примечание", "легенда чертежа"),
+    ),
+    ReasonGroup(
+        "Нормативы и документы",
+        "Это ссылка на стандарт или документ, а не изделие.",
+        ("норматив или документ",),
+    ),
+    ReasonGroup(
+        "Слипшиеся строки",
+        "Несколько строк таблицы прочитались как одна. Сверьте их с документом.",
+        ("слипшиеся строки таблицы",),
+    ),
+)
+DELETED_GROUP = ReasonGroup("Удалено вами", "Эти строки вы удалили из перечня.", (DELETED_REASON,))
+_OTHER_WHY = "Программа не посчитала эти строки поставкой."
+
+
+def rejected_rows(wd: str | Path) -> list[RejectedRow]:
+    """Строки, отброшенные программой или удалённые пользователем.
+
+    Возвращает тройки ``(вид, номер, запись)``: ``file`` — номер в
+    ``rejected.json``, ``edit`` — номер строки собранного перечня, ``added`` —
+    номер добавленной строки в правках. Возвращённые в перечень не показываются.
+    Правки к прежней сборке не учитываются.
     """
     work = Path(wd)
-    rows: list[tuple[str, int, RejectedPosition]] = [
-        ("file", number, item)
-        for number, item in enumerate(read_json_list(work / _REJECTED_FILE, RejectedPosition))
-    ]
-
+    items = read_json_list(work / _REJECTED_FILE, RejectedPosition)
     positions, edits, stale = open_edits(work)
-    if not stale:
-        by_index: dict[int, int] = {row.index: number for number, row in enumerate(edits.rows)}
-        for row in edits.rows:
-            if not row.deleted:
-                continue
-            number = by_index.get(row.index)
-            if number is None or number >= len(positions):
-                continue
-            rows.append(
-                (
-                    "edit",
-                    row.index,
-                    RejectedPosition(
-                        position=positions[row.index], reason=DELETED_REASON
-                    ),
-                )
-            )
+    if stale:
+        edits = Edits(base=edits.base)
+
+    # У возвращённых прежними версиями программы исходная позиция не записана.
+    returned = Counter(
+        (item.origin or item.plain()).model_dump_json() for item in edits.added
+    )
+    rows: list[RejectedRow] = []
+    for number, item in enumerate(items):
+        key = item.position.model_dump_json()
+        if returned[key]:
+            returned[key] -= 1
+        else:
+            rows.append(("file", number, item))
+    rows.extend(
+        ("edit", row.index, RejectedPosition(position=positions[row.index], reason=DELETED_REASON))
+        for row in edits.rows
+        if row.deleted and row.index < len(positions)
+    )
+    rows.extend(
+        ("added", number, RejectedPosition(position=item.plain(), reason=DELETED_REASON))
+        for number, item in enumerate(edits.added)
+        if item.deleted
+    )
     return rows
 
 
-def restore(slug: str, kind: str, number: int) -> None:
-    """Вернуть отброшенную строку в перечень; ошибки показываются на экране.
+def group_rows(rows: list[RejectedRow]) -> list[tuple[ReasonGroup, list[RejectedRow]]]:
+    """Непустые группы по порядку; незнакомая причина получает свою группу."""
+    known = {reason: group for group in (*GROUPS, DELETED_GROUP) for reason in group.reasons}
+    found: dict[ReasonGroup, list[RejectedRow]] = {}
+    for row in rows:
+        reason = row[2].reason
+        group = known.get(reason) or ReasonGroup(
+            reason[:1].upper() + reason[1:], _OTHER_WHY, (reason,)
+        )
+        found.setdefault(group, []).append(row)
+    order = {group: number for number, group in enumerate(GROUPS)}
+    order[DELETED_GROUP] = len(order) + 1
+    return sorted(found.items(), key=lambda item: order.get(item[0], len(GROUPS)))
 
-    ``'edit'`` снимает признак удаления с правки, ``'file'`` добавляет копию
-    позиции в ``edits.added``. После успешного возврата счётчик строк
-    увеличивается, чтобы таблица пересоздалась без выбора.
+
+def restore(slug: str, rows: list[RejectedRow]) -> None:
+    """Вернуть строки в перечень одним действием; ошибки показываются на экране.
+
+    Удалённые встают на прежнее место, отброшенные программой — в конец перечня.
     """
-    try:
-        work = work_dir(slug)
-        positions, edits, stale = open_edits(work)
-        if stale:
-            raise ValueError(STALE_TEXT)
 
-        if kind == "edit":
-            if number < 0 or number >= len(positions):
-                raise ValueError("строка уже не в перечне")
-            edits = set_row(edits, number, positions[number], deleted=False)
-        elif kind == "file":
-            items = read_json_list(work / _REJECTED_FILE, RejectedPosition)
-            if number < 0 or number >= len(items):
-                raise ValueError("строка уже не отброшена")
-            position = items[number].position.model_copy(deep=True)
-            if any(item == position for item in edits.added):
-                raise ValueError("строка уже возвращена в перечень")
-            edits.added.append(position)
-        else:
-            raise ValueError("неизвестный источник отброшенной строки")
+    def change(positions: list[Position], edits: Edits) -> Edits:
+        # Экран мог устареть: строку уже вернули в другой вкладке или перечень пересобрали.
+        current = rejected_rows(work_dir(slug))
+        if any(row not in current for row in rows):
+            raise ValueError("Список изменился: часть строк уже возвращена")
+        result = delete_rows(
+            edits,
+            positions,
+            [number for kind, number, _ in rows if kind == "edit"],
+            [number for kind, number, _ in rows if kind == "added"],
+            deleted=False,
+        )
+        result.added.extend(
+            AddedPosition.of(item.position, origin=item.position)
+            for kind, _, item in rows
+            if kind == "file"
+        )
+        return result
 
-        save_edits(work / _EDITS_FILE, edits)
-    except (ValueError, OSError) as error:
-        set_error(error)
-        return
-
-    st.session_state["rejected-no"] = st.session_state.get("rejected-no", 0) + 1
+    number = count_text(len(rows), "строки", "строк", "строк")
+    if change_edits(slug, f"возврат {number}", change):
+        place = "в конец перечня" if rows[0][0] == "file" else "на прежнее место"
+        st.session_state["restored-text"] = (
+            f"Возвращено строк: {len(rows)}, {place}. "
+            "Отменить можно кнопкой «Отменить» на экране «Перечень»."
+        )
 
 
 def _position_rows(
@@ -110,22 +220,6 @@ def _position_rows(
     return [
         (name_with_mark(position), unit_or_dash(position), format_quantity(position.quantity), source_place(first_source(position)))
         for position in positions
-    ]
-
-
-def _rejected_table(
-    rows: list[tuple[str, int, RejectedPosition]],
-) -> list[tuple[str, str, str, str, str]]:
-    """Строки таблицы отброшенных строк с причиной и источником."""
-    return [
-        (
-            name_with_mark(item.position),
-            unit_or_dash(item.position),
-            format_quantity(item.position.quantity),
-            item.reason,
-            source_place(first_source(item.position)),
-        )
-        for _, _, item in rows
     ]
 
 
@@ -172,51 +266,90 @@ def _machine_table(machines: list[MachineItem]) -> list[tuple[str, str, str, str
     ]
 
 
-def _rejected_tab(slug: str, rows: list[tuple[str, int, RejectedPosition]]) -> None:
-    """Вкладка «Отброшено»: таблица и возврат выбранной строки в перечень."""
+def _amount(position: Position) -> str:
+    """Количество с единицей; без количества — пусто."""
+    if position.quantity is None:
+        return ""
+    unit = position.unit or position.unit_raw or ""
+    return f"{format_quantity(position.quantity)} {unit}".strip()
+
+
+def _show_more(key: str) -> None:
+    st.session_state[key] = st.session_state.get(key, _PAGE) + _PAGE
+
+
+def _group(slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow]) -> None:
+    """Карточка причины: число строк, объяснение и строки с кнопкой возврата."""
+    limit_key = f"rejected-limit-{slug}-{group.title}"
+    limit = st.session_state.get(limit_key, _PAGE)
+    with st.container(border=True, key=f"table-group-{number}"):
+        with st.container(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            key=f"head-group-{number}",
+        ):
+            st.html(
+                f'<div class="ta-name">{html.escape(group.title)}: {len(rows)}</div>'
+                f'<div class="ta-muted">{html.escape(group.why)}</div>',
+                width="content",
+            )
+            st.button(
+                "Вернуть все",
+                key=f"restore-group-{number}",
+                on_click=restore,
+                args=(slug, rows),
+            )
+        for row in rows[:limit]:
+            kind, item_no, item = row
+            position = item.position
+            with st.container(key=f"row-rejected-{kind}-{item_no}"):
+                name, amount, place, button = st.columns(_WIDTHS, vertical_alignment="center")
+                name.html(f'<div class="ta-file">{html.escape(name_with_mark(position))}</div>')
+                amount.html(f'<div class="ta-amount">{html.escape(_amount(position))}</div>')
+                source = html.escape(source_place(first_source(position)))
+                place.html(f'<div class="ta-muted ta-file">{source}</div>')
+                button.button(
+                    "Вернуть",
+                    key=f"link-restore-{kind}-{item_no}",
+                    type="tertiary",
+                    on_click=restore,
+                    args=(slug, [row]),
+                )
+        if len(rows) > limit:
+            st.button(
+                f"Показать ещё, осталось {len(rows) - limit}",
+                key=f"rejected-more-{number}",
+                type="tertiary",
+                on_click=_show_more,
+                args=(limit_key,),
+            )
+
+
+def _rejected_tab(slug: str, rows: list[RejectedRow]) -> None:
+    """Вкладка «Отброшено»: строки по причинам, возврат одной или всей группы."""
+    text = st.session_state.pop("restored-text", None)
+    if text:
+        st.success(text)
     if not rows:
         st.info("Отброшенных строк нет.")
         return
-
-    frame = pd.DataFrame(_rejected_table(rows), columns=_REJECTED_COLUMNS)
-    selection = st.dataframe(
-        frame,
-        key=f"rejected-{st.session_state.get('rejected-no', 0)}",
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-    )
-    selected = selection.selection.rows
-    if not selected:
-        st.caption("Выберите строку, чтобы вернуть её в перечень.")
-        return
-
-    selected = [number for number in selection.selection.rows if number < len(rows)]
-    if not selected:
-        st.caption("Выберите строку, чтобы вернуть её в перечень.")
-        return
-
-    kind, number, _ = rows[selected[0]]
-    st.button(
-        "Вернуть в перечень",
-        key="restore",
-        on_click=restore,
-        args=(slug, kind, number),
-    )
+    for number, (group, items) in enumerate(group_rows(rows)):
+        _group(slug, number, group, items)
 
 
 def render(slug: str | None) -> None:
     """Экран «Не вошло в перечень» для выбранного тендера."""
-    st.header("Не вошло в перечень")
+    page_title("Не вошло в перечень", "rejected")
     if not slug or not (work_dir(slug) / _RESULT_FILE).is_file():
         st.info("Перечня ещё нет: сначала обработайте тендер.")
         return
 
+    st.write(_INTRO)
     work = work_dir(slug)
-    if st.session_state.get("rejected-slug") not in (None, slug):
-        st.session_state["rejected-no"] = st.session_state.get("rejected-no", 0) + 1
-    st.session_state["rejected-slug"] = slug
-
+    _, edits, stale = open_edits(work)
+    if stale and (edits.rows or edits.added):
+        muted("Правки ещё не перенесены на новую сборку. Сделайте это на экране «Перечень».")
     tab_rejected, tab_nodes, tab_works, tab_machines, tab_dismantled = st.tabs(
         ["Отброшено", "Состав узлов", "Работы", "Машины", "Демонтаж"]
     )

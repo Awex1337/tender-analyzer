@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from tender.edits import (
+    AddedPosition,
     Edits,
     RowEdit,
     final_positions,
@@ -258,3 +259,38 @@ def test_a8_stale_writer(tmp_path):
     with pytest.raises(ValueError, match="изменились"):
         save_edits(path, set_row(second, 0, p, deleted=True))
     assert open_edits(tmp_path)[1].rows[0].checked
+
+
+def test_added_rows_keep_place() -> None:
+    """После новой сборки добавленные строки стоят у тех же соседей."""
+    old = [make_position(name, row) for row, name in enumerate("АБВГ")]
+    added = [
+        AddedPosition(name="в конце"),
+        AddedPosition(name="после В", after_row=2),
+        AddedPosition(name="после Б", after_row=1),
+        AddedPosition(name="первая", after_row=-1),
+        AddedPosition(name="удалена", after_row=1, deleted=True),
+    ]
+    # Б исчезла, в начале и между В и Г появились новые строки.
+    new = [make_position("Н", 10), old[0], old[2], make_position("М", 11), old[3]]
+    edits, lost = transfer_edits(
+        Edits(base="старая", added=added), new, "новая", previous=old
+    )
+    assert lost == []
+    kept, rejected = final_positions(new, edits)
+    assert [item.name for item in kept] == [
+        "первая", "Н", "А", "после Б", "В", "после В", "М", "Г", "в конце",
+    ]
+    assert [item.position.name for item in rejected] == ["удалена"]
+
+
+def test_added_row_place_from_next_neighbour() -> None:
+    """Строк выше в новой сборке нет: место берётся по строке ниже, без соседей — конец."""
+    old = [make_position(name, row) for row, name in enumerate("АБВ")]
+    edits = Edits(base="старая", added=[AddedPosition(name="+", after_row=0)])
+    new = [make_position("Н", 10), old[1], old[2]]
+    moved, _ = transfer_edits(edits, new, "новая", previous=old)
+    assert [item.name for item in final_positions(new, moved)[0]] == ["Н", "+", "Б", "В"]
+    fresh = [make_position("Н", 10)]
+    moved, _ = transfer_edits(edits, fresh, "новая", previous=old)
+    assert [item.name for item in final_positions(fresh, moved)[0]] == ["Н", "+"]

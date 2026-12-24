@@ -28,6 +28,15 @@ _CSS = """
 [class*="st-key-row-"] {border-top: 1px solid #35332c; padding-top: .5rem;}
 .st-key-table-trash .st-key-row-trash-0 {border-top: 0; padding-top: 0;}
 [class*="st-key-danger-"] button, [class*="st-key-danger-"] button:hover {color: #ff8f85;}
+.st-key-toolbar {background: #2b2a25; border-radius: .6rem; padding: .6rem .6rem .6rem 1.2rem;}
+[class*="st-key-link-"] button {color: #a9c7ff; min-height: 0; padding: 0;}
+/* Встроенные значки таблицы закрывали бы кнопки над ней. */
+[class*="st-key-positions-"] [data-testid="stElementToolbar"] {display: none;}
+.st-key-filter-check p {white-space: normal;}
+.ta-snippet {background: #f3f0e8; color: #171612; border-radius: .6rem; padding: .8rem 1rem;
+  overflow-wrap: anywhere; white-space: pre-wrap;}
+.ta-metric {font-size: 2rem; font-weight: 700; line-height: 1.3;}
+.ta-amount {text-align: right; white-space: nowrap;}
 .ta-muted {color: #b3aea0; font-size: .9rem;}
 .ta-note {color: #f7d98b; font-size: .9rem;}
 .ta-name {font-weight: 600; overflow-wrap: anywhere;}

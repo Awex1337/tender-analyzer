@@ -9,10 +9,13 @@ import pytest
 
 from tender.edits import (
     DELETED_REASON,
+    AddedPosition,
     Edits,
     RowEdit,
     applied,
+    delete_rows,
     final_positions,
+    insert_position,
     load_edits,
     open_edits,
     result_version,
@@ -149,7 +152,7 @@ def test_save_load_round_trip(tmp_path: Path) -> None:
     """Сохранённые правки читаются обратно без потерь."""
     before = make_position("А")
     edits = set_row(Edits(base="abc"), 0, before, after=make_position("Б"), checked=True)
-    edits.added.append(make_position("В"))
+    edits.added.append(AddedPosition.of(make_position("В"), after_row=0))
     path = tmp_path / "edits.json"
     save_edits(path, edits)
     assert not path.with_name(path.name + ".tmp").exists()
@@ -212,3 +215,52 @@ def test_check_mark_matrix(quantity: float | None) -> None:
     edits = set_row(Edits(base="abc"), 0, position, checked=True)
     kept, _ = final_positions([position], edits)
     assert needs_check(kept[0]) is (quantity is None)
+
+
+def test_insert_position_places() -> None:
+    """Вставка выше и ниже собранной и добавленной строки, перед первой и в конец."""
+    positions = [make_position(name) for name in "АБ"]
+    edits = Edits(base="x")
+
+    def order(value: Edits) -> str:
+        return "".join(item.name for item in final_positions(positions, value)[0])
+
+    edits, _ = insert_position(edits, make_position("1"), index=0)
+    edits, _ = insert_position(edits, make_position("2"), index=0)
+    assert order(edits) == "А21Б"
+    edits, number = insert_position(edits, make_position("3"), index=1, above=True)
+    assert order(edits) == "А213Б"
+    edits, number = insert_position(edits, make_position("4"), added_no=number, above=True)
+    assert order(edits) == "А2143Б"
+    edits, _ = insert_position(edits, make_position("5"), added_no=number)
+    assert order(edits) == "А21453Б"
+    edits, _ = insert_position(edits, make_position("6"), index=0, above=True)
+    edits, _ = insert_position(edits, make_position("7"))
+    assert order(edits) == "6А21453Б7"
+
+
+def test_place_survives_deleted_neighbour() -> None:
+    """Соседнюю строку удалили: вставленная остаётся на своём месте."""
+    positions = [make_position(name) for name in "АБВ"]
+    edits, _ = insert_position(Edits(base="x"), make_position("+"), index=1)
+    edits = delete_rows(edits, positions, [1], [])
+    kept, rejected = final_positions(positions, edits)
+    assert [item.name for item in kept] == ["А", "+", "В"]
+    assert [item.position.name for item in rejected] == ["Б"]
+
+
+def test_delete_rows_rejects_unknown_numbers() -> None:
+    """Номера не из перечня — ошибка, а не тихий пропуск."""
+    with pytest.raises(ValueError, match="уже нет"):
+        delete_rows(Edits(base="x"), [make_position()], [1], [])
+    with pytest.raises(ValueError, match="уже нет"):
+        delete_rows(Edits(base="x"), [make_position()], [], [0])
+
+
+def test_old_edits_file_is_read() -> None:
+    """Правки прежней версии, без места строки, встают в конец."""
+    position = make_position("Старая")
+    edits = Edits.model_validate({"base": "x", "added": [position.model_dump(mode="json")]})
+    kept, _ = final_positions([make_position("А")], edits)
+    assert [item.name for item in kept] == ["А", "Старая"]
+    assert kept[1] == position

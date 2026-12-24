@@ -25,6 +25,7 @@ __all__ = [
     "STALE_TEXT",
     "FEEDBACK_NAME",
     "build_edited_xlsx",
+    "feedback_text",
     "write_feedback",
 ]
 
@@ -76,7 +77,11 @@ def build_edited_xlsx(slug: str) -> bytes:
 
 
 def _feedback_rows(slug: str) -> list[dict]:
-    """Строки журнала правок: изменения, удаления, отметки и добавления."""
+    """Строки журнала правок: изменения, удаления, отметки, добавления и возвраты.
+
+    Строка, которую вписали вручную и сами же удалили, о правилах ничего не говорит,
+    поэтому в журнал не попадает.
+    """
     check_ready(work_dir(slug), for_export=True)
     _, edits, stale = open_edits(work_dir(slug))
     if stale:
@@ -102,17 +107,25 @@ def _feedback_rows(slug: str) -> list[dict]:
             }
         )
 
-    for position in edits.added:
+    for added in edits.added:
+        if added.deleted:
+            continue
+        position = added.plain()
         rows.append(
             {
                 "tender": slug,
-                "action": "added",
-                "before": None,
+                "action": "added" if added.origin is None else "returned",
+                "before": added.origin.model_dump(mode="json") if added.origin else None,
                 "after": position.model_dump(mode="json"),
                 "source": source_place(first_source(position)),
             }
         )
     return rows
+
+
+def feedback_text(slug: str) -> str:
+    """Журнал правок: по одной записи JSON в строке."""
+    return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in _feedback_rows(slug))
 
 
 def write_feedback(slug: str) -> Path:
@@ -121,13 +134,10 @@ def write_feedback(slug: str) -> Path:
     Файл пишется заново через временный файл и ``os.replace``, поэтому повторный
     вызов не удваивает записи.
     """
-    rows = _feedback_rows(slug)
+    payload = feedback_text(slug)
     target = work_dir(slug) / FEEDBACK_NAME
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    payload = "".join(
-        json.dumps(row, ensure_ascii=False) + "\n" for row in rows
-    )
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, target)
     return target

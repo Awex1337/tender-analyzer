@@ -1,4 +1,4 @@
-"""Проверка смены тендера на экране «Не вошло в перечень»."""
+"""Вкладка «Состав узлов» экрана «Не вошло в перечень»."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import tender.ui
-from tender.schema import NodeDetail, Position, RejectedPosition
+from tender.schema import NodeDetail, Position
 
 
 def _result(position: Position) -> dict[str, object]:
@@ -19,13 +19,6 @@ def _result(position: Position) -> dict[str, object]:
         "origin": "pipeline",
         "positions": [position.model_dump(mode="json")],
     }
-
-
-def _rejected(position: Position) -> list[dict[str, object]]:
-    """JSON ``rejected.json`` с одной отброшенной позицией."""
-    return [
-        RejectedPosition(position=position, reason="работа").model_dump(mode="json")
-    ]
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -52,47 +45,6 @@ def _open_screen(
     at.selectbox(key="slug").set_value(slug).run()
     assert not at.exception
     return at
-
-
-def _rejected_key(at: AppTest) -> str:
-    """Ключ таблицы отброшенных строк для текущего состояния приложения."""
-    return f"rejected-{at.session_state.get('rejected-no', 0)}"
-
-
-def test_switch_tender_clears_rejected_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Выбор строки в тендере ``a`` не применяется к тендеру ``b``."""
-    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
-    _make_tender(tmp_path, "a")
-    _make_tender(tmp_path, "b")
-    _write_json(
-        tmp_path / "work" / "a" / "rejected.json",
-        [
-            item
-            for index in range(5)
-            for item in _rejected(Position(name=f"отброшено {index}"))
-        ],
-    )
-    _write_json(
-        tmp_path / "work" / "b" / "rejected.json",
-        _rejected(Position(name="отброшено в b")),
-    )
-
-    at = AppTest.from_file(
-        Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
-    ).run()
-    assert not at.exception
-    _open_screen(at, "a", "Не вошло в перечень")
-
-    key = _rejected_key(at)
-    at.session_state[key] = {"selection": {"rows": [4], "columns": [], "cells": []}}
-    at.run()
-    assert not at.exception
-    assert at.button(key="restore")
-
-    _open_screen(at, "b", "Не вошло в перечень")
-    assert "restore" not in [button.key for button in at.button]
 
 
 def test_node_count_is_formatted(

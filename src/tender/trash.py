@@ -42,7 +42,7 @@ def edit_count(slug: str) -> int:
         edits = load_edits(work_dir(slug) / "edits.json")
     except (OSError, ValueError):
         return 0
-    return len(edits.rows) + len(edits.added) if edits is not None else 0
+    return len(edits.rows) + sum(not item.deleted for item in edits.added) if edits is not None else 0
 
 
 def _places(slug: str, folder: Path) -> list[tuple[Path, Path]]:

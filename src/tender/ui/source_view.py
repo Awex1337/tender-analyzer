@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +12,7 @@ from tender.config import work_dir
 from tender.preview import document_path, docx_table, pdf_page, xlsx_rows
 from tender.review import source_place
 from tender.schema import Position
+from tender.ui.style import muted
 
 __all__ = ["render_source"]
 
@@ -47,9 +49,13 @@ def _show_table(preview: object) -> None:
     st.dataframe(frame.style.apply(paint, axis=1), hide_index=True)
 
 
-def _show_source(wd: Path, source: object) -> None:
-    """Место в документе и исходный текст для одного источника."""
-    st.caption(source_place(source))
+def _show_source(wd: Path, source: object, scanned: bool) -> None:
+    """Место в документе, исходный текст и сам лист для одного источника."""
+    st.html(f'<div class="ta-file">{html.escape(source_place(source))}</div>')
+    if source.snippet:
+        st.html(f'<div class="ta-snippet">{html.escape(source.snippet)}</div>')
+    if scanned:
+        muted("Страница отсканирована. Сверьте количество с документом.")
     path = document_path(wd, source.file)
     if path is None:
         st.warning("Файл не найден, показан только исходный текст")
@@ -68,8 +74,6 @@ def _show_source(wd: Path, source: object) -> None:
                     _show_table(preview)
         except Exception as error:
             st.warning(f"Не удалось открыть документ: {error}")
-    st.text("Исходный текст")
-    st.code(source.snippet or "—", language=None, wrap_lines=True)
 
 
 def render_source(slug: str, position: Position) -> None:
@@ -79,17 +83,18 @@ def render_source(slug: str, position: Position) -> None:
         slug: Имя тендера; определяет рабочий каталог с файлами.
         position: Позиция перечня, источники которой нужно показать.
     """
-    st.subheader("Откуда взято")
+    st.subheader("Откуда взята")
     if not position.sources:
         st.info("Источника нет: строка добавлена вручную.")
         return
     wd = work_dir(slug)
+    scanned = "ocr" in position.flags
     if len(position.sources) == 1:
-        _show_source(wd, position.sources[0])
+        _show_source(wd, position.sources[0], scanned)
     else:
         tabs = st.tabs(
             [f"{i}. {Path(src.file).name}" for i, src in enumerate(position.sources, 1)]
         )
         for tab, src in zip(tabs, position.sources):
             with tab:
-                _show_source(wd, src)
+                _show_source(wd, src, scanned)

@@ -13,6 +13,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import tender.ui
+from tender.edits import AddedPosition, open_edits, save_edits
 
 _SLUG = "t1"
 
@@ -158,7 +159,7 @@ def test_check_marks_row(data_dir: Path) -> None:
 def test_delete_removes_row(data_dir: Path) -> None:
     """Кнопка «Удалить» помечает строку удалённой."""
     at = select_row(open_positions(data_dir), 1)
-    at.button(key="edit-delete-0-1").click().run()
+    at.button(key="danger-rows-delete").click().run()
 
     assert not at.exception
     row = read_edits(data_dir)["rows"][0]
@@ -228,39 +229,120 @@ def test_checked_row_keeps_original_flags(data_dir: Path) -> None:
     assert row["after"]["confidence"] == 0.4
 
 
+def select_rows(at: AppTest, numbers: list[int]) -> AppTest:
+    """Отметить несколько строк галочками."""
+    at.session_state[f"positions-{table_no(at)}"] = {
+        "selection": {"rows": numbers, "columns": [], "cells": []}
+    }
+    return at.run()
+
+
+def names(at: AppTest) -> list[str]:
+    """Наименования таблицы по порядку."""
+    return at.dataframe[0].value["Наименование"].tolist()
+
+
+def insert(at: AppTest, button: str, name: str) -> AppTest:
+    """Открыть окно новой строки, заполнить и сохранить."""
+    at.button(key=button).click().run()
+    no = table_no(at)
+    at.text_input(key=f"add-name-{no}").set_value(name)
+    at.text_input(key=f"add-quantity-{no}").set_value("3")
+    at.button(key="add-save").click().run()
+    assert not at.exception
+    return at
+
+
+def test_insert_above_and_below(data_dir: Path) -> None:
+    """Новая строка встаёт рядом с выбранной, а не в конец, и остаётся выбранной."""
+    at = select_row(open_positions(data_dir), 1)
+    insert(at, "insert-above", "Выше")
+    assert names(at) == ["Балка", "Выше", "Насос", "Крепёж"]
+    assert at.text_input(key=f"edit-name-{table_no(at)}-a0").value == "Выше"
+
+    insert(select_row(at, 2), "insert-below", "Ниже")
+    assert names(at) == ["Балка", "Выше", "Насос", "Ниже", "Крепёж"]
+
+    # Рядом с добавленной строкой тоже можно вставить.
+    insert(select_row(at, 1), "insert-below", "Между")
+    assert names(at) == ["Балка", "Выше", "Между", "Насос", "Ниже", "Крепёж"]
+    insert(select_row(at, 0), "insert-above", "Первая")
+    assert names(at)[0] == "Первая"
+
+
+def test_insert_without_name_reports_error(data_dir: Path) -> None:
+    """Пустое наименование: ошибка в окне, ничего не записано."""
+    at = open_positions(data_dir)
+    at.button(key="insert-end").click().run()
+    at.button(key="add-save").click().run()
+    assert not at.exception
+    assert any("Введите наименование" in error.value for error in at.error)
+    assert not edits_path(data_dir).exists()
+
+
 def test_edit_added_row_saves_new_name(data_dir: Path) -> None:
     """Добавленную строку можно править: «Сохранить» обновляет ``edits.added``."""
-    at = open_positions(data_dir)
-    at.text_input(key="add-name-0").set_value("Допор").run()
-    assert not at.exception
-    at.text_input(key="add-unit-0").set_value("шт").run()
-    at.text_input(key="add-quantity-0").set_value("3").run()
-    at.button(key="add-save-0").click().run()
-    assert not at.exception
-
+    at = insert(open_positions(data_dir), "insert-end", "Допор")
+    assert names(at)[-1] == "Допор"
     at = select_row(at, 3)
     at.text_input(key=f"edit-name-{table_no(at)}-a0").set_value("Допор новый").run()
-    assert not at.exception
     at.button(key=f"edit-save-{table_no(at)}-a0").click().run()
 
     assert not at.exception
     assert read_edits(data_dir)["added"][0]["name"] == "Допор новый"
 
 
-def test_add_then_delete_row(data_dir: Path) -> None:
-    """Добавленная строка появляется в ``edits.added`` и убирается кнопкой «Удалить»."""
+def test_delete_several_rows_and_undo(data_dir: Path) -> None:
+    """Несколько строк, среди них добавленная, удаляются и возвращаются одним нажатием."""
     at = open_positions(data_dir)
-    at.text_input(key="add-name-0").set_value("Допор").run()
+    assert at.button(key="undo-last").disabled
+    assert at.button(key="danger-rows-delete").disabled
+    insert(select_row(at, 0), "insert-below", "Своя")
+    select_rows(at, [0, 1, 3])
+    at.button(key="danger-rows-delete").click().run()
     assert not at.exception
-    at.text_input(key="add-unit-0").set_value("шт").run()
-    at.text_input(key="add-quantity-0").set_value("3").run()
-    at.button(key="add-save-0").click().run()
+    assert names(at) == ["Насос"]
 
+    at.button(key="undo-last").click().run()
+    assert names(at) == ["Балка", "Своя", "Насос", "Крепёж"]
+    at.button(key="undo-last").click().run()
+    assert names(at) == ["Балка", "Насос", "Крепёж"]
+    assert at.button(key="undo-last").disabled
+
+
+def test_no_undo_after_foreign_change(data_dir: Path) -> None:
+    """Если правки изменили в другой вкладке, отмена их не стирает."""
+    at = select_row(open_positions(data_dir), 0)
+    at.button(key="danger-rows-delete").click().run()
+    other = open_edits(edits_path(data_dir).parent)[1]
+    other.added.append(AddedPosition(name="Чужая"))
+    save_edits(edits_path(data_dir), other)
+
+    at.button(key="undo-last").click().run()
     assert not at.exception
-    assert [item["name"] for item in read_edits(data_dir)["added"]] == ["Допор"]
+    assert any("отменить уже нельзя" in error.value for error in at.error)
+    assert [item["name"] for item in read_edits(data_dir)["added"]] == ["Чужая"]
+    assert at.button(key="undo-last").disabled
 
-    at = select_row(at, 3)
-    at.button(key=f"edit-delete-{table_no(at)}-a0").click().run()
 
-    assert not at.exception
-    assert read_edits(data_dir)["added"] == []
+def test_added_row_changed_elsewhere_is_not_touched(data_dir: Path) -> None:
+    """В другой вкладке вставили строку, номера сдвинулись: удаляется не та — отказ."""
+    at = insert(open_positions(data_dir), "insert-end", "Своя")
+    other = open_edits(edits_path(data_dir).parent)[1]
+    other.added.insert(0, AddedPosition(name="Чужая"))
+    save_edits(edits_path(data_dir), other)
+    at.button(key="danger-rows-delete").click().run()
+    assert any("в другой вкладке" in error.value for error in at.error)
+    assert not any(item["deleted"] for item in read_edits(data_dir)["added"])
+
+
+def test_journal_is_written_by_itself(data_dir: Path) -> None:
+    """Журнал правок обновляется после каждого действия, и после отмены тоже."""
+    journal = data_dir / "work" / _SLUG / "feedback.jsonl"
+    at = select_row(open_positions(data_dir), 0)
+    at.button(key="danger-rows-delete").click().run()
+    assert [json.loads(line)["action"] for line in journal.read_text("utf-8").splitlines()] == [
+        "deleted"
+    ]
+    at.button(key="undo-last").click().run()
+    assert journal.read_text("utf-8") == ""

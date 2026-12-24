@@ -67,13 +67,11 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def test_prepare_then_download(data_dir: Path) -> None:
-    """Кнопка готовит книгу, и её байты открываются как xlsx."""
+def test_download_follows_edits(data_dir: Path) -> None:
+    """Книга готова сразу и собирается заново после правки."""
     wd = _make_tender(data_dir)
     at = _app(data_dir)
 
-    at.button(key="prepare-xlsx").click().run()
-    assert not at.exception
     assert len(at.download_button) == 1
 
     signature, payload = at.session_state["xlsx"]
@@ -81,8 +79,7 @@ def test_prepare_then_download(data_dir: Path) -> None:
     book = openpyxl.load_workbook(io.BytesIO(payload))
     assert "Мат" in book.sheetnames
 
-    # Правка появляется после любой новой записи: книга устаревает и кнопка исчезает.
-    positions, edits, stale = open_edits(wd)
+    _, edits, stale = open_edits(wd)
     assert stale is False
     save_edits(
         wd / "edits.json",
@@ -90,11 +87,12 @@ def test_prepare_then_download(data_dir: Path) -> None:
     )
     at.run()
     assert not at.exception
-    assert len(at.download_button) == 0
+    book = openpyxl.load_workbook(io.BytesIO(at.session_state["xlsx"][1]))
+    assert any("Доска" in str(cell.value) for row in book["Мат"].iter_rows() for cell in row)
 
 
 def test_stale_shows_transfer(data_dir: Path) -> None:
-    """Устаревшие правки: кнопка переноса есть, подготовки книги нет."""
+    """Устаревшие правки: кнопка переноса есть, книги и действий со строками нет."""
     wd = _make_tender(data_dir)
     positions, _, _ = open_edits(wd)
     save_edits(
@@ -115,7 +113,8 @@ def test_stale_shows_transfer(data_dir: Path) -> None:
 
     at = _app(data_dir)
     assert at.button(key="transfer-edits") is not None
-    assert "prepare-xlsx" not in [button.key for button in at.button]
+    assert len(at.download_button) == 0
+    assert at.button(key="insert-end").disabled
 
     at.button(key="transfer-edits").click().run()
     assert not at.exception

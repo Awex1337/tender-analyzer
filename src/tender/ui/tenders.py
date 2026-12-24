@@ -26,8 +26,8 @@ NOT_PROCESSED = "Не обработан"
 CHECKING = "Проверяется состав"
 OUTDATED = "Перечень устарел"
 
-# Ширина столбцов: название, дата, состояние, три кнопки.
-_WIDTHS = [3.6, 1.5, 2, 1.5, 1.9, 1.3]
+# Ширина столбцов: название, дата, состояние, действия.
+_WIDTHS = [3.1, 1.95, 1.9, 4.8]
 
 
 def tender_state(info: TenderInfo) -> str:
@@ -120,18 +120,20 @@ def _table(infos: list[TenderInfo]) -> None:
                     info.title,
                     contents_text(len(raw_files(info.slug)), edit_count(info.slug)),
                 )
-                columns[1].write(f"{info.created_at:%d.%m.%Y}")
+                columns[1].html(f'<div class="ta-date">{info.created_at:%d.%m.%Y}</div>')
                 columns[2].write(tender_state(info))
-                columns[3].button(
-                    "Открыть",
-                    key=f"open-{info.slug}",
-                    on_click=go,
-                    args=(_screen(info), info.slug),
-                )
-                if columns[4].button("Переименовать", key=f"rename-{info.slug}", type="tertiary"):
-                    _rename_dialog(info)
-                if columns[5].button("Удалить", key=f"danger-delete-{info.slug}", type="tertiary"):
-                    _delete_dialog(info)
+                # В узком окне кнопки переходят на новую строку, а не обрезаются.
+                with columns[3].container(horizontal=True, vertical_alignment="center"):
+                    st.button(
+                        "Открыть",
+                        key=f"open-{info.slug}",
+                        on_click=go,
+                        args=(_screen(info), info.slug),
+                    )
+                    if st.button("Переименовать", key=f"rename-{info.slug}", type="tertiary"):
+                        _rename_dialog(info)
+                    if st.button("Удалить", key=f"danger-delete-{info.slug}", type="tertiary"):
+                        _delete_dialog(info)
 
 
 def _trash() -> None:

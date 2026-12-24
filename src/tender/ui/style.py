@@ -31,6 +31,7 @@ _CSS = """
 .ta-muted {color: #b3aea0; font-size: .9rem;}
 .ta-note {color: #f7d98b; font-size: .9rem;}
 .ta-name {font-weight: 600; overflow-wrap: anywhere;}
+.ta-date {white-space: nowrap; font-size: .9rem;}
 .ta-file {overflow-wrap: anywhere;}
 .ta-box {background: #3d3018; color: #fbe3a6; border-radius: .6rem; padding: .9rem 1.2rem;}
 .ta-step {display: flex; justify-content: space-between; padding: .7rem .2rem;}

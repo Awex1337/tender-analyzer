@@ -130,10 +130,6 @@ _MASS_HEADER_RE = re.compile(r"(?:ед[а-я]*[.,]*)?(?:масс|вес)|ед[а
 #: Символ переноса, снимаемый при склейке ячеек заголовка.
 _HYPHEN = "-"
 
-#: Минимальная доля длины горизонтальной линии в ширине таблицы, чтобы линия
-#: считалась границей строки.
-_MIN_RULE_WIDTH_SHARE = 0.5
-
 #: Допуск совпадения координат слов при разборе строк без вертикальных линий.
 _ROW_LINE_TOL = 4.0
 
@@ -956,14 +952,6 @@ def detect_frames(layout: PageLayout) -> list[TableFrame]:
             for other in headers
         ):
             continue
-        # Якорь «Наименование» соседней таблицы даёт ту же рамку: дубли отбрасываются.
-        if any(
-            other.header == frame.header
-            and other.columns == frame.columns
-            and abs(other.header_bottom - frame.header_bottom) <= _MIN_HEADER_HEIGHT
-            for other in headers
-        ):
-            continue
         headers.append(frame)
 
     headers.sort(key=lambda item: (item.header_bottom, item.columns[0][0] if item.columns else 0.0))
@@ -1066,8 +1054,8 @@ def _band_rows(
 def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
     """Границы строк таблицы: ``top`` горизонтальных линий внутри области.
 
-    Берутся только линии, которые лежат в пределах x таблицы и длиннее половины
-    её ширины: короткие отрезки и линии соседней таблицы строками не считаются.
+    Берутся только линии от края до края таблицы: короткие отрезки и линии
+    соседней таблицы строками не считаются.
 
     Args:
         layout: Разметка листа.
@@ -1077,11 +1065,8 @@ def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
         Отсортированные ``top`` линий сверху вниз.
     """
     x0, x1, _, bottom = frame.area
-    width = x1 - x0
     tops: list[float] = []
     for rule in layout.h_rules:
-        if rule.x1 - rule.x0 < width * _MIN_RULE_WIDTH_SHARE:
-            continue
         if rule.x0 > x0 + _RULE_EPS or rule.x1 < x1 - _RULE_EPS:
             continue
         if rule.top < frame.header_bottom - _RULE_EPS or rule.top > bottom + _RULE_EPS:

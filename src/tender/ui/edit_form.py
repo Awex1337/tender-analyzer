@@ -12,7 +12,7 @@ from typing import Callable
 import streamlit as st
 
 from tender.config import work_dir
-from tender.edits import Edits, RowEdit, open_edits, save_edits, set_row
+from tender.edits import Edits, open_edits, save_edits, set_row
 from tender.edited_export import STALE_TEXT
 from tender.schema import Category, Position
 from tender.ui.rows import Row, format_quantity, parse_quantity

@@ -1,18 +1,13 @@
 import json
 
 import pytest
-from tender.assemble.drawing import attach
-from tender.pdf.alternate import quantity, decode, node_warning, review_scans
+from tender.assemble.drawing import apply_reviews
+from tender.pdf.alternate import quantity, node_warning, review_scans
 from tender.schema import Position, SourceRef
 from tender.ingest.inventory import DocumentRecord
 from tender.extract.pdf_spec import TableContext, table_positions, extract
 from tender.pdf.table import RawTable
 from tender.llm.client import LLMUnavailable
-
-
-def test_malformed_cad():
-    assert decode("킟킾킷 2x1,5") == "Поз 2x1,5"
-    assert decode("Узел А-100") == "Узел А-100"
 
 
 @pytest.mark.parametrize("value,expected", [("4х2",None),("А-10",None),("",None),
@@ -60,22 +55,5 @@ def test_review_only_blocks(tmp_path):
     reg=tmp_path/"r.json"
     reg.write_text(json.dumps([dict(source=ref.model_dump(exclude_none=True),
         reference=dict(file="b.xlsx",sheet="Мат",row=10),value="9 м")]))
-    result=[]
-    attach(result,[x],[],reg)
+    apply_reviews([x],[],reg)
     assert x.quantity is None and x.qty_conflict and len(x.sources)==2
-
-
-def test_repeat_without_sum(tmp_path):
-    p=Position(name="Прибор",quantity=3,unit="шт",sources=[SourceRef(file="a",snippet="Прибор Б-1225")])
-    x=Position(name="Прибор",mark="Б-1225",quantity=3,unit="шт",sources=[SourceRef(file="b")])
-    result=[p]
-    attach(result,[x],[],tmp_path/"r.json")
-    assert len(result)==1 and p.quantity==3 and len(p.sources)==2
-
-
-def test_similar_marks_do_not_merge(tmp_path):
-    p=Position(name="Прибор",quantity=3,unit="шт",sources=[SourceRef(file="a",snippet="Прибор Б-12250")])
-    x=Position(name="Прибор",mark="Б-1225",quantity=3,unit="шт",sources=[SourceRef(file="b")])
-    result=[p]
-    attach(result,[x],[],tmp_path/"r.json")
-    assert len(result)==2

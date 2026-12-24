@@ -18,6 +18,7 @@ def sample(tmp_path,monkeypatch):
     src = SourceRef(file="other.pdf",page=7,row=22,table=2,snippet="PDFium · 3. Материалы · 8 | Труба")
     p = Position(name="Труба",unit="м",quantity=12.5,sources=[src])
     q = p.model_copy(deep=True)
+    q.name="Труба стальная"
     q.sources[0].row=23
     save_positions(wd/"positions.json", PositionList(tender="example",origin="pipeline",positions=[p,q]))
     run_assemble("example")

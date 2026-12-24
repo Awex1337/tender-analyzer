@@ -78,12 +78,11 @@ def build_edited_xlsx(slug: str) -> bytes:
 def _feedback_rows(slug: str) -> list[dict]:
     """Строки журнала правок: изменения, удаления, отметки и добавления."""
     check_ready(work_dir(slug), for_export=True)
-    positions, edits, stale = open_edits(work_dir(slug))
+    _, edits, stale = open_edits(work_dir(slug))
     if stale:
         raise ValueError(STALE_TEXT)
 
     rows: list[dict] = []
-    by_index: dict[int, Position] = {index: position for index, position in enumerate(positions)}
     for row in edits.rows:
         before = row.before
         if row.deleted:

@@ -25,7 +25,6 @@ State = Literal["queued", "running", "done", "error", "stopped"]
 ALL_STEPS: list[Step] = ["ingest", "extract", "assemble"]
 
 BEAT_NAME = "worker.json"
-BEAT_KEYS = ("pid", "time")
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 

@@ -179,7 +179,7 @@ def _join_continuations(parts: list[tuple[str, int]]) -> list[tuple[str, int]]:
             and not _has_dash_quantity(joined[-1][0])
             and QTY_RE.search(text) is not None
         ):
-            previous, previous_end = joined[-1]
+            previous, _ = joined[-1]
             joined[-1] = (f"{previous}, {text}", end)
         else:
             joined.append((text, end))

@@ -61,12 +61,6 @@ _MARK_EXCLUDES = ("тип устанавлива", "тип демонтир", "�
 # Максимальная длина сжатой заголовка «ед…», который считается единицей измерения.
 _UNIT_COMPRESSED_LIMIT = 8
 
-# Заголовки колонки нумерации строк: роль «количество» они получить не должны.
-_NUMBER_HEADERS = ("№", "N", "N/N", "N/N-п")
-
-# Минимум непустых ячеек в строке нумерации колонок («1 2 3 4 5»).
-_MIN_NUMBERING_CELLS = 3
-
 # Ключевые слова таблицы требований.
 _REQUIREMENT_KEYWORDS = ("требуемое значение", "наименование параметра")
 
@@ -92,9 +86,6 @@ _QTY_RE = re.compile(r"\s*(\d[\d \xa0]*(?:[.,]\d+)?)\s*(.*)$", re.S)
 
 # Число в начале строки ячейки: «123 м» или «118 шт. на стеллажах».
 _LINE_QTY_RE = re.compile(r"^\s*(\d[\d \xa0]*(?:[.,]\d+)?)")
-
-# Число, записанное построчно: каждая строка даёт своё количество.
-_MULTI_QTY_RE = re.compile(r"^\s*\d[\d \xa0]*(?:[.,]\d+)?")
 
 # Общий префикс наименования: строка, оканчивающаяся на двоеточие.
 _COMMON_PREFIX_RE = re.compile(r"[:：]\s*$")
@@ -203,20 +194,8 @@ def _is_unit_header(header: str) -> bool:
     return compressed.startswith("ед") and len(compressed) <= _UNIT_COMPRESSED_LIMIT
 
 
-def _is_number_header(header: str) -> bool:
-    """Заголовок колонки нумерации строк: «№», «N», «N/N», «N/N-п»."""
-    return norm_text(header) in _NUMBER_HEADERS
-
-
 def _is_qty_header(header: str) -> bool:
-    """Колонка количества: ключевое слово или отдельное слово «кол».
-
-    Колонка нумерации строк («№») ролью количества не считается: иначе строка
-    вида «1 | Шкаф ШЭ | шт | 5» давала бы позицию с количеством 1 вместо
-    пропуска нумерации.
-    """
-    if _is_number_header(header):
-        return False
+    """Колонка количества: ключевое слово или отдельное слово «кол»."""
     return _match_role(header, _QTY_KEYWORDS)
 
 
@@ -304,18 +283,6 @@ _ROLE_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _is_numbering_row(cells: list[str]) -> bool:
-    """Строка нумерации: все непустые ячейки состоят только из цифр.
-
-    Требуются минимум три непустые ячейки: строка с одним номером («1») неотличима
-    от строки данных, а нумерация колонок всегда занимает несколько колонок.
-    """
-    values = [cell for cell in cells if cell]
-    if len(values) < _MIN_NUMBERING_CELLS:
-        return False
-    return all(_ONLY_DIGITS_RE.fullmatch(cell) for cell in values)
-
-
 def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
     """Склеенный заголовок или ``None``, если вторая строка заголовком не является.
 
@@ -401,9 +368,6 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
         merged = _glue_header(header, rows[1])
         if merged is not None:
             header = merged
-            data_start = 2
-        elif _is_numbering_row(rows[1]):
-            # Строка нумерации колонок («1 2 3 4 5») — не заголовок и не данные.
             data_start = 2
 
     is_requirement = _is_requirement_header(header)
@@ -529,11 +493,6 @@ def _line_quantity(line: str) -> float | None:
     """Количество в начале строки ячейки или ``None``, если строка не числовая."""
     match = _LINE_QTY_RE.match(line)
     return None if match is None else _to_number(match.group(1))
-
-
-def _is_quantity_line(line: str) -> bool:
-    """Строка ячейки начинается с числа."""
-    return _MULTI_QTY_RE.match(line) is not None
 
 
 def _split_quantity_lines(cell: str) -> list[float] | None:
@@ -1062,8 +1021,6 @@ def extract(
         table_positions: list[Position] = []
         for offset, cells in enumerate(table.rows):
             row_index = table.first_row_index + offset
-            if _is_numbering_row(cells):
-                continue
             if _is_group_row(cells, table.roles.get("name")):
                 text = _group_text(cells, table.roles.get("name"))
                 group = text
@@ -1103,8 +1060,6 @@ def _read_machine_table(
     machines: list[MachineItem] = []
     for offset, cells in enumerate(table.rows):
         row_index = table.first_row_index + offset
-        if _is_numbering_row(cells):
-            continue
         if _is_group_row(cells, table.roles.get("name")):
             continue
 

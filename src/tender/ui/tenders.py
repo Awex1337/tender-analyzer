@@ -5,7 +5,6 @@ from __future__ import annotations
 import streamlit as st
 
 from tender.bench import read_bench_rows
-from tender.jobs.queue import State
 from tender.ui.state import go
 from tender.workspace import TenderInfo, list_tenders
 

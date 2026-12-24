@@ -17,7 +17,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import IO, BinaryIO
+from typing import IO
 
 from tender.config import data_dir, gold_dir, work_dir
 from tender.gold import load_gold

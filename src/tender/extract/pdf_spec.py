@@ -140,9 +140,6 @@ _HEADER_UNIT_RE = re.compile(rf"[\s,.:;(\[]*({_UNIT_NAMES})(?![а-яё\d])")
 #: Единица в конце наименования: «Кабель силовой, м».
 _NAME_UNIT_RE = re.compile(rf",\s*({_UNIT_NAMES})\.?\s*$")
 
-#: Единицы массы: рядом с графой массы они относятся к ней, а не к количеству.
-_MASS_UNITS = frozenset({"кг", "т"})
-
 #: Префиксы категорий по компактной форме строки-группы.
 _EQUIPMENT_PREFIXES = ("оборудован",)
 _MATERIAL_PREFIXES = ("материал", "издели", "кабел")
@@ -263,7 +260,8 @@ _LLM_NAME_WARNING = (
 #: Тип документа «ведомость объёмов работ»: её таблицы разбираются все.
 _VOR_TYPE = "VOR"
 
-#: Единицы массы: в них покупают то, что наносят по площади.
+#: Единицы массы: рядом с графой массы они относятся к ней, а не к количеству;
+#: в них же покупают то, что наносят по площади.
 _MASS_UNITS = frozenset({"кг", "т"})
 
 #: Соответствие значения category из ответа модели.
@@ -306,7 +304,6 @@ class PageData:
     layout: PageLayout | None = None
     markdown: str | None = None
     ocr: bool = False
-    recovered: list | None = None
 
 
 class TableResult(BaseModel):
@@ -1349,16 +1346,6 @@ def iter_pages(
         if chosen is not None and number not in chosen:
             continue
         if number in scans:
-            from tender.pdf.alternate import read_grid
-            try:
-                recovered = read_grid(path, doc.path, number, notes) if path.is_file() else []
-            except Exception as error:
-                notes.append(f"{doc.path}, с. {number} — PDFium: {error}")
-                recovered = []
-            if recovered:
-                counters["pages"] = counters.get("pages", 0) + 1
-                yield PageData(number=number, recovered=recovered)
-                continue
             if ocr is None:
                 notes.append(
                     _SCAN_WARNING.format(path=doc.path, page=number)
@@ -1447,12 +1434,6 @@ def extract(
     foreign = None if doc.doc_type == _VOR_TYPE else ForeignTables()
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
-        if page.recovered:
-            result.positions.extend(page.recovered)
-            count = len({p.sources[0].table for p in page.recovered})
-            stats["tables"] = stats.get("tables", 0) + count
-            table_no += count
-            continue
         before = len(result.positions)
         for table in page_tables(page):
             if doc.spec_pages and not is_spec_table(table):

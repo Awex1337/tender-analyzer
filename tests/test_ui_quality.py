@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 import tender.ui
 from streamlit.testing.v1 import AppTest
 
+from tender.bench import CSV_HEADER
 from tender.edits import Edits, result_version, save_edits
-from tender.schema import Category, Position, PositionList, load_positions, save_positions
+from tender.schema import Category, Position, PositionList, save_positions
 
 _SLUG = "kachestvo"
 _SCREEN = "Качество"
 _NO_RESULT = "Перечня ещё нет: сначала обработайте тендер."
-_NO_GOLD = "Эталона нет: книга «Расчет» к тендеру не добавлена."
+_NO_GOLD = "Книга «Расчет» к тендеру не добавлена"
 
 
 def _position(name: str, quantity: float) -> Position:
@@ -88,6 +90,16 @@ def _open_quality(at: AppTest) -> AppTest:
     return at
 
 
+def html_text(at: AppTest) -> str:
+    """Разметка экрана одним текстом."""
+    return " ".join(str(block.proto.body) for block in at.get("html"))
+
+
+def metrics(at: AppTest) -> list[str]:
+    """Показатели на карточках."""
+    return re.findall(r'"ta-metric">([^<]*)<', html_text(at))
+
+
 def test_no_result_shows_info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Без ``result.json`` экран сообщает, что перечня ещё нет."""
     root = tmp_path / "data"
@@ -106,21 +118,23 @@ def test_no_gold_shows_info(data_dir: Path) -> None:
     (data_dir / "gold" / f"{_SLUG}.json").unlink()
 
     at = _open_quality(_app())
-    assert [info.value for info in at.info] == [_NO_GOLD]
+    assert any(_NO_GOLD in info.value for info in at.info)
+    assert "quality-run" not in [button.key for button in at.button]
 
 
 def test_run_shows_metrics(data_dir: Path) -> None:
-    """Кнопка «Рассчитать» показывает метрики и таблицы расхождений."""
+    """Кнопка «Сравнить» показывает показатели и вкладки расхождений."""
     at = _open_quality(_app())
     at.button(key="quality-run").click().run()
     assert not at.exception
 
-    values = [metric.value for metric in at.metric]
     # Полнота: 1 из 2; точность: 1 из 2 (одна позиция пропущена, одна лишняя).
-    assert values[0] == "50.0 %"
-    assert values[1] == "50.0 %"
-    assert any("Пропущено: 1" in str(item.value) for item in at.markdown)
-    assert any("Лишнее: 1" in str(item.value) for item in at.markdown)
+    assert metrics(at) == ["50 %", "50 %", "50 %"]
+    assert [tab.label for tab in at.tabs] == [
+        "Пропущено: 1", "Лишнее: 1", "Не совпало количество: 0",
+    ]
+    assert at.dataframe[0].value.iloc[0].tolist() == ["Лампа 100Вт", "шт", "10", "—"]
+    assert at.dataframe[1].value.iloc[0].tolist() == ["Автомат 32А", "шт", "—", "4"]
 
 
 def test_report_is_not_recalculated(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,7 +154,7 @@ def test_report_is_not_recalculated(data_dir: Path, monkeypatch: pytest.MonkeyPa
     at = _app()
     at = _open_quality(at)
     assert calls == 0
-    assert at.metric == []
+    assert metrics(at) == []
 
     at.button(key="quality-run").click().run()
     assert not at.exception
@@ -156,7 +170,7 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
     at = _open_quality(_app())
     at.button(key="quality-run").click().run()
     assert not at.exception
-    assert at.metric[0].value == "50.0 %"
+    assert metrics(at)[0] == "50 %"
 
     work = data_dir / "work" / _SLUG
     # ``base`` обязан совпадать с хешем ``result.json``, иначе правки считаются
@@ -169,20 +183,45 @@ def test_edits_change_signature_and_recalc(data_dir: Path) -> None:
 
     at.run()
     assert not at.exception
-    assert at.metric == []
+    assert metrics(at) == []
 
     at.button(key="quality-run").click().run()
     assert not at.exception
-    assert at.metric[0].value == "100.0 %"
-    assert at.metric[0].delta == "+50.0 п.п."
+    assert metrics(at)[0] == "100 %"
+    assert "Без ваших правок 50 %" in html_text(at)
 
 
-def test_feedback_export(data_dir: Path) -> None:
-    """Кнопка «Выгрузить правки» пишет ``feedback.jsonl`` и показывает путь."""
+def test_journal_for_developer(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Журнал правок можно скачать или открыть в папке; без правок кнопок нет."""
     at = _open_quality(_app())
-    at.button(key="feedback-export").click().run()
-    assert not at.exception
+    assert not at.download_button
 
-    path = data_dir / "work" / _SLUG / "feedback.jsonl"
-    assert path.is_file()
-    assert any("Правки сохранены" in str(item.value) for item in at.success)
+    work = data_dir / "work" / _SLUG
+    save_edits(
+        work / "edits.json",
+        Edits(base=result_version(work / "result.json"), added=[_position("Лампа", 1.0)]),
+    )
+    at.run()
+    assert [button.key for button in at.download_button] == ["feedback-download"]
+
+    opened: list[Path] = []
+    monkeypatch.setattr("tender.ui.quality._open_folder", opened.append)
+    at.button(key="feedback-open").click().run()
+    assert not at.exception
+    assert opened == [work]
+    assert "Лампа" in (work / "feedback.jsonl").read_text(encoding="utf-8")
+
+
+def test_history_shows_past_runs(data_dir: Path) -> None:
+    """Прошлые замеры: дата, версия, полнота и точность."""
+    values = dict.fromkeys(CSV_HEADER, "")
+    values.update(
+        date="20260102-030405", tag="patch 1", tender=_SLUG, recall="0.775", precision="0.4"
+    )
+    (data_dir / "bench.csv").write_text(
+        ",".join(CSV_HEADER) + "\n" + ",".join(values.values()) + "\n", encoding="utf-8"
+    )
+    at = _open_quality(_app())
+    assert at.dataframe[0].value.iloc[0].tolist() == [
+        "02.01.2026 03:04", "patch 1", "77,5 %", "40 %",
+    ]

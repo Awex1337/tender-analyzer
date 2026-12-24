@@ -1,11 +1,31 @@
-"""Замечания проверяющего о расхождении количества в чертеже и книге."""
+"""Замечания проверяющего о расхождении количества в чертеже и книге.
+
+Новые замечания больше не записываются, а записанные раньше применяются при каждой сборке.
+"""
 import json
 
+from tender.extract.base import name_similarity
 from tender.schema import SourceRef
 
+#: Сходство названия с текстом замечания, при котором это та же строка чертежа, в процентах.
+_SAME_NAME = 80
 
-def is_grid(p):
-    return len(p.sources) == 1 and (p.sources[0].snippet or "").startswith("PDFium · ")
+
+def _noted_rows(result, check, src, other):
+    """Строки перечня, к которым относится замечание.
+
+    Раньше чертёж читался по-другому, и номер строки мог измениться. Тогда строка узнаётся
+    по листу, количеству, единице и названию: оно записано в начале ссылки на книгу.
+    """
+    exact = [p for p in result if src in p.sources]
+    if exact or "original" not in check:
+        return exact
+    return [
+        p for p in result
+        if (p.quantity, p.unit) == (check["original"], check["unit"])
+        and any((s.file, s.page) == (src.file, src.page) for s in p.sources)
+        and name_similarity(p.name, other.snippet or "") >= _SAME_NAME
+    ]
 
 
 def apply_reviews(result, warnings, register):
@@ -15,7 +35,7 @@ def apply_reviews(result, warnings, register):
     for check in checks:
         src = SourceRef.model_validate(check["source"])
         other = SourceRef.model_validate(check["reference"])
-        found = [p for p in result if src in p.sources]
+        found = _noted_rows(result, check, src, other)
         if len(found) != 1 or found[0].quantity is None or (
             "original" in check and (found[0].quantity != check["original"]
                                     or found[0].unit != check["unit"])

@@ -139,6 +139,8 @@ def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
         return extract_vor
     if doc_type is DocType.TECH_PART and ext in _DOCX_EXTS:
         return _extract_tech_part
+    if doc_type is DocType.SPEC_DRAWING and ext in _DOCX_EXTS:
+        return extract_docx
     if doc_type in (DocType.SPEC_DRAWING, DocType.VOR) and ext in _PDF_EXTS:
         return lambda doc, path, llm: pdf_spec.extract(doc, path, llm, ocr=ocr)
     if doc_type is DocType.QUESTIONNAIRE and ext in _PDF_EXTS:

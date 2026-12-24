@@ -91,7 +91,7 @@ def test_run_extract_without_on_progress(
         (DocType.TECH_PART, ".docx", True),
         (DocType.TECH_PART, ".pdf", False),
         (DocType.SPEC_DRAWING, ".pdf", True),
-        (DocType.SPEC_DRAWING, ".docx", False),
+        (DocType.SPEC_DRAWING, ".docx", True),
         (DocType.QUESTIONNAIRE, ".pdf", True),
         (DocType.QUESTIONNAIRE, ".docx", False),
         (DocType.UNKNOWN, ".pdf", False),

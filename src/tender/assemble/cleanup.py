@@ -11,6 +11,7 @@ from tender.schema import (
     LOAD_TABLE,
     PRODUCT_PARTS,
     QTY_MIXED,
+    REQUIREMENTS_ONLY,
     WORK_VOLUME,
     Position,
     PositionList,
@@ -40,12 +41,13 @@ _REASON_TOTAL = "итоговая строка"
 _REASON_NOTE = "примечание"
 _REASON_HEADING = "заголовок раздела"
 
-# Таблица целиком не о поставке: причина по признаку, который поставил разбор PDF.
+# Таблица целиком не о поставке: причина по признаку, который поставил разбор документа.
 _FOREIGN_REASONS = {
     WORK_VOLUME: "ведомость объёмов работ",
     LOAD_TABLE: "таблица нагрузок",
     EXISTING_SCHEME: _REASON_EXISTING,
     PRODUCT_PARTS: "состав изделия",
+    REQUIREMENTS_ONLY: "таблица требований без количества",
 }
 
 # Строка-группа: только название раздела поставки, без чего-либо ещё.

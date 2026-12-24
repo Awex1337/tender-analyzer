@@ -21,7 +21,7 @@ from tender.extract.base import ExtractResult, MachineItem, WorkItem, snippet
 from tender.extract.vor_formula import U, fix_unit
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
-from tender.schema import Category, Position, SourceRef
+from tender.schema import REQUIREMENTS_ONLY, Category, Position, SourceRef
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
@@ -66,6 +66,10 @@ _REQUIREMENT_KEYWORDS = ("требуемое значение", "наимено�
 
 # Заголовок таблицы требований: роль колонок не определяется.
 _REQUIREMENT_ROLES: dict[str, int] = {}
+
+# Графы таблицы требований: название параметра и его значение.
+_PARAMETER_KEYWORDS = ("наименование параметра",)
+_VALUE_KEYWORDS = ("требуемое значение",)
 
 # Порог схожести наименования позиции и заголовка таблицы требований.
 _REQUIREMENT_MIN_SCORE = 80.0
@@ -140,6 +144,8 @@ class _Table(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     roles: dict[str, int] = Field(default_factory=dict)
     is_requirement: bool = False
+    #: Графа изделия в таблице с параметрами, где каждая строка — своё изделие.
+    product_index: int | None = None
     #: 1-based номер первой строки данных внутри ``table.rows`` документа.
     first_row_index: int = 1
 
@@ -274,6 +280,24 @@ def _is_requirement_header(header: list[str]) -> bool:
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
 
 
+def _product_column(header: list[str]) -> int | None:
+    """Графа изделия таблицы требований или ``None``.
+
+    Таблица «Наименование продукции | Наименование параметра | Требуемое значение»
+    перечисляет изделия, а таблица без графы изделия описывает одно изделие из заголовка.
+    """
+    if not all(_match_role(" ".join(header), keys) for keys in (_PARAMETER_KEYWORDS, _VALUE_KEYWORDS)):
+        return None
+    return next(
+        (
+            index
+            for index, cell in enumerate(header)
+            if _match_role(cell, _NAME_KEYWORDS) and not _match_role(cell, _PARAMETER_KEYWORDS)
+        ),
+        None,
+    )
+
+
 # Ключевые слова ролей, проверяемых по общему правилу ``_match_role``.
 _ROLE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "dismantle": _DEMOLISH_KEYWORDS,
@@ -371,13 +395,20 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
             data_start = 2
 
     is_requirement = _is_requirement_header(header)
+    product_index = _product_column(header) if is_requirement else None
+    if product_index is not None and any(_is_qty_header(cell) for cell in header):
+        # Изделия с количеством — обычная спецификация, хотя в ней есть и параметры.
+        is_requirement = False
     roles = _REQUIREMENT_ROLES if is_requirement else _assign_roles(header)
+    if product_index is not None and not is_requirement:
+        roles["name"] = product_index
     return _Table(
         number=number,
         heading=heading,
         rows=rows[data_start:],
         roles=roles,
         is_requirement=is_requirement,
+        product_index=product_index,
         first_row_index=data_start + 1,
     )
 
@@ -929,6 +960,32 @@ def _requirement_text(table: _Table) -> str:
     return "\n".join(lines)
 
 
+def _repeats_product(table: _Table, offset: int) -> bool:
+    """Строка с ещё одним параметром того же изделия: ячейки изделия объединены по вертикали."""
+    if table.product_index is None or offset == 0:
+        return False
+    columns = (table.product_index, table.roles.get("qty"))
+    above, row = table.rows[offset - 1], table.rows[offset]
+    return all(_cell_at(above, index) == _cell_at(row, index) for index in columns)
+
+
+def _required_products(doc: DocumentRecord, table: _Table) -> list[Position]:
+    """Изделия таблицы требований: количества в ней нет, поэтому строки идут с пометкой."""
+    positions: list[Position] = []
+    for offset, cells in enumerate(table.rows):
+        if _repeats_product(table, offset):
+            continue
+        name = _flatten(_cell_at(cells, table.product_index))
+        if not any(char.isalpha() for char in name) or len(_unique_cells(cells)) < 2:
+            continue
+        position = _build_position(
+            doc, table, table.first_row_index + offset, cells, None, None, name, None, None, []
+        )
+        position.flags.append(REQUIREMENTS_ONLY)
+        positions.append(position)
+    return positions
+
+
 def _best_position(
     positions: list[Position], heading: str | None
 ) -> Position | None:
@@ -955,7 +1012,7 @@ def _apply_requirements(
 ) -> None:
     """Дописать текст таблиц требований в характеристики подходящих позиций."""
     for index, table in enumerate(tables):
-        if not table.is_requirement:
+        if not table.is_requirement or table.product_index is not None:
             continue
 
         text = _requirement_text(table)
@@ -1013,6 +1070,9 @@ def extract(
         # жилами»). Даёт имя строкам без наименования; сбрасывается на каждой
         # строке-группе, закрытой колонкой категории.
         name_group: str | None = None
+        if table.product_index is not None and table.is_requirement:
+            positions.extend(_required_products(doc, table))
+            continue
         if table.is_requirement or "name" not in table.roles:
             continue
 
@@ -1027,6 +1087,8 @@ def extract(
         table_positions: list[Position] = []
         for offset, cells in enumerate(table.rows):
             row_index = table.first_row_index + offset
+            if _repeats_product(table, offset):
+                continue
             if _is_group_row(cells, table.roles.get("name")):
                 text = _group_text(cells, table.roles.get("name"))
                 group = text

@@ -36,6 +36,8 @@ _CASES: list[tuple[str, str, DocType, str, bool]] = [
     ("1", ".pdf", DocType.SPEC_DRAWING, "", False),
     ("01. Схема ИТС", ".pdf", DocType.SPEC_DRAWING, "", False),
     ("док", ".pdf", DocType.SPEC_DRAWING, "Спецификация оборудования", False),
+    ("док", ".docx", DocType.SPEC_DRAWING, "Приложение 3\nСпецификация оборудования и материалов", False),
+    ("док", ".docx", DocType.UNKNOWN, "Письмо\n" * 6 + "Спецификация оборудования и материалов", False),
     ("прочее", ".txt", DocType.UNKNOWN, "", False),
     # Реальные имена тестовых тендеров (уточнение правил после проверки на них).
     ("01. П3300024-М7-2024_1-ИОС1.1.ГЧ1 Схема ИТС", ".pdf", DocType.SPEC_DRAWING, "", False),

@@ -17,6 +17,10 @@ _UNIT_TAIL_RE = re.compile(
 _METER_KEYWORDS: tuple[str, ...] = ("кабел", "провод", "металлорукав")
 
 
+#: Чем изделие снабжено: «ящик с кабельным зажимом» — ящик, а не кабель.
+_EQUIPPED_RE = re.compile(r"\sсо?\s")
+
+
 def _is_pdf_table(position: Position) -> bool:
     """True, если позиция пришла из таблицы PDF-документа."""
     return any(
@@ -41,7 +45,7 @@ def _apply_pdf_default(position: Position) -> None:
     if position.unit or position.quantity is None or not _is_pdf_table(position):
         return
 
-    name = position.name.lower()
+    name = _EQUIPPED_RE.split(position.name.lower(), maxsplit=1)[0]
     if any(keyword in name for keyword in _METER_KEYWORDS):
         position.unit = "м"
     elif float(position.quantity).is_integer():

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tender.pdf.layout import PageLayout, Rule, Word
-from tender.pdf.table import RawTable, TableFrame, detect_frames
+from tender.pdf.table import RawTable, TableFrame, detect_frames, find_tables
 
 # Координаты синтетических листов: заголовок сверху, таблица под ним, штамп внизу.
 _TOP = 50.0
@@ -295,3 +295,20 @@ def test_frame_is_dataclass() -> None:
 
     assert frame.page == 2
     assert frame.header_bottom == 0.0
+
+
+@pytest.mark.parametrize("lines", [(205.0, 255.0), (40.0, 45.0)], ids=["слева", "справа"])
+def test_open_side_of_name_column(lines: tuple[float, ...]) -> None:
+    """Слева или справа от «Наименование» нет линии: таблица читается по словам шапки."""
+    words = [
+        word("Наименование", 50.0, 200.0),
+        word("Кол-во", 210.0, 250.0),
+        word("Болт", 50.0, 120.0, top=75.0, bottom=85.0),
+        word("10", 215.0, 225.0, top=75.0, bottom=85.0),
+    ]
+
+    tables = find_tables(layout(words, v_rules=[v_rule(x, bottom=90.0) for x in lines]))
+
+    assert [(table.header, table.rows) for table in tables] == [
+        (["Наименование", "Кол-во"], [["Болт", "10"]])
+    ]

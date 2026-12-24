@@ -50,7 +50,9 @@ __all__ = [
     "iter_pages",
     "page_context",
     "page_tables",
+    "sheet_tables",
     "page_text",
+    "sheet_positions",
     "table_positions",
 ]
 
@@ -194,6 +196,9 @@ _SCAN_WARNING = "{path}: стр. {page} — скан, OCR отключён, ст
 
 #: Текст предупреждения о пропущенной странице без разметки.
 _NO_LAYOUT_WARNING = "{path}: стр. {page} — разметка страницы недоступна, страница пропущена"
+
+#: Текст предупреждения о листе, на котором разбор таблиц завершился ошибкой.
+_SHEET_ERROR_WARNING = "{path}: стр. {page} — таблицы не разобраны, проверьте лист вручную: {error}"
 
 #: Текст предупреждения о пропущенном листе распознавания.
 _OCR_WARNING = "{path}: стр. {page} — лист распознавания не разобран, страница пропущена"
@@ -1200,6 +1205,39 @@ def page_tables(page: PageData) -> list[RawTable]:
     return []
 
 
+def sheet_tables(doc_path: str, page: PageData, warnings: list[str]) -> list[RawTable]:
+    """Таблицы страницы; ошибка разбора листа уходит в предупреждения.
+
+    Один сложный лист не должен лишать перечень остальных листов документа.
+
+    Args:
+        doc_path: Путь документа для текста предупреждения.
+        page: Страница из :func:`iter_pages`.
+        warnings: Список, куда добавляется предупреждение.
+
+    Returns:
+        Таблицы страницы или пустой список, если лист не разобрался.
+    """
+    try:
+        return page_tables(page)
+    except Exception as error:  # noqa: BLE001 - ошибка одного листа не роняет документ
+        warnings.append(_SHEET_ERROR_WARNING.format(path=doc_path, page=page.number, error=error))
+        return []
+
+
+def sheet_positions(
+    table: RawTable, context: TableContext, llm: Any, warnings: list[str]
+) -> TableResult:
+    """Позиции таблицы; ошибка разбора строк уходит в предупреждения, как в :func:`sheet_tables`."""
+    try:
+        return table_positions(table, context, llm)
+    except Exception as error:  # noqa: BLE001 - ошибка одного листа не роняет документ
+        warnings.append(
+            _SHEET_ERROR_WARNING.format(path=context.doc_path, page=context.page, error=error)
+        )
+        return TableResult()
+
+
 def page_text(page: PageData) -> str:
     """Текст содержимого страницы без штампа: строки через перевод строки."""
     if page.layout is not None:
@@ -1373,9 +1411,15 @@ def iter_pages(
         try:
             with pdfplumber.open(str(path)) as pdf:
                 page = pdf.pages[number - 1]
-                layout = layout_from_pdf_page(page, number, doc.needs_encoding_fix)
-                # Картинка или чертёж на листе: содержимое распознаётся поверх текстового слоя.
-                need = ocr is not None and page_needs_ocr(page, layout)
+                try:
+                    layout = layout_from_pdf_page(page, number, doc.needs_encoding_fix)
+                    # Картинка или чертёж на листе: содержимое распознаётся поверх текстового слоя.
+                    need = ocr is not None and page_needs_ocr(page, layout)
+                except Exception as error:  # noqa: BLE001 - ошибка одного листа не роняет документ
+                    notes.append(
+                        _SHEET_ERROR_WARNING.format(path=doc.path, page=number, error=error)
+                    )
+                    continue
         except OSError:
             notes.append(
                 _NO_LAYOUT_WARNING.format(path=doc.path, page=number)
@@ -1435,11 +1479,13 @@ def extract(
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
         before = len(result.positions)
-        for table in page_tables(page):
+        for table in sheet_tables(doc.path, page, result.warnings):
             if doc.spec_pages and not is_spec_table(table):
                 continue
             table_no += 1
-            parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
+            parsed = sheet_positions(
+                table, page_context(doc.path, page, table_no), llm, result.warnings
+            )
             flag = foreign.flag(table, page.layout) if foreign is not None else None
             if flag is not None:
                 for position in parsed.positions:

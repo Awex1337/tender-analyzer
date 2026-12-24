@@ -27,7 +27,7 @@ from tender.schema import Category, Position, SourceRef
 from .base import ExtractResult, name_similarity
 from tender.pdf.layout import group_lines
 
-from .pdf_spec import iter_pages, page_context, page_tables, page_text, table_positions
+from .pdf_spec import iter_pages, page_context, page_text, sheet_positions, sheet_tables
 from .vor_formula import U, fix_unit
 
 __all__ = ["QUESTIONNAIRE_SCHEMA", "QuestionAnswer", "extract", "parse_heading", "stamp_fallback_name"]
@@ -333,9 +333,11 @@ def extract(
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
         text = page_text(page)
         pages.append((page, text))
-        for table in page_tables(page):
+        for table in sheet_tables(doc.path, page, result.warnings):
             table_no += 1
-            parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
+            parsed = sheet_positions(
+                table, page_context(doc.path, page, table_no), llm, result.warnings
+            )
             result.positions.extend(parsed.positions)
             result.dismantled.extend(parsed.dismantled)
             result.warnings.extend(parsed.warnings)

@@ -201,7 +201,9 @@ def _find_hidden_specs(
             continue
         if record.sha256 not in known:
             try:
-                known[record.sha256] = find_spec_pages(files / record.path, table_pages[record.path])
+                known[record.sha256] = find_spec_pages(
+                    files / record.path, table_pages[record.path], record.warnings
+                )
             except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
                 record.warnings.append(f"не удалось проверить таблицы: {error}")
                 continue

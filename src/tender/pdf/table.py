@@ -449,14 +449,23 @@ def _group_by_cells(
         v_rules: Вертикальные линии, пересекающие полосу заголовка.
 
     Returns:
-        Линии группы якоря слева направо.
+        Линии группы якоря слева направо; пустой список, если слева или справа от
+        якоря линии нет.
     """
     if not v_rules:
         return []
 
     ordered = sorted(v_rules, key=lambda rule: rule.x0)
-    left = max((rule for rule in ordered if rule.x0 <= anchor.x0), key=lambda rule: rule.x0)
-    right = min((rule for rule in ordered if rule.x0 >= anchor.x1), key=lambda rule: rule.x0)
+    left = max(
+        (rule for rule in ordered if rule.x0 <= anchor.x0), key=lambda rule: rule.x0, default=None
+    )
+    right = min(
+        (rule for rule in ordered if rule.x0 >= anchor.x1), key=lambda rule: rule.x0, default=None
+    )
+    if left is None or right is None:
+        # Графа «Наименование» с этой стороны не закрыта: по линиям её не выделить,
+        # колонки берутся по словам шапки, как в таблице без линий.
+        return []
     group = [left, right] if left is not right else [left]
 
     words = _band_words_of(layout, band)

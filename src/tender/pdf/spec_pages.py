@@ -231,12 +231,15 @@ class ForeignTables:
         return not titled and table.page == self._page + 1 and header == self._header
 
 
-def find_spec_pages(path: Path, pages: list[int]) -> list[int]:
+def find_spec_pages(
+    path: Path, pages: list[int], warnings: list[str] | None = None
+) -> list[int]:
     """Номера страниц, на которых есть спецификация.
 
     Args:
         path: Путь к файлу PDF.
         pages: Страницы, которые стоит проверить (см. :func:`may_have_spec`), с 1.
+        warnings: Список, куда добавляются листы, на которых разбор таблиц не удался.
 
     Returns:
         Номера страниц по возрастанию.
@@ -247,7 +250,15 @@ def find_spec_pages(path: Path, pages: list[int]) -> list[int]:
     with pdfplumber.open(path) as pdf:
         for number in sorted(pages):
             page = pdf.pages[number - 1]
-            if any(is_spec_table(table) for table in find_tables(layout_from_pdf_page(page, number))):
+            try:
+                tables = find_tables(layout_from_pdf_page(page, number))
+            except Exception as error:  # noqa: BLE001 - ошибка одного листа не роняет документ
+                tables = []
+                if warnings is not None:
+                    warnings.append(
+                        f"стр. {number} — таблицы не разобраны, проверьте лист вручную: {error}"
+                    )
+            if any(is_spec_table(table) for table in tables):
                 found.append(number)
             # Разметка листа большая: без очистки память растёт с каждой страницей.
             page.close()

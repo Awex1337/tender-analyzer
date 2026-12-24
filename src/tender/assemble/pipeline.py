@@ -61,7 +61,9 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
 
     source = load_positions(path).positions
     from tender.assemble.numbered import partition, restore
-    ordinary, blocks = partition(source)
+    from tender.assemble.drawing import attach, is_grid
+    drawings = [p for p in source if is_grid(p)]
+    ordinary, blocks = partition([p for p in source if not is_grid(p)])
     cleaned, rejected_cleanup = clean_positions([p.model_copy(deep=True) for p in ordinary])
     after_nodes, rejected_nodes, details = apply_nodes(cleaned)
     rejected = [*rejected_cleanup, *rejected_nodes]
@@ -77,6 +79,8 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
             pos.customer_supplied = True
 
     warnings: list[str] = []
+    if drawings:
+        attach(result, drawings, warnings, wd / "drawing_conflicts.json")
     names = classify_positions(result, llm=llm, warnings=warnings)
     conflicts = [p for p in result if getattr(p, "qty_conflict", False)]
     llm_positions = [p for p in result if "category_llm" in (getattr(p, "flags", None) or [])]

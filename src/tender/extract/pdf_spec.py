@@ -300,6 +300,7 @@ class PageData:
     layout: PageLayout | None = None
     markdown: str | None = None
     ocr: bool = False
+    recovered: list | None = None
 
 
 class TableResult(BaseModel):
@@ -840,7 +841,13 @@ def _apply_answer(
 
         confidence = _confidence(ctx.ocr, _CONFIDENCE_LLM)
         quantity = row.quantity
-        if quantity is not None and quantity not in _row_numbers(text):
+        qty_col = table.roles.get("qty") if table is not None else None
+        numbers = [_row_numbers(_cell(by_number[n], qty_col)) for n in picked]
+        has_mixed = table is not None and any(n-1 in table.mixed_qty for n in picked)
+        if quantity is not None and not has_mixed and (qty_col is None or
+                [v for v in numbers if v] != [{quantity}]):
+            result.warnings.append(f"{ctx.doc_path}, с. {ctx.page}, табл. {ctx.table_no}, "
+                                   f"строки {picked} — количество модели не подтверждено графой")
             quantity = None
             confidence -= _QTY_PENALTY
 
@@ -1310,6 +1317,16 @@ def iter_pages(
         if chosen is not None and number not in chosen:
             continue
         if number in scans:
+            from tender.pdf.alternate import read_grid
+            try:
+                recovered = read_grid(path, doc.path, number, notes) if path.is_file() else []
+            except Exception as error:
+                notes.append(f"{doc.path}, с. {number} — PDFium: {error}")
+                recovered = []
+            if recovered:
+                counters["pages"] = counters.get("pages", 0) + 1
+                yield PageData(number=number, recovered=recovered)
+                continue
             if ocr is None:
                 notes.append(
                     _SCAN_WARNING.format(path=doc.path, page=number)
@@ -1396,6 +1413,13 @@ def extract(
     table_no = 0
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
+        if page.recovered:
+            result.positions.extend(page.recovered)
+            count = len({p.sources[0].table for p in page.recovered})
+            stats["tables"] = stats.get("tables", 0) + count
+            table_no += count
+            continue
+        before = len(result.positions)
         for table in page_tables(page):
             if doc.spec_pages and not is_spec_table(table):
                 continue
@@ -1408,6 +1432,13 @@ def extract(
             stats["dropped"] = stats.get("dropped", 0) + parsed.dropped
             stats["llm_calls"] = stats.get("llm_calls", 0) + parsed.llm_calls
 
+        from tender.pdf.alternate import node_warning
+        for position in result.positions[before:]:
+            for ref in position.sources:
+                if warning := node_warning(ref):
+                    result.warnings.append(warning)
+        if page.ocr and before == len(result.positions):
+            result.warnings.append(f"{doc.path}, с. {page.number} — OCR без позиций, проверить изображение")
         if page.ocr:
             stats["ocr_pages"] = stats.get("ocr_pages", 0) + 1
 

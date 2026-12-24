@@ -363,6 +363,9 @@ def run_extract(
 
     if only is None:
         for doc in inventory.documents:
+            from tender.pdf.alternate import review_scans
+            if warning := review_scans(doc):
+                summary.warnings.append(warning)
             unreadable = unreadable_text(doc.path)
             if unreadable is not None:
                 summary.warnings.append(_with_path(doc.path, unreadable))

@@ -33,6 +33,7 @@ from tender.pdf.clean import (
     stamp_keyword_count,
 )
 from tender.pdf.layout import layout_text
+from tender.pdf.quantity_rows import quantity_rows
 from tender.pdf.table import (
     RawTable,
     compact,
@@ -1386,23 +1387,31 @@ def chosen_pages(doc: DocumentRecord) -> list[int]:
 
 
 def skipped_pages(doc: DocumentRecord, path: Path) -> Iterator[PageData]:
-    """Страницы с шапкой таблицы, которые опись не признала спецификацией.
+    """Страницы документа, которые не разбираются, но держат строки таблиц.
 
-    Позиции из них не берутся. Они нужны учёту строк: спецификация на них видна как
-    неразобранная, а не пропадает. Лист, который не читается, пропускается молча.
+    Это страницы с шапкой таблицы, которые опись не признала спецификацией, и любые
+    листы со строками, где есть единица и количество: у продолжения таблицы шапки
+    часто нет, а вертикальную шапку опись не видит. Позиции отсюда не берутся, они
+    нужны учёту строк. Лист, который не читается, пропускается молча.
     """
-    numbers = [n for n in doc.other_table_pages if n not in {*doc.spec_pages, *doc.scan_pages}]
-    if not doc.spec_pages or not numbers:
+    read = {*doc.spec_pages, *doc.scan_pages}
+    rest = [number for number in range(1, (doc.pages or 0) + 1) if number not in read]
+    if not doc.spec_pages or not rest:
         return
-    with pdfplumber.open(str(path)) as pdf:
-        for number in sorted(numbers):
+    try:
+        opened = pdfplumber.open(str(path))
+    except Exception:  # noqa: BLE001 - об ошибке файла скажет чтение самих спецификаций
+        return
+    with opened as pdf:
+        for number in rest:
             page = pdf.pages[number - 1]
             try:
                 layout = layout_from_pdf_page(page, number, doc.needs_encoding_fix)
             except Exception:  # noqa: BLE001 - лист и так не разбирается
                 layout = None
             page.close()
-            yield PageData(number=number, layout=layout, skipped=True)
+            if number in doc.other_table_pages or (layout is not None and quantity_rows(layout)):
+                yield PageData(number=number, layout=layout, skipped=True)
 
 
 def iter_pages(

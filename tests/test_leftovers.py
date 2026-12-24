@@ -126,6 +126,27 @@ def test_double_quantity_on_skipped_page(tmp_path: Path) -> None:
     assert [row.text for row in result.leftovers.rows] == ["1 | Полка навесная | шт. / кг | 50 / 0,05"]
 
 
+def test_pages_without_header_are_accounted(tmp_path: Path) -> None:
+    """В документе, где разбирается только спецификация, строки видны на любом листе."""
+    spec = ["Поз.", "Наименование и техническая характеристика", "Ед. изм.", "Кол."]
+    result = _extract_pdf(
+        tmp_path,
+        [(800, [spec, ["1", "Скоба малая", "шт.", "8"]])],
+        [(800, [["2", "Полка навесная", "шт.", "4"]])],
+        [(800, [["3", "Петля дверная", "шт. / кг", "2 / 0,3"]])],
+        [(800, [["Просто текст", "без", "всякого", "числа"]])],
+        [(800, [["9", "Крюк настенный", "шт.", "5"]])],
+        spec_pages=[1],
+    )
+
+    assert [position.name for position in result.positions] == ["Скоба малая"]
+    assert [(row.text, row.reason, row.page) for row in result.leftovers.rows] == [
+        ("2 | Полка навесная | шт. | 4", UNREAD_TABLE, 2),
+        ("3 | Петля дверная | шт. / кг | 2 / 0,3", UNREAD_TABLE, 3),
+        ("9 | Крюк настенный | шт. | 5", UNREAD_TABLE, 5),
+    ]
+
+
 def test_scan_without_ocr_is_unread_sheet(tmp_path: Path) -> None:
     """Скан без распознавания попадает в список непрочитанных листов."""
     result = _extract_pdf(tmp_path, [(800, [_HEADER])], scan_pages=[1])

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field
 
 from tender.pdf.clean import compact
+from tender.pdf.cell_rows import drawn_borders, inner_tops, is_banner, split_by_tops
 from tender.pdf.layout import PageLayout, Rule, Word, group_lines, group_rows
 from tender.pdf.row_split import QTY_LINES_SEP, has_quantity, quantity_lines, split_columns
 
@@ -1035,20 +1036,18 @@ def _row_cells(words: list[Word], bounds: list[tuple[float, float]]) -> list[str
 
 
 def _band_rows(
-    words: list[Word], bounds: list[tuple[float, float]], roles: dict[str, int]
+    columns: list[list[Word]], roles: dict[str, int]
 ) -> tuple[list[list[str]], bool]:
     """Строки одной полосы таблицы: обычно одна, а при нескольких количествах — по позиции.
 
     Args:
-        words: Слова полосы между двумя линиями.
-        bounds: Границы колонок.
+        columns: Слова полосы между двумя линиями по колонкам.
         roles: Роли колонок.
 
     Returns:
         Пара ``(строки ячеек, осталось ли несколько количеств в одной строке)``.
         Количества неразделённой строки соединены :data:`QTY_LINES_SEP`.
     """
-    columns = _column_words(words, bounds)
     parts = split_columns(columns, roles)
     if parts is not None:
         return [[_cell_text_of(column) for column in part] for part in parts], False
@@ -1091,85 +1090,61 @@ def _row_rules(layout: PageLayout, frame: TableFrame) -> list[float]:
     return sorted(tops)
 
 
-def _separate_items(
-    layout: PageLayout, frame: TableFrame, words: list[Word], top: float, bottom: float
-) -> list[list[str]]:
-    """Разделить смешанную полосу только при подтверждении каждой позиции сеткой и полями."""
-    roles = frame.roles
-    if not {"pos", "name", "mark", "qty", "unit"} <= roles.keys():
-        return []
-    bounds = frame.columns
-    left, right = bounds[0][0], bounds[-1][1]
-    # После удаления штампа и обработки графики граница может состоять
-    # из нескольких отрезков. Через незакрытую графу линию не продлеваем.
-    rules = sorted(
-        (r for r in layout.h_rules if top + _RULE_EPS < r.top < bottom - _RULE_EPS),
-        key=lambda r: r.x0,
-    )
-    cuts = []
-    for rule in rules:
-        if abs(rule.x0 - left) > _RULE_EPS:
-            continue
-        end = rule.x1
-        for part in rules:
-            if part.x0 > end + _RULE_EPS:
-                break
-            if abs(part.top - rule.top) <= _RULE_EPS:
-                end = max(end, part.x1)
-        if end >= right - _RULE_EPS:
-            cuts.append(rule.top)
-    if not cuts:
-        return []
+#: Полоса (pt) над нижней линией шапки, по которой видно, какие границы граф нарисованы.
+_HEADER_STRIP = 8.0
 
-    levels = quantity_lines(_column_words(words, bounds)[roles["qty"]])
-    rows = []
-    numbers: set[str] = set()
-    edges = [top - _RULE_EPS, *sorted(cuts), bottom + _RULE_EPS]
-    for a, b in zip(edges, edges[1:]):
-        part_words = [w for w in words if a <= (w.top + w.bottom) / 2 < b]
-        if not part_words:
-            return []
-        row = _row_cells(part_words, bounds)
-        if not has_quantity(row[roles["qty"]]):
-            # Заголовок группы занимает всю ширину без внутренних вертикальных линий.
-            if any(
-                left + _RULE_EPS < r.x0 < right - _RULE_EPS and r.top < (a + b) / 2 < r.bottom
-                for r in layout.v_rules
-            ):
-                return []
-            row = [""] * len(bounds)
-            row[roles["name"]] = _cell_text_of(part_words)
-        else:
-            number = row[roles["pos"]].removesuffix(".")
-            if not re.fullmatch(r"\d+(?:\.\d+)*", number) or number in numbers:
-                return []
-            if not all(row[roles[key]] for key in ("name", "mark", "unit")):
-                return []
-            numbers.add(number)
-        rows.append(row)
-    return rows if len(numbers) == len(levels) else []
+
+def _band_parts(
+    layout: PageLayout,
+    frame: TableFrame,
+    words: list[Word],
+    bounds: list[tuple[float, float]],
+    top: float,
+    bottom: float,
+) -> tuple[list[list[str]], list[int]]:
+    """Строки полосы между линиями во всю ширину и индексы строк с несколькими количествами.
+
+    Внутри полосы могут быть линии короче таблицы: они обходят объединённую ячейку и делят
+    остальные графы на строки (:func:`~tender.pdf.cell_rows.inner_tops`).
+    """
+    tops = inner_tops(layout.h_rules, bounds, frame.roles.get("qty"), top, bottom)
+    columns = _column_words(words, bounds)
+    parts = split_by_tops(columns, tops) or [columns]
+    rows: list[list[str]] = []
+    mixed: list[int] = []
+    for part in parts:
+        band, is_mixed = _band_rows(part, frame.roles)
+        if is_mixed:
+            mixed.append(len(rows))
+        rows.extend(band)
+    return rows, mixed
 
 
 def _ruled_rows(
-    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]], recover: bool
+    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
 ) -> tuple[list[list[str]], list[float], list[int]]:
     """Строки таблицы на линиях: строка — полоса между соседними линиями.
 
     Полосы выше первой строки под заголовком (сам заголовок) пропускаются, пустые
     полосы тоже. ``row_gaps`` — расстояние от ``bottom`` предыдущей строки до
     ``top`` следующей; для первой строки — от ``header_bottom``. Полоса с
-    несколькими количествами делится на позиции (:func:`_band_rows`).
+    несколькими количествами делится на позиции (:func:`_band_parts`), а строка-заголовок
+    без внутренних вертикальных линий целиком попадает в графу названия.
 
     Args:
         layout: Разметка листа.
         frame: Рамка таблицы.
         bounds: Границы колонок.
-        recover: Проверять составные границы смешанных строк при извлечении позиций.
 
     Returns:
         Тройка ``(строки ячеек, разрывы между строками, строки с несколькими количествами)``.
     """
-    tops = [top for top in _row_rules(layout, frame) if top > frame.header_bottom + _RULE_EPS]
+    rules = _row_rules(layout, frame)
+    tops = [top for top in rules if top > frame.header_bottom + _RULE_EPS]
+    # Текст шапки бывает вплотную к её нижней линии: с этой линии начинается первая строка.
+    under_header = [top for top in rules if top <= frame.header_bottom + _RULE_EPS]
+    if under_header:
+        tops.insert(0, max(under_header))
     if len(tops) < 2:
         return [], [], []
 
@@ -1178,6 +1153,11 @@ def _ruled_rows(
     gaps: list[float] = []
     mixed: list[int] = []
     previous = frame.header_bottom
+    name, qty = frame.roles.get("name"), frame.roles.get("qty")
+    framed = True
+    usual = drawn_borders(
+        layout.v_rules, bounds, frame.header_bottom - _HEADER_STRIP, frame.header_bottom
+    )
     for top, next_top in zip(tops, tops[1:], strict=False):
         # Полоса ниже заголовка и слишком тонкие полосы строками не считаются.
         if next_top - top <= _MIN_ROW_HEIGHT:
@@ -1191,13 +1171,24 @@ def _ruled_rows(
         ]
         if not words:
             continue
-        band, is_mixed = _band_rows(words, bounds, frame.roles)
-        if is_mixed and recover:
-            parts = _separate_items(layout, frame, words, top, next_top)
-            if parts:
-                band, is_mixed = parts, False
-        if is_mixed:
-            mixed.append(len(rows))
+        borders = drawn_borders(layout.v_rules, bounds, top, next_top)
+        # Боковые линии кончились — дальше по листу идёт текст или штамп, а не таблица.
+        framed = framed and {-1, max(usual, default=0)} <= borders
+        if (
+            framed
+            and name is not None
+            and qty is not None
+            and is_banner(borders, usual, name, qty)
+            and not has_quantity(_row_cells(words, bounds)[qty])
+        ):
+            row = [""] * len(bounds)
+            row[name] = _cell_text_of([word for word in words if word.x0 >= bounds[name][0] - _RULE_EPS])
+            rows.append(row)
+            gaps.append(max(0.0, top - previous))
+            previous = next_top
+            continue
+        band, band_mixed = _band_parts(layout, frame, words, bounds, top, next_top)
+        mixed.extend(len(rows) + index for index in band_mixed)
         rows.extend(band)
         # Разрыв отсчитывается от предыдущей строки, поэтому он всегда больше нуля.
         # Позиции одной полосы идут вплотную.
@@ -1384,7 +1375,7 @@ def _caption_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]
 
 
 def _row_texts(
-    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]], recover: bool
+    layout: PageLayout, frame: TableFrame, bounds: list[tuple[float, float]]
 ) -> tuple[list[list[str]], list[float], list[int]]:
     """Строки таблицы: по горизонтальным линиям, а без них — по строкам слов.
 
@@ -1392,21 +1383,18 @@ def _row_texts(
         layout: Разметка листа.
         frame: Рамка таблицы.
         bounds: Границы колонок слева направо.
-        recover: Проверять составные границы смешанных строк при извлечении позиций.
 
     Returns:
         Тройка ``(строки ячеек, разрывы, строки с несколькими количествами)``; длина ``row_gaps`` равна
         длине ``rows``.
     """
-    ruled = _ruled_rows(layout, frame, bounds, recover)
+    ruled = _ruled_rows(layout, frame, bounds)
     if ruled[0]:
         return ruled
     return _line_rows(layout, frame, bounds)
 
 
-def _table_of(
-    layout: PageLayout, frame: TableFrame, headers: list[TableFrame], recover: bool
-) -> RawTable:
+def _table_of(layout: PageLayout, frame: TableFrame, headers: list[TableFrame]) -> RawTable:
     """Сырая таблица по рамке: заголовок, роли, подпись, строки и разрывы.
 
     Колонки берутся из рамки: с вертикальными линиями это промежутки между линиями,
@@ -1416,7 +1404,6 @@ def _table_of(
         layout: Разметка листа.
         frame: Рамка таблицы.
         headers: Рамки всех заголовков листа.
-        recover: Проверять составные границы смешанных строк при извлечении позиций.
 
     Returns:
         Сырая таблица листа.
@@ -1431,7 +1418,7 @@ def _table_of(
         )
 
     ruled = bool(_row_rules(layout, frame))
-    rows, gaps, mixed = _row_texts(layout, frame, bounds, recover)
+    rows, gaps, mixed = _row_texts(layout, frame, bounds)
 
     return RawTable(
         page=layout.number,
@@ -1447,11 +1434,11 @@ def _table_of(
     )
 
 
-def _tables_on(layout: PageLayout, recover: bool) -> list[RawTable]:
+def _tables_on(layout: PageLayout) -> list[RawTable]:
     """Таблицы листа по рамкам :func:`detect_frames`."""
     # Порядок рамок уже задан: сверху вниз, при равной высоте — слева направо.
     headers = detect_frames(layout)
-    return [_table_of(layout, frame, headers, recover) for frame in headers]
+    return [_table_of(layout, frame, headers) for frame in headers]
 
 
 def _readable(tables: list[RawTable]) -> tuple[int, int]:
@@ -1470,7 +1457,7 @@ def _readable(tables: list[RawTable]) -> tuple[int, int]:
     return rows, sum(len(table.roles) for table in tables)
 
 
-def find_tables(layout: PageLayout, *, recover: bool = False) -> list[RawTable]:
+def find_tables(layout: PageLayout) -> list[RawTable]:
     """Разобрать таблицы листа: заголовок, роли, подпись и строки ячеек.
 
     Таблиц ищутся рамками :func:`detect_frames`; строки берутся по горизонтальным
@@ -1483,15 +1470,14 @@ def find_tables(layout: PageLayout, *, recover: bool = False) -> list[RawTable]:
 
     Args:
         layout: Разметка листа.
-        recover: Проверять составные границы смешанных строк при извлечении позиций.
 
     Returns:
         Сырые таблицы сверху вниз, при равной высоте — слева направо.
     """
-    tables = _tables_on(layout, recover)
+    tables = _tables_on(layout)
     if not layout.rotated_words:
         return tables
-    plain = _tables_on(layout.model_copy(update={"rotated_words": []}), recover)
+    plain = _tables_on(layout.model_copy(update={"rotated_words": []}))
     rows, roles = _readable(tables)
     plain_rows, plain_roles = _readable(plain)
     return tables if rows >= plain_rows and roles >= plain_roles else plain

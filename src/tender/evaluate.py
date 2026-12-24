@@ -10,7 +10,6 @@ from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 from tender.normalize import _HOMOGLYPH_TABLE, norm_text, norm_unit, numeric_tokens
 from tender.pdf.layout import fix_mojibake
 from tender.schema import Position, PositionList
-from tender.secondary import cable_score, supplement
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
 
@@ -67,6 +66,31 @@ _STEM_MIN_LEN = 3
 _STEM_LEN = 4
 
 
+# Вторая ступень сверки: количество, которое само по себе опознаёт строку, — дробное
+# или не меньше этого. «2 шт» есть у половины перечня и ничего не доказывает.
+_TELLING_QTY = 20
+
+# Название эталона стоит в характеристиках: порог сходства, минимальная длина и оценка пары.
+_DESCRIBED_RATIO = 90.0
+_DESCRIBED_MIN_LEN = 15
+_DESCRIBED_SCORE = 1000.0
+
+# Слова работ и общие слова: они не говорят, о каком материале речь.
+_WORK_STEMS = frozenset(
+    "устро монта покры засып уклад окрас защит расхо слоя слоев посло толщи диаме серии марки "
+    "соста компл анало цвета издел матер разме номин напря метал конст прокл устан".split()
+)
+
+# Код изделия или материала: «в20», «ко-198», «20-40», «5х35».
+_CODE_RE = re.compile(r"(?:[а-я]+-?)?\d+(?:[.\-х]\d+)*")
+
+# Исполнение кабеля: «нг(А)-LS» и «нг(А)-FRLS» — разные изделия.
+_FIRE_CLASS_RE = re.compile(r"нг\s*(?:\([^)]{1,4}\))?[\s-]*(?:нг)?[\s-]*(fr)?[\s-]*(ls|[hн]f)")
+
+# Второе количество той же поставки, записанное при разборе в примечание.
+_OTHER_QTY_RE = re.compile(r"то же количество: ([\d.]+(?:e[+-]?\d+)?) (\S+)")
+
+
 class QuantityMismatch(BaseModel):
     """A matched pair whose quantities disagree."""
 
@@ -93,6 +117,8 @@ class EvalReport(BaseModel):
     unit_coverage: float
     category_coverage: float
     extra: int
+    # Из них найдено по количеству и признаку материала, а не по названию.
+    matched_by_quantity: int = 0
 
 
 def _position_text(position: Position) -> str:
@@ -181,9 +207,6 @@ def _pair_score(gold: Position, pred: Position, threshold: float) -> float | Non
     порога пара всё равно допускается, когда наборы чисел совпадают, количества
     согласуются и основы слов совпадают: тогда возвращается сам порог.
     """
-    explicit = cable_score(gold, pred, threshold)
-    if explicit is not NotImplemented:
-        return explicit
     gold_text = _match_text(gold)
     pred_text = _match_text(pred)
     score = token_set_ratio(gold_text, pred_text)
@@ -275,14 +298,6 @@ def _match(
             candidates.append((-score, qty_rank, -tiebreak, gold_idx, pred_idx, score))
 
     # Best scores first; ties are broken by quantities, name similarity and list order.
-    # При совпадении базовых марок разных исполнений не выбираем по порядку книги.
-    from collections import Counter
-    restricted = [(i,j) for _,_,_,i,j,_ in candidates
-                  if cable_score(gold_positions[i], pred_positions[j], threshold) is not NotImplemented]
-    if restricted:
-        left = Counter(i for i,_ in restricted)
-        right = Counter(j for _,j in restricted)
-        candidates = [c for c in candidates if not right[c[4]] or (left[c[3]] == right[c[4]] == 1)]
     candidates.sort()
 
     taken_gold: set[int] = set()
@@ -294,7 +309,108 @@ def _match(
         taken_gold.add(gold_idx)
         taken_pred.add(pred_idx)
         pairs.append((gold_idx, pred_idx, score))
-    return supplement(gold_positions, pred_positions, pairs, threshold)
+    return pairs
+
+
+def _evidence_text(position: Position, extra: str = "") -> str:
+    """Текст позиции для второй ступени: кириллица, единый знак размера и точка в числах."""
+    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''} {extra}"))
+    return re.sub(r"(?<=\d)[x×*](?=\d)", "х", text.translate(_HOMOGLYPH_TABLE)).replace(",", ".")
+
+
+def _material_stems(text: str) -> set[str]:
+    """Основы слов, которые называют материал, без слов работ."""
+    return {word[:5] for word in re.findall(r"[^\W\d_]{4,}", text)} - _WORK_STEMS
+
+
+def _codes(text: str) -> set[str]:
+    """Коды из букв с цифрами и составные размеры; одиночные числа кодом не считаются."""
+    return {code for code in _CODE_RE.findall(text) if not code.replace(".", "").isdigit()}
+
+
+def _known_quantities(position: Position) -> list[tuple[float | None, str | None]]:
+    """Количества позиции с единицами: основное и записанное в другой единице."""
+    unit = norm_unit(position.unit) if position.unit else None
+    others = [(float(qty), norm_unit(name)) for qty, name in _OTHER_QTY_RE.findall(position.note or "")]
+    return [(position.quantity, unit), *others]
+
+
+def _same_supply(gold: Position, pred: Position) -> bool:
+    """True, когда количество позиции в единице эталона совпадает с эталоном."""
+    unit = norm_unit(gold.unit) if gold.unit else None
+    return any(
+        _quantities_agree(gold.quantity, quantity) and (unit is None or other is None or unit == other)
+        for quantity, other in _known_quantities(pred)
+    )
+
+
+def _is_described(gold: Position, pred: Position) -> bool:
+    """True, когда название из эталона целиком стоит в характеристиках позиции."""
+    text = _evidence_text(gold)
+    if len(text) < _DESCRIBED_MIN_LEN or not pred.characteristics:
+        return False
+    described = norm_text(pred.characteristics).translate(_HOMOGLYPH_TABLE).replace(",", ".")
+    return token_sort_ratio(text, described) >= _DESCRIBED_RATIO
+
+
+def _evidence_score(gold: Position, pred: Position) -> float | None:
+    """Оценка пары, где названия разные, а количество и материал одни, или ``None``.
+
+    Сметчик пишет работу («Покрытие … мастикой»), документ — материал («Мастика …»).
+    Пара допускается, когда совпали редкое количество, единица и хотя бы одно слово
+    материала или код, а размеры, марки и исполнение кабеля друг другу не противоречат.
+    """
+    if _same_supply(gold, pred) and _is_described(gold, pred):
+        return _DESCRIBED_SCORE
+    quantity = gold.quantity
+    if quantity is None or (float(quantity).is_integer() and quantity < _TELLING_QTY):
+        return None
+    if not _same_supply(gold, pred):
+        return None
+    gold_text, pred_text = _evidence_text(gold), _evidence_text(pred)
+    gold_fire, pred_fire = (
+        _FIRE_CLASS_RE.search(norm_text(f"{p.name} {p.mark or ''}")) for p in (gold, pred)
+    )
+    if gold_fire and pred_fire and gold_fire.groups() != pred_fire.groups():
+        return None
+    gold_marks, pred_marks = _mark_words(gold), _mark_words(pred)
+    if gold_marks and pred_marks and not gold_marks & pred_marks:
+        return None
+    pred_full = _evidence_text(pred, pred.characteristics or "")
+    gold_codes, pred_codes = _codes(gold_text), _codes(pred_full)
+    gold_sizes, pred_sizes = (
+        {code for code in codes if re.fullmatch(r"[\d.]+(?:х[\d.]+)+", code)}
+        for codes in (gold_codes, pred_codes)
+    )
+    if gold_sizes and pred_sizes and not gold_sizes & pred_sizes:
+        return None
+    shared = (_material_stems(gold_text) & _material_stems(pred_full)) | (gold_codes & pred_codes)
+    return len(shared) * 10 + token_set_ratio(gold_text, pred_text) / 10 if shared else None
+
+
+def _match_by_evidence(
+    gold_positions: list[Position],
+    pred_positions: list[Position],
+    pairs: list[tuple[int, int, float]],
+) -> list[tuple[int, int, float]]:
+    """Пары второй ступени среди позиций, которые не сошлись по названию."""
+    taken_gold = {gold_idx for gold_idx, _, _ in pairs}
+    taken_pred = {pred_idx for _, pred_idx, _ in pairs}
+    candidates = sorted(
+        (-score, gold_idx, pred_idx)
+        for gold_idx, gold in enumerate(gold_positions)
+        if gold_idx not in taken_gold
+        for pred_idx, pred in enumerate(pred_positions)
+        if pred_idx not in taken_pred and (score := _evidence_score(gold, pred)) is not None
+    )
+    found: list[tuple[int, int, float]] = []
+    for score, gold_idx, pred_idx in candidates:
+        if gold_idx in taken_gold or pred_idx in taken_pred:
+            continue
+        taken_gold.add(gold_idx)
+        taken_pred.add(pred_idx)
+        found.append((gold_idx, pred_idx, -score))
+    return found
 
 
 def _count_duplicates(positions: list[Position]) -> int:
@@ -325,8 +441,14 @@ def _ratio(numerator: int, denominator: int) -> float:
 
 
 def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> EvalReport:
-    """Compare the prediction ``pred`` against the reference estimate ``gold``."""
+    """Compare the prediction ``pred`` against the reference estimate ``gold``.
+
+    Сначала позиции сходятся по названию, затем оставшиеся — по количеству и материалу
+    (:func:`_evidence_score`).
+    """
     pairs = _match(gold.positions, pred.positions, threshold)
+    by_evidence = _match_by_evidence(gold.positions, pred.positions, pairs)
+    pairs += by_evidence
     matched_gold = {gold_idx for gold_idx, _, _ in pairs}
     matched_pred = {pred_idx for _, pred_idx, _ in pairs}
     # Индексы остаются целыми: сортировка идёт по (-score, qty_rank, -tiebreak, gold_idx, pred_idx).
@@ -347,7 +469,9 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
         gold_position = gold.positions[gold_idx]
         pred_position = pred.positions[pred_idx]
 
-        if _quantities_agree(gold_position.quantity, pred_position.quantity):
+        if _same_supply(gold_position, pred_position) or _quantities_agree(
+            gold_position.quantity, pred_position.quantity
+        ):
             quantity_ok += 1
         else:
             mismatches.append(
@@ -390,6 +514,7 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
         unit_coverage=_ratio(unit_filled, unit_comparable),
         category_coverage=_ratio(category_filled, category_comparable),
         extra=pred_count - matched,
+        matched_by_quantity=len(by_evidence),
     )
 
 
@@ -457,6 +582,7 @@ def report_markdown(report: EvalReport, max_rows: int | None = 30) -> str:
             ["Позиций в эталоне", str(report.gold_count)],
             ["Позиций в результате", str(report.pred_count)],
             ["Сопоставлено", str(report.matched)],
+            ["— из них по количеству и материалу", str(report.matched_by_quantity)],
             ["Лишние строки", str(len(report.extras))],
             ["Дубликаты в результате", str(report.pred_duplicates)],
         ],

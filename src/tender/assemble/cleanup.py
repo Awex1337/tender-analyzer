@@ -6,7 +6,17 @@ import re
 
 from tender.normalize import norm_text
 from tender.pdf.row_split import QTY_LINES_SEP
-from tender.schema import QTY_MIXED, Position, PositionList, RejectedPosition, SourceRef
+from tender.schema import (
+    EXISTING_SCHEME,
+    LOAD_TABLE,
+    PRODUCT_PARTS,
+    QTY_MIXED,
+    WORK_VOLUME,
+    Position,
+    PositionList,
+    RejectedPosition,
+    SourceRef,
+)
 
 __all__ = ["clean_positions"]
 
@@ -17,12 +27,26 @@ _REASON_WORK = "работа"
 _REASON_MACHINES = "машины и механизмы"
 _REASON_WASTE = "отходы"
 _REASON_EXISTING = "существующее оборудование"
+_REASON_RESERVED = "место под оборудование"
+
+# Примечание, которое состоит только из этого слова: «Существующий», «Зарезервировано».
+# «Установка в существующий шкаф» — это поставка, поэтому сравнивается весь текст.
+_INSTALLED_NOTE_RE = re.compile(r"существующ(?:ий|ая|ее|ие)")
+_RESERVED_NOTE_RE = re.compile(r"зарезервирован(?:о|а|ы)?|резерв")
 _REASON_STUCK = "слипшиеся строки таблицы"
 _REASON_NORM = "норматив или документ"
 _REASON_NO_QTY = "в тексте без количества"
 _REASON_TOTAL = "итоговая строка"
 _REASON_NOTE = "примечание"
 _REASON_HEADING = "заголовок раздела"
+
+# Таблица целиком не о поставке: причина по признаку, который поставил разбор PDF.
+_FOREIGN_REASONS = {
+    WORK_VOLUME: "ведомость объёмов работ",
+    LOAD_TABLE: "таблица нагрузок",
+    EXISTING_SCHEME: _REASON_EXISTING,
+    PRODUCT_PARTS: "состав изделия",
+}
 
 # Строка-группа: только название раздела поставки, без чего-либо ещё.
 _GROUP_RE = re.compile(
@@ -61,7 +85,8 @@ _MACHINES_SECTION_RE = re.compile(r"машин|механизм|транспор
 _MACHINES_HEAD_RE = re.compile(r"потребност|ведомост|перечен")
 
 # Отходы: "отход" как отдельное слово, мусор, позиции утративших ценность.
-_WASTE_RE = re.compile(r"(?<![а-я])отход")
+# «Отходящая линия» — это присоединение, а не отходы.
+_WASTE_RE = re.compile(r"(?<![а-я])отход(?!ящ)")
 _WASTE_NAME_START_RE = re.compile(r"^мусор")
 _WASTE_LOST_RE = re.compile(r"утративш")
 
@@ -108,6 +133,18 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
     quantity = position.quantity
     unit = position.unit
 
+    # 0. Строка таблицы, которая целиком не о поставке.
+    for flag, reason in _FOREIGN_REASONS.items():
+        if flag in position.flags:
+            return reason
+
+    # Примечание целиком говорит, что это уже стоит или под это оставлено место.
+    remark = norm_text(position.note or "").strip(" .")
+    if _INSTALLED_NOTE_RE.fullmatch(remark):
+        return _REASON_EXISTING
+    if _RESERVED_NOTE_RE.fullmatch(remark):
+        return _REASON_RESERVED
+
     # 1. Легенда чертежа: условные обозначения или очень длинное название без количества.
     # Название строки с несколькими количествами длинное потому, что в ней слиты позиции.
     is_long = quantity is None and len(name) > _LEGEND_NAME_LEN and QTY_MIXED not in position.flags
@@ -123,8 +160,10 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
         return _REASON_TOTAL
     if quantity is None and _NOTE_RE.match(n):
         return _REASON_NOTE
-    is_bare = quantity is None and not position.mark and not position.gost
-    if is_bare and QTY_MIXED not in position.flags and _HEADING_RE.fullmatch(n.rstrip(" :.")):
+    # Заголовок стоит посередине строки, и граница графы режет его: «Вспомогательное» | «оборудование».
+    is_bare = quantity is None and not unit and not position.gost
+    title = norm_text(f"{name} {position.mark or ''}").strip(" :.")
+    if is_bare and QTY_MIXED not in position.flags and _HEADING_RE.fullmatch(title):
         return _REASON_HEADING
 
     # 3. Работа или услуга: отглагольное название либо цена вместо единицы.

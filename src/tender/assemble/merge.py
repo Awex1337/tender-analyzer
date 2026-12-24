@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 from tender.assemble.compare import (
@@ -37,6 +38,12 @@ _MIN_WORD_LEN = 4
 
 # Длина префикса слова.
 _PREFIX_LEN = 3
+
+# Столько одинаковых строк нужно, чтобы считать, что один документ повторяет другой.
+_SUMMARY_MATCHES = 3
+
+# Доля строк документа, которую должен повторить сводный.
+_SUMMARY_SHARE = 0.5
 
 # Точность округления суммарного количества.
 _QTY_PRECISION = 6
@@ -304,9 +311,62 @@ def _shares_area(item: Item, group: Item) -> bool:
     return any(_area(p) in areas for p in item.members)
 
 
-def _can_merge(item: Item, group: Item) -> bool:
-    """Можно ли добавить предмет в группу: разные области и разные книги ВОР."""
-    if _shares_area(item, group):
+def _pdf_file(item: Item) -> str | None:
+    """PDF, из которого взят предмет; для других источников ``None``."""
+    first = item.members[0]
+    return first.sources[0].file if _kind(first) == "pdf" else None
+
+
+def summary_files(items: list[Item]) -> set[str]:
+    """PDF, которые повторяют ведомости других документов: сводные записки и тома.
+
+    Сводный документ повторяет (название и количество) большую часть двух других, а те
+    между собой почти не сходятся: каждый описывает свою систему.
+    """
+    keys: dict[str, set[tuple]] = {}
+    for item in items:
+        file = _pdf_file(item)
+        if file is not None:
+            for row in item.rows[0]:
+                if row.quantity is not None:
+                    keys.setdefault(file, set()).add((sum_key(row), row.unit, row.quantity))
+    result: set[str] = set()
+    for file, own in keys.items():
+        partners = [
+            other
+            for other in keys
+            if other != file
+            and len(own & keys[other]) >= max(_SUMMARY_MATCHES, len(keys[other]) * _SUMMARY_SHARE)
+        ]
+        if any(
+            len(keys[a] & keys[b]) < _SUMMARY_MATCHES
+            for index, a in enumerate(partners)
+            for b in partners[index + 1 :]
+        ):
+            result.add(file)
+    return result
+
+
+def _separate_needs(item: Item, group: Item, summaries: set[str]) -> bool:
+    """True, когда разделы двух систем называют разное количество одного материала.
+
+    Это две потребности, а не противоречие: противоречить разделу может только
+    документ, который его повторяет, то есть сводный.
+    """
+    file = _pdf_file(item)
+    if file is None or file in summaries:
+        return False
+    others = [
+        member
+        for member in group.members
+        if _kind(member) == "pdf" and member.sources[0].file not in summaries | {file}
+    ]
+    return bool(others) and not any(quantities_agree(item.members[0], other) for other in others)
+
+
+def _can_merge(item: Item, group: Item, summaries: set[str]) -> bool:
+    """Можно ли добавить предмет в группу: разные области, книги ВОР и одна потребность."""
+    if _shares_area(item, group) or _separate_needs(item, group, summaries):
         return False
     return not (_vor_files(item) & _vor_files(group))
 
@@ -325,12 +385,12 @@ def _shares_file(item: Item, group: Item) -> bool:
     )
 
 
-def _best_group(item: Item, groups: list[Item]) -> Item | None:
+def _best_group(item: Item, groups: list[Item], summaries: set[str]) -> Item | None:
     """Лучшая группа для предмета по паре «совпадение количества, сходство текста»."""
     best: Item | None = None
     best_score: tuple[bool, float] | None = None
     for group in groups:
-        if not _can_merge(item, group):
+        if not _can_merge(item, group, summaries):
             continue
         same_file = _shares_file(item, group)
         score: tuple[bool, float] | None = None
@@ -362,6 +422,40 @@ def _ranked(item: Item) -> Item:
     return Item(
         members=[item.members[k] for k in order],
         rows=[item.rows[k] for k in order],
+    )
+
+
+def _quantities(rows: list[Position]) -> Counter[float]:
+    """Известные количества строк с числом повторов."""
+    return Counter(row.quantity for row in rows if row.quantity is not None)
+
+
+def _most_detailed_first(item: Item) -> Item:
+    """Поставить главным PDF, где тот же предмет расписан на большее число строк.
+
+    Одна вещь бывает нужна в двух системах: в разделе каждой системы она стоит одной
+    строкой, а в сводной ведомости — двумя. По одной строке вторая потребность теряется.
+    Другой документ становится главным, только если он того же ранга, у всех его строк
+    есть количество и среди них есть все количества прежнего главного документа.
+    """
+    if len(item.rows) != len(item.members) or not item.members or _kind(item.members[0]) != "pdf":
+        return item
+    main = _quantities(item.rows[0])
+    if not main or sum(main.values()) != len(item.rows[0]):
+        return item
+    best = 0
+    for index in range(1, len(item.members)):
+        rows = item.rows[index]
+        if source_rank(item.members[index]) != source_rank(item.members[0]) or _kind(item.members[index]) != "pdf":
+            continue
+        found = _quantities(rows)
+        if len(rows) > len(item.rows[best]) and sum(found.values()) == len(rows) and not main - found:
+            best = index
+    if not best:
+        return item
+    order = [best, *(index for index in range(len(item.members)) if index != best)]
+    return Item(
+        members=[item.members[index] for index in order], rows=[item.rows[index] for index in order]
     )
 
 
@@ -560,7 +654,7 @@ def build_positions(item: Item) -> list[Position]:
     Returns:
         Список итоговых позиций; входные объекты не изменяются.
     """
-    item = _ranked(item)
+    item = _most_detailed_first(_ranked(item))
     members = item.members
     if not members:
         return []
@@ -680,8 +774,9 @@ def merge_documents(items: list[Item]) -> list[Item]:
     """
     ordered = sorted(items, key=lambda item: min(source_rank(m) for m in item.members))
     groups: list[Item] = []
+    summaries = summary_files(items)
     for item in ordered:
-        group = _best_group(item, groups)
+        group = _best_group(item, groups, summaries)
         if group is None:
             groups.append(Item(members=list(item.members), rows=list(item.rows)))
             continue

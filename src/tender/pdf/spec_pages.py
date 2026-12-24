@@ -13,11 +13,12 @@ from pathlib import Path
 import pdfplumber
 
 from tender.pdf.clean import compact, layout_from_pdf_page, rotated_words
-from tender.pdf.layout import fix_mojibake
+from tender.pdf.layout import PageLayout, fix_mojibake
 from tender.pdf.row_split import has_quantity
 from tender.pdf.table import RawTable, find_tables
+from tender.schema import EXISTING_SCHEME, LOAD_TABLE, PRODUCT_PARTS, WORK_VOLUME, Flag
 
-__all__ = ["find_spec_pages", "is_spec_table", "may_have_spec", "page_may_have_spec"]
+__all__ = ["ForeignTables", "find_spec_pages", "is_spec_table", "may_have_spec", "page_may_have_spec"]
 
 #: Слова шапки, без которых таблица не разбирается: «наименование» и «количество».
 _HEADER_STEMS = ("наимен", "кол")
@@ -53,6 +54,28 @@ _OTHER_QTY_RE = re.compile(r"год|чел|смен|сут")
 
 #: Шапка «Наименование и техническая характеристика» бывает только в спецификации оборудования.
 _EQUIPMENT_NAME_STEM = "техническ"
+
+#: Подпись ведомости объёмов работ.
+_WORK_VOLUME_RE = re.compile(r"ведомост\w*\s+об[ъь]?[её]м\w*\s+(?:\w+\s+){0,3}?работ")
+
+#: Слова подписи, при которых в таблице есть и поставка: такую ведомость отбрасывать нельзя.
+_SUPPLY_CAPTION_RE = re.compile(r"материал|оборудовани|издели|спецификаци")
+
+#: Подпись «Комплектация <шкаф, терминал или шифр изделия>»: изделие приходит собранным.
+_PRODUCT_PARTS_RE = re.compile(
+    r"комплектаци\w*\s+(?:(?:шкаф|ячейк|терминал|панел|щит)\w*|[а-яёa-z]{2,}[\s-]?\d)"
+)
+
+#: Подпись продолжения: «Продолжение таблицы 3», «Окончание таблицы 3».
+_CONTINUED_RE = re.compile(r"(?:продолжение|окончание)\s+таблиц")
+
+#: Графа названия в таблице нагрузок: «Наименование потребителя».
+_LOAD_NAME_STEM = "потребител"
+
+#: Название листа со схемой действующей установки; ищется в правом нижнем углу, где штамп.
+_EXISTING_TITLE = ("нормальная", "схема")
+_STAMP_LEFT_SHARE = 0.5
+_STAMP_TOP_SHARE = 0.7
 
 
 def may_have_spec(text: str) -> bool:
@@ -141,6 +164,71 @@ def is_spec_table(table: RawTable) -> bool:
     )
     by_caption = by_caption or (named and "pos" in roles)
     return (by_form or by_caption) and _has_data(table)
+
+
+def _is_operating_scheme(layout: PageLayout | None) -> bool:
+    """True для листа «Нормальная схема …»: на нём то, что уже стоит и работает."""
+    if layout is None:
+        return False
+    words = [
+        word
+        for word in (*layout.words, *layout.stamp_words)
+        if word.x0 >= layout.width * _STAMP_LEFT_SHARE and word.top >= layout.height * _STAMP_TOP_SHARE
+    ]
+    first, second = _EXISTING_TITLE
+    return any(
+        left.text.lower() == first
+        and right.text.lower() == second
+        and right.x0 >= left.x1 - 1
+        and abs(left.top - right.top) < left.bottom - left.top
+        for left in words
+        for right in words
+    )
+
+
+class ForeignTables:
+    """Узнаёт таблицы документа, которые поставкой не являются, хотя шапка у них похожая.
+
+    Ведомость объёмов работ занимает несколько страниц, а подписана только на первой,
+    поэтому таблица с той же шапкой и без своей подписи считается продолжением.
+    Экземпляр нужен один на документ, таблицы передаются по порядку.
+    """
+
+    def __init__(self) -> None:
+        self._header: list[str] = []
+        self._page = 0
+        self._flag: Flag | None = None
+
+    def flag(self, table: RawTable, layout: PageLayout | None) -> Flag | None:
+        """Признак посторонней таблицы или ``None``.
+
+        Args:
+            table: Таблица листа.
+            layout: Разметка листа; ``None`` для таблиц из Markdown.
+        """
+        header = [compact(cell) for cell in table.header]
+        flag = self._own_flag(table, layout)
+        if flag is None and self._continues(table, header):
+            flag = self._flag
+        self._header, self._page, self._flag = header, table.page, flag
+        return flag
+
+    def _own_flag(self, table: RawTable, layout: PageLayout | None) -> Flag | None:
+        """Признак по самой таблице: подпись, графа названия, название листа."""
+        caption = table.caption.lower()
+        if _WORK_VOLUME_RE.search(caption) and not _SUPPLY_CAPTION_RE.search(caption):
+            return WORK_VOLUME
+        if _PRODUCT_PARTS_RE.search(caption):
+            return PRODUCT_PARTS
+        if _LOAD_NAME_STEM in _header(table, "name"):
+            return LOAD_TABLE
+        return EXISTING_SCHEME if _is_operating_scheme(layout) else None
+
+    def _continues(self, table: RawTable, header: list[str]) -> bool:
+        """True, когда это продолжение таблицы с предыдущей страницы: шапка та же, подписи нет."""
+        caption = table.caption.lower()
+        titled = any(char.isalpha() for char in caption) and not _CONTINUED_RE.search(caption)
+        return not titled and table.page == self._page + 1 and header == self._header
 
 
 def find_spec_pages(path: Path, pages: list[int]) -> list[int]:

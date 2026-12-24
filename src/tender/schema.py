@@ -25,10 +25,20 @@ Flag: TypeAlias = Literal[
     "other_sheets",
     "qty_mixed",
     "drawing_hold",
+    "work_volume",
+    "load_table",
+    "existing_scheme",
+    "product_parts",
 ]
 
 #: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.
 QTY_MIXED: Flag = "qty_mixed"
+#: Table rows that are not supply: work volumes, electrical loads, an operating scheme.
+WORK_VOLUME: Flag = "work_volume"
+LOAD_TABLE: Flag = "load_table"
+EXISTING_SCHEME: Flag = "existing_scheme"
+#: Contents of one product (a cabinet, a terminal) that is supplied assembled.
+PRODUCT_PARTS: Flag = "product_parts"
 
 
 class Category(str, Enum):

@@ -35,7 +35,7 @@ from tender.pdf.table import (
     find_tables,
     markdown_tables,
 )
-from tender.pdf.spec_pages import is_spec_table
+from tender.pdf.spec_pages import ForeignTables, is_spec_table
 from tender.schema import QTY_MIXED
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
@@ -260,6 +260,12 @@ _LLM_NAME_WARNING = (
     "наименование не найдено в тексте строк {rows}"
 )
 
+#: Тип документа «ведомость объёмов работ»: её таблицы разбираются все.
+_VOR_TYPE = "VOR"
+
+#: Единицы массы: в них покупают то, что наносят по площади.
+_MASS_UNITS = frozenset({"кг", "т"})
+
 #: Соответствие значения category из ответа модели.
 _CATEGORIES = {"equipment": "equipment", "material": "material"}
 
@@ -464,6 +470,28 @@ def _unit_of_cell(text: str) -> str | None:
     written = " ".join(_unit_text(word) for word in text.split())
     unit = fix_unit(written)
     return unit if _KNOWN_UNIT_RE.fullmatch(written) or _KNOWN_UNIT_RE.fullmatch(unit or "") else None
+
+
+def _paired_quantity(qty_text: str, unit_text: str) -> list[tuple[float, str]]:
+    """Пары «количество, единица» одной поставки: «м / кг» и «120 / 95,5».
+
+    Одно и то же количество пишут в двух единицах через дробь, порядок в графах общий.
+    Первой идёт единица закупки: обычно это первая из написанных, но площадь покрытия
+    уступает массе — краску и мастику покупают по массе.
+
+    Returns:
+        Пары в порядке важности; пустой список, если ячейки устроены иначе.
+    """
+    units = [_unit_of_cell(re.sub(r"\s+(?=[23]\b)", "", part)) for part in unit_text.split("/")]
+    numbers = [_quantity_of(part.strip()) for part in qty_text.split("/")]
+    if len(units) < 2 or len(units) != len(numbers):
+        return []
+    pairs = [(number, unit) for (number, tail), unit in zip(numbers, units) if not tail]
+    if len(pairs) != len(units) or any(number is None or unit is None for number, unit in pairs):
+        return []
+    if pairs[0][1] == "м2":
+        pairs.sort(key=lambda pair: pair[1] not in _MASS_UNITS)
+    return pairs
 
 
 def _unit_of_header(table: RawTable) -> str | None:
@@ -1035,7 +1063,11 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
                 notes.append(tail.strip(_TAIL_EDGES))
 
         unit_cell = _cell(row, unit_index)
-        if unit_cell:
+        pairs = [] if mixed else _paired_quantity(qty_text, unit_cell)
+        if pairs:
+            (quantity, unit), *others_of_pair = pairs
+            notes = [f"то же количество: {number:g} {name_of}" for number, name_of in others_of_pair]
+        elif unit_cell:
             cell_unit = _unit_of_cell(unit_cell)
             if cell_unit is None:
                 # Обрывок соседнего текста или разные единицы слитых позиций («шт м»).
@@ -1165,7 +1197,7 @@ def page_tables(page: PageData) -> list[RawTable]:
         Таблицы страницы сверху вниз; номер листа проставлен.
     """
     if page.layout is not None:
-        return find_tables(page.layout, recover=True)
+        return find_tables(page.layout)
     if page.markdown:
         return _markdown_tables(page.markdown, page.number)
     return []
@@ -1411,6 +1443,8 @@ def extract(
     result = ExtractResult()
     stats = result.stats
     table_no = 0
+    # В документе-ведомости объёмов работ материалы стоят среди работ: таблицы нужны все.
+    foreign = None if doc.doc_type == _VOR_TYPE else ForeignTables()
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
         if page.recovered:
@@ -1425,6 +1459,10 @@ def extract(
                 continue
             table_no += 1
             parsed = table_positions(table, page_context(doc.path, page, table_no), llm)
+            flag = foreign.flag(table, page.layout) if foreign is not None else None
+            if flag is not None:
+                for position in parsed.positions:
+                    position.flags.append(flag)
             result.positions.extend(parsed.positions)
             result.dismantled.extend(parsed.dismantled)
             result.warnings.extend(parsed.warnings)

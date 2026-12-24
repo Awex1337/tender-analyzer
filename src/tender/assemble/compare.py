@@ -275,6 +275,16 @@ def _nested(counts_a: Counter[str], counts_b: Counter[str]) -> bool:
     ) or all(counts_b[k] <= counts_a[k] for k in counts_b)
 
 
+#: Исполнение кабеля по пожарной безопасности: «нг(А)-LS», «нг(А)-FRLS», «нг-HF».
+_FIRE_CLASS_RE = re.compile(r"нг\s*(?:\([^)]{1,4}\))?[\s-]*(?:нг)?[\s-]*(fr)?[\s-]*(ls|[hн]f)")
+
+
+def _fire_class(text: str) -> str | None:
+    """Исполнение кабеля («ls», «frls», «frhf») или ``None``, если оно не указано."""
+    match = _FIRE_CLASS_RE.search(text.lower())
+    return None if match is None else f"{match.group(1) or ''}{match.group(2)}"
+
+
 def same_item(a: Position, b: Position) -> str | None:
     """Причина считать позиции одним и тем же предметом или ``None``.
 
@@ -284,6 +294,11 @@ def same_item(a: Position, b: Position) -> str | None:
     text_b = compare_text(b)
     sizes_a, counts_a = numbers(text_a)
     sizes_b, counts_b = numbers(text_b)
+
+    # Огнестойкий кабель (FRLS) обычным (LS) не заменяют.
+    class_a, class_b = _fire_class(text_a), _fire_class(text_b)
+    if class_a and class_b and class_a != class_b:
+        return None
 
     # Ранние выходы по размерам.
     if _sizes_differ(sizes_a, sizes_b):

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from tender.pdf.layout import PageLayout, Rule, Word, fix_mojibake, group_lines
+from tender.pdf.text_repair import repaired_words
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     import pdfplumber
@@ -674,6 +675,26 @@ def _rules_of(page: pdfplumber.page.Page) -> tuple[list[Rule], list[Rule]]:
     return h_rules, v_rules
 
 
+#: Букв и цифр на листе, начиная с которых отсутствие кириллицы подозрительно.
+_MIN_PLAIN_CHARS = 30
+
+
+def _undecoded_words(page: pdfplumber.page.Page) -> list[Word] | None:
+    """Слова листа, на котором pdfplumber не нашёл ни одной русской буквы.
+
+    ``None``, если русские буквы есть, текста мало или восстановить его не удалось.
+    """
+    texts = [char["text"] for char in page.chars]
+    if sum(len(text.strip()) > 0 for text in texts) < _MIN_PLAIN_CHARS:
+        return None
+    if any("а" <= char <= "я" for text in texts for char in text.lower()):
+        return None
+    if fix_mojibake(line := "".join(texts)) != line:
+        return None
+    path = getattr(page.pdf, "path", None)
+    return repaired_words(path, page.page_number) if path is not None else None
+
+
 def layout_from_pdf_page(
     page: pdfplumber.page.Page, number: int, needs_encoding_fix: bool = True
 ) -> PageLayout:
@@ -700,7 +721,7 @@ def layout_from_pdf_page(
         .dedupe_chars(tolerance=1)
     )
 
-    words = _words_of(cleaned)
+    words = _undecoded_words(page) or _words_of(cleaned)
     words = [word for line in group_lines(words) for word in _fix_line_words(line)]
 
     h_rules, v_rules = _rules_of(page)

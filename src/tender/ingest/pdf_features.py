@@ -12,6 +12,7 @@ from pathlib import Path
 import pdfplumber
 
 from tender.pdf.spec_pages import page_may_have_spec
+from tender.pdf.text_repair import repaired_words
 
 __all__ = [
     "CYRILLIC_MIN",
@@ -136,7 +137,11 @@ def analyze_pdf(path: Path) -> PdfFeatures:
     table_pages: list[int] = []
     with pdfplumber.open(path) as pdf:
         for number, page in enumerate(pdf.pages, start=1):
-            texts.append(page.extract_text() or "")
+            text = page.extract_text() or ""
+            if _is_broken_text(text, sum(not char.isspace() for char in text)):
+                words = repaired_words(path, number)
+                text = " ".join(word.text for word in words) if words else text
+            texts.append(text)
             if page_may_have_spec(page, texts[-1]):
                 table_pages.append(number)
 

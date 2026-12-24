@@ -1,4 +1,4 @@
-"""Тесты экрана «Ход обработки»: состояние задачи, кнопки и журнал."""
+"""Тесты экрана «Обработка»: состояние задачи, кнопки и журнал."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from tender.jobs.queue import (
     stop_requested,
     write_status,
 )
-from tender.ui.progress import elapsed, log_tail
+from tender.ui.progress import elapsed, log_tail, step_states
 
 # Слаг тендера, который создают тесты.
 _SLUG = "test-tender"
@@ -53,13 +53,13 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def open_progress(data_dir: Path, slug: str = _SLUG) -> AppTest:
-    """Запустить приложение и открыть экран «Ход обработки» выбранного тендера."""
+    """Запустить приложение и открыть экран «Обработка» выбранного тендера."""
     at = AppTest.from_file(
         Path(__import__("tender.ui", fromlist=["__file__"]).__file__).with_name("app.py"),
         default_timeout=30,
     ).run()
     assert not at.exception
-    at.radio(key="screen").set_value("Ход обработки").run()
+    at.button(key="screen-Обработка").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(slug).run()
     assert not at.exception
@@ -168,12 +168,60 @@ def test_elapsed_prefers_finished_at() -> None:
 
 
 def test_log_tail_returns_last_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Из журнала отдаются последние 30 строк; без файла — пустая строка."""
+    """Из журнала отдаются последние строки; без файла — пустая строка."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     logs = work_dir(_SLUG) / "logs"
     logs.mkdir(parents=True)
     lines = [f"строка {number}" for number in range(1, 41)]
     (logs / "job.log").write_text("\n".join(lines), encoding="utf-8")
 
-    assert log_tail(_SLUG) == "\n".join(lines[-30:])
+    assert log_tail(_SLUG, 30) == "\n".join(lines[-30:])
     assert log_tail("нет-такого-тендера") == ""
+
+
+def test_step_states_follow_the_job() -> None:
+    """Пройденные шаги готовы, текущий идёт или сорвался, остальные ждут."""
+    assert [kind for _, _, kind in step_states(make_status(step="extract"))] == [
+        "done",
+        "now",
+        "wait",
+    ]
+    assert [kind for _, _, kind in step_states(make_status(step="extract", state="error"))] == [
+        "done",
+        "bad",
+        "wait",
+    ]
+    assert {kind for _, _, kind in step_states(make_status(state="done"))} == {"done"}
+    assert len(step_states(make_status(steps=["ingest"], step="ingest"))) == 1
+
+
+def test_log_is_hidden_until_asked(data_dir: Path) -> None:
+    """Журнал свёрнут, кнопка открывает его."""
+    slug = make_tender(data_dir)
+    write_status(make_status(slug))
+    logs = work_dir(slug) / "logs"
+    logs.mkdir(parents=True)
+    (logs / "job.log").write_text("строка журнала", encoding="utf-8")
+
+    at = open_progress(data_dir, slug)
+    assert not at.code
+    at.button(key="log-toggle").click().run()
+    assert not at.exception
+    assert at.code[0].value == "строка журнала"
+
+
+def test_rerun_asks_first(data_dir: Path) -> None:
+    """При готовом перечне повторная обработка начинается только после подтверждения."""
+    slug = make_tender(data_dir)
+    work_dir(slug).mkdir(parents=True)
+    (work_dir(slug) / "result.json").write_text("{}", encoding="utf-8")
+
+    at = open_progress(data_dir, slug)
+    at.button(key="job-rerun").click().run()
+    assert not at.exception
+    assert latest_status(slug) is None
+
+    at.button(key="rerun-confirm").click().run()
+    assert not at.exception
+    status = latest_status(slug)
+    assert status is not None and status.state == "queued" and not status.check_only

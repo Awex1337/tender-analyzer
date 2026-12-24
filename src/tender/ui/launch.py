@@ -29,6 +29,16 @@ APP_PATH = Path(__file__).with_name("app.py")
 #: Порт Streamlit по умолчанию.
 DEFAULT_PORT = 8501
 
+#: Оформление: тёмная тема с синими кнопками.
+THEME: dict[str, str] = {
+    "base": "dark",
+    "primaryColor": "#2f6fde",
+    "backgroundColor": "#171612",
+    "secondaryBackgroundColor": "#201f1b",
+    "textColor": "#f3f0e8",
+    "borderColor": "#46443c",
+}
+
 #: Сигналы, которые перехватывает обработчик остановки.
 _SIGNALS: tuple[int, ...] = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
@@ -67,6 +77,7 @@ def streamlit_command(port: int, headless: bool) -> list[str]:
         "none",
         "--client.toolbarMode",
         "minimal",
+        *(part for name, value in THEME.items() for part in (f"--theme.{name}", value)),
     ]
 
 

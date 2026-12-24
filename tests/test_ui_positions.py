@@ -86,7 +86,7 @@ def _make_tender(data_dir: Path) -> Path:
 
 def _open_screen(at: AppTest) -> AppTest:
     """Запустить приложение, открыть экран «Перечень» и выбрать тендер."""
-    at.radio(key="screen").set_value("Перечень").run()
+    at.button(key="screen-Перечень").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(_SLUG).run()
     assert not at.exception

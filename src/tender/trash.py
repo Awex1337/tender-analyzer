@@ -1,0 +1,139 @@
+"""Корзина тендеров: удаление с возможностью вернуть.
+
+Удалённый тендер переезжает целиком в ``<данные>/trash/<слаг>__<время>``:
+документы с книгой, рабочая папка с перечнем и правками, эталон.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from tender.config import gold_dir, work_dir
+from tender.edits import load_edits
+from tender.jobs.queue import stop_and_wait
+from tender.tender_files import raw_files
+from tender.workspace import TRASH_SEPARATOR, list_tenders, tenders_dir, trash_dir
+
+__all__ = ["TrashItem", "delete_tender", "edit_count", "list_trash", "restore_tender"]
+
+_INFO_NAME = "info.json"
+
+
+@dataclass(frozen=True, slots=True)
+class TrashItem:
+    """Удалённый тендер: имя папки в корзине и сведения для показа."""
+
+    name: str
+    slug: str
+    title: str
+    deleted_at: datetime
+    files: int
+    edits: int
+
+
+def edit_count(slug: str) -> int:
+    """Сколько ручных правок в перечне: изменённых и добавленных строк."""
+    try:
+        edits = load_edits(work_dir(slug) / "edits.json")
+    except (OSError, ValueError):
+        return 0
+    return len(edits.rows) + len(edits.added) if edits is not None else 0
+
+
+def _places(slug: str, folder: Path) -> list[tuple[Path, Path]]:
+    """Где части тендера лежат и где они лежат в корзине."""
+    return [
+        (work_dir(slug), folder / "work"),
+        (gold_dir() / f"{slug}.json", folder / "gold.json"),
+        (tenders_dir() / slug, folder / "tender"),
+    ]
+
+
+def _move_all(moves: list[tuple[Path, Path]]) -> None:
+    """Переместить всё или ничего: при сбое сделанное возвращается."""
+    done: list[tuple[Path, Path]] = []
+    try:
+        for source, target in moves:
+            if not source.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(source, target)
+            done.append((source, target))
+    except BaseException:
+        for source, target in reversed(done):
+            shutil.move(target, source)
+        raise
+
+
+def delete_tender(slug: str) -> None:
+    """Остановить обработку и убрать тендер в корзину."""
+    info = next((item for item in list_tenders() if item.slug == slug), None)
+    if info is None:
+        raise ValueError("Тендер не найден")
+    stop_and_wait(slug)
+
+    now = datetime.now()
+    folder = trash_dir() / f"{slug}{TRASH_SEPARATOR}{now:%Y%m%d-%H%M%S-%f}"
+    folder.mkdir(parents=True)
+    (folder / _INFO_NAME).write_text(
+        json.dumps(
+            {
+                "slug": slug,
+                "title": info.title,
+                "deleted_at": now.isoformat(timespec="seconds"),
+                "files": len(raw_files(slug)),
+                "edits": edit_count(slug),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    try:
+        _move_all(_places(slug, folder))
+    except BaseException:
+        # Части тендера уже возвращены на место, в папке осталось только описание.
+        (folder / _INFO_NAME).unlink(missing_ok=True)
+        folder.rmdir()
+        raise
+
+
+def list_trash() -> list[TrashItem]:
+    """Тендеры в корзине, сначала удалённые последними."""
+    items: list[TrashItem] = []
+    for path in trash_dir().glob(f"*/{_INFO_NAME}"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items.append(
+                TrashItem(
+                    name=path.parent.name,
+                    slug=str(data["slug"]),
+                    title=str(data["title"]),
+                    deleted_at=datetime.fromisoformat(data["deleted_at"]),
+                    files=int(data["files"]),
+                    edits=int(data["edits"]),
+                )
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return sorted(items, key=lambda item: item.deleted_at, reverse=True)
+
+
+def restore_tender(name: str) -> str:
+    """Вернуть тендер из корзины на прежнее место; вернуть его слаг."""
+    item = next((item for item in list_trash() if item.name == name), None)
+    if item is None:
+        raise ValueError("Тендера нет в корзине")
+    folder = trash_dir() / name
+    moves = [(kept, place) for place, kept in _places(item.slug, folder)]
+    if any(kept.exists() and place.exists() for kept, place in moves):
+        raise ValueError(f"Тендер с папкой «{item.slug}» уже есть, вернуть некуда")
+    _move_all(moves)
+    (folder / _INFO_NAME).unlink()
+    if not any(folder.iterdir()):
+        folder.rmdir()
+    return item.slug

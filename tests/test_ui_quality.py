@@ -68,7 +68,7 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _app() -> AppTest:
     """Приложение Streamlit с достаточным таймаутом, прогнанное один раз.
 
-    Первый ``run()`` строит виджеты боковой панели: без него ``key="screen"``
+    Первый ``run()`` строит виджеты боковой панели: без него ``кнопки меню``
     и ``key="slug"`` ещё отсутствуют в дереве элементов.
     """
     at = AppTest.from_file(
@@ -81,7 +81,7 @@ def _app() -> AppTest:
 
 def _open_quality(at: AppTest) -> AppTest:
     """Открыть экран «Качество» для тендера ``_SLUG``."""
-    at.radio(key="screen").set_value(_SCREEN).run()
+    at.button(key=f"screen-{_SCREEN}").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(_SLUG).run()
     assert not at.exception

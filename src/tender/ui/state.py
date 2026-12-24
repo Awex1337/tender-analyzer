@@ -1,8 +1,19 @@
-"""Состояние Streamlit-приложения: экран, тендер и ошибки."""
+"""Состояние Streamlit-приложения: экран, тендер, новый тендер и ошибки."""
 
 from __future__ import annotations
 
 import streamlit as st
+
+# Экраны, на которые ведут кнопки других экранов.
+TENDERS = "Тендеры"
+DOCUMENTS = "Документы"
+PROCESSING = "Обработка"
+POSITIONS = "Перечень"
+REJECTED = "Не вошло в перечень"
+QUALITY = "Качество"
+
+# Признак того, что на экране «Документы» собирают новый тендер.
+_DRAFT_KEY = "draft"
 
 
 def go(screen: str, slug: str | None = None) -> None:
@@ -12,8 +23,25 @@ def go(screen: str, slug: str | None = None) -> None:
     виджета после того, как виджет создан.
     """
     st.session_state["screen"] = screen
+    close_draft()
     if slug is not None:
         st.session_state["slug"] = slug
+
+
+def open_draft() -> None:
+    """Открыть экран «Документы» для нового тендера."""
+    go(DOCUMENTS)
+    st.session_state[_DRAFT_KEY] = True
+
+
+def close_draft() -> None:
+    """Вернуться от нового тендера к выбранному."""
+    st.session_state.pop(_DRAFT_KEY, None)
+
+
+def is_draft() -> bool:
+    """Собирают ли сейчас новый тендер."""
+    return bool(st.session_state.get(_DRAFT_KEY))
 
 
 def set_error(error: object) -> None:

@@ -72,6 +72,9 @@ _SLUG_BAD_RE = re.compile(r"[^a-z0-9]+")
 # Имя файла книги результата тендера в каталоге эталонов.
 _GOLD_SUFFIX = ".json"
 
+# Разделяет слаг и время удаления в имени папки корзины; в слаге подчёркиваний нет.
+TRASH_SEPARATOR = "__"
+
 # Имя файла с описанием тендера внутри его каталога.
 _INFO_NAME = "tender.json"
 
@@ -120,6 +123,11 @@ class TenderInfo:
 def tenders_dir() -> Path:
     """Каталог с каталогами тендеров."""
     return data_dir() / "tenders"
+
+
+def trash_dir() -> Path:
+    """Корзина: удалённые тендеры."""
+    return data_dir() / "trash"
 
 
 def _tmp_dir(slug: str) -> Path:
@@ -202,18 +210,26 @@ def list_tenders() -> list[TenderInfo]:
 
 
 def _unique_slug(slug: str) -> str:
-    """Слаг, свободного от каталога: ``slug``, ``slug-2``, ``slug-3`` и т. д."""
+    """Слаг, свободного от каталога: ``slug``, ``slug-2``, ``slug-3`` и т. д.
+
+    Слаги тендеров из корзины тоже заняты: иначе удалённый тендер было бы некуда вернуть.
+    """
     folder = tenders_dir()
-    if not folder.joinpath(slug).exists():
+    trashed = {path.name.partition(TRASH_SEPARATOR)[0] for path in trash_dir().glob("*")}
+
+    def taken(name: str) -> bool:
+        return folder.joinpath(name).exists() or name in trashed
+
+    if not taken(slug):
         return slug
     for number in range(2, _SLUG_LIMIT + _SLUG_SUFFIX_ROOM):
         candidate = f"{slug}-{number}"
-        if not folder.joinpath(candidate).exists():
+        if not taken(candidate):
             return candidate
     raise ValueError(f"не удалось подобрать имя каталога для «{slug}»")
 
 
-def _save_file(target: Path, stream: IO[bytes]) -> None:
+def save_file(target: Path, stream: IO[bytes]) -> None:
     """Скопировать бинарный поток в файл ``target``, начиная с первого байта."""
     stream.seek(0)
     with target.open("wb") as out:
@@ -263,12 +279,12 @@ def create_tender(
                 continue
             target = raw / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            _save_file(target, stream)
+            save_file(target, stream)
 
         if book is not None:
             book_name, book_stream = book
             book_path = tmp / _base_name(book_name)
-            _save_file(book_path, book_stream)
+            save_file(book_path, book_stream)
             # Книга читается до переименования: битая книга не создаёт тендер.
             positions = _read_book(book_path, slug)
 
@@ -289,6 +305,28 @@ def create_tender(
     if book is not None:
         save_positions(gold_dir() / f"{slug}{_GOLD_SUFFIX}", positions)
     return slug
+
+
+def rename_tender(slug: str, title: str) -> None:
+    """Сменить название тендера; папка и дата создания остаются прежними."""
+    name = title.strip()
+    if not name:
+        raise ValueError("Введите название тендера")
+    folder = tenders_dir() / slug
+    path = folder / _INFO_NAME
+    _, created = _read_info(path)
+    if created == datetime.min:
+        created = _folder_mtime(folder)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(
+            {"title": name, "created_at": created.isoformat(timespec="seconds")},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
 
 
 def _base_name(name: str) -> str:

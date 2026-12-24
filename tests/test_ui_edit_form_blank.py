@@ -49,7 +49,7 @@ def _open(tmp_path: Path) -> AppTest:
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
-    at.radio(key="screen").set_value(_SCREEN).run()
+    at.button(key=f"screen-{_SCREEN}").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(_SLUG).run()
     assert not at.exception

@@ -1,0 +1,446 @@
+"""Экран «Документы»: новый тендер, состав пакета, типы файлов и книга.
+
+Тип и участие файла сохраняются сразу в ``inventory.overrides.json`` и в опись,
+но перечень меняет только новая обработка: до неё экран показывает, что
+перечень устарел.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+from collections.abc import Callable
+from typing import Any
+
+import streamlit as st
+
+from tender.composition import Composition, FileCheck, check_composition
+from tender.config import gold_dir, work_dir
+from tender.ingest.inventory import DocType, Inventory, load_inventory, save_inventory
+from tender.ingest.overrides import (
+    OVERRIDES_NAME,
+    DocOverride,
+    apply_overrides,
+    load_overrides,
+    save_overrides,
+)
+from tender.jobs.queue import JobStatus, latest_status, submit
+from tender.tender_files import (
+    add_documents,
+    raw_files,
+    remove_document,
+    removed_files,
+    replace_book,
+    restore_document,
+)
+from tender.ui.progress import start_button, worker_warning
+from tender.ui.state import DOCUMENTS, go, is_draft, set_error
+from tender.ui.style import muted, note_box, page_title
+from tender.used_documents import is_outdated, remember_used
+from tender.workspace import create_tender, list_tenders, rename_tender
+
+__all__ = ["TYPE_LABELS", "render", "set_relevant", "set_type"]
+
+_INVENTORY_NAME = "inventory.json"
+
+# Счётчик, который входит в ключи виджетов: после изменения они создаются заново.
+_VERSION_KEY = "documents-no"
+
+# Русские названия типов документов пакета тендера.
+TYPE_LABELS: dict[DocType, str] = {
+    DocType.VOR: "Ведомость объёмов работ",
+    DocType.TECH_PART: "Техническая часть, ТЗ",
+    DocType.SPEC_DRAWING: "Спецификация, чертёж",
+    DocType.QUESTIONNAIRE: "Опросный лист, задание заводу",
+    DocType.ESTIMATE: "Смета",
+    DocType.PNR_PROGRAM: "Программа ПНР",
+    DocType.PROCUREMENT: "Закупочная документация",
+    DocType.PROJECT_SECTION: "Раздел проекта",
+    DocType.REFERENCE: "Справочный документ",
+    DocType.ANSWER_BOOK: "Книга расчёта",
+    DocType.ARCHIVE: "Архив",
+    DocType.UNKNOWN: "Не определён",
+}
+
+# Три способа добавить файлы: подпись, ключ, настройки поля загрузки.
+_UPLOADS: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
+    ("Добавить папку", "folder", "Папка со всеми вложенными", {"accept_multiple_files": "directory"}),
+    ("Добавить файлы", "files", "Один или несколько файлов", {"accept_multiple_files": True}),
+    (
+        "Добавить архив",
+        "archive",
+        "Архив zip, rar или 7z",
+        {"accept_multiple_files": True, "type": ["zip", "rar", "7z"]},
+    ),
+)
+_BOOK_TYPES = ["xlsx", "xlsm"]
+
+# Ширина столбцов: файл, что это, учитывать, замечание, убрать.
+_WIDTHS = [3, 3.3, 1.2, 2.3, 1.1]
+
+# Сколько непонятных файлов назвать в предупреждении.
+_NAMED = 2
+
+
+def _bump() -> None:
+    st.session_state[_VERSION_KEY] = st.session_state.get(_VERSION_KEY, 0) + 1
+
+
+def _override(slug: str, path: str, change: Callable[[DocOverride | None], DocOverride]) -> None:
+    """Записать правку одного файла и применить её к описи."""
+    work = work_dir(slug)
+    remember_used(slug)
+    overrides = load_overrides(work / OVERRIDES_NAME)
+    override = change(overrides.get(path))
+    overrides[path] = override
+    save_overrides(work / OVERRIDES_NAME, overrides)
+    inv = load_inventory(work / _INVENTORY_NAME)
+    save_inventory(apply_overrides(inv, {path: override}), work / _INVENTORY_NAME)
+
+
+def set_type(slug: str, path: str, doc_type: DocType) -> None:
+    """Задать тип файла; учитывать ли его, решается заново по типу."""
+    _override(slug, path, lambda old: DocOverride(doc_type=doc_type))
+
+
+def set_relevant(slug: str, path: str, relevant: bool) -> None:
+    """Учитывать файл или нет; заданный раньше тип остаётся."""
+    _override(
+        slug,
+        path,
+        lambda old: DocOverride(doc_type=old.doc_type if old else None, relevant=relevant),
+    )
+
+
+def _change(slug: str, action: Callable[[], None]) -> None:
+    """Изменить опись, если обработка не идёт; ошибку показать на экране."""
+    try:
+        status = latest_status(slug)
+        if status is not None and status.active:
+            raise ValueError("Дождитесь окончания обработки или остановите её")
+        action()
+    except (ValueError, OSError) as error:
+        set_error(error)
+    _bump()
+
+
+def _on_type(slug: str, path: str, key: str) -> None:
+    _change(slug, lambda: set_type(slug, path, st.session_state[key]))
+
+
+def _on_relevant(slug: str, path: str, key: str) -> None:
+    _change(slug, lambda: set_relevant(slug, path, st.session_state[key]))
+
+
+def _files_change(slug: str, action: Callable[[], object]) -> None:
+    """Изменить набор файлов и заново проверить состав."""
+
+    def run() -> None:
+        remember_used(slug)
+        action()
+        submit(slug, ["ingest"])
+
+    _change(slug, run)
+
+
+def _on_check(slug: str) -> None:
+    _files_change(slug, lambda: None)
+
+
+def _on_remove(slug: str, path: str) -> None:
+    _files_change(slug, lambda: remove_document(slug, path))
+
+
+def _on_restore(slug: str, path: str) -> None:
+    _files_change(slug, lambda: restore_document(slug, path))
+
+
+def _on_add(slug: str, key: str) -> None:
+    files = [(file.name, file) for file in st.session_state.get(key) or []]
+    _files_change(slug, lambda: add_documents(slug, files))
+
+
+def _on_book(slug: str, key: str) -> None:
+    def replace() -> None:
+        book = st.session_state.get(key)
+        if book is None:
+            raise ValueError("Выберите книгу")
+        replace_book(slug, book.name, book)
+
+    _change(slug, replace)
+
+
+def _on_title(slug: str, key: str) -> None:
+    try:
+        rename_tender(slug, st.session_state[key])
+    except (ValueError, OSError) as error:
+        set_error(error)
+        _bump()
+
+
+def _create() -> None:
+    """Создать тендер и поставить проверку состава."""
+    files = [
+        (file.name, file)
+        for _, name, _, _ in _UPLOADS
+        for file in st.session_state.get(f"new-{name}") or []
+    ]
+    book = st.session_state.get("new-book")
+    try:
+        slug = create_tender(
+            st.session_state.get("new-title") or "",
+            files,
+            (book.name, book) if book is not None else None,
+        )
+        submit(slug, ["ingest"])
+    except (ValueError, OSError) as error:
+        set_error(error)
+        return
+    go(DOCUMENTS, slug)
+
+
+def _draft() -> None:
+    """Новый тендер: название, файлы и необязательная книга."""
+    with page_title("Новый тендер", "draft"):
+        st.button("Проверить состав", key="new-submit", type="primary", on_click=_create)
+    st.text_input("Название тендера", key="new-title")
+    for column, (label, name, hint, options) in zip(st.columns(len(_UPLOADS)), _UPLOADS):
+        with column.container(border=True, key=f"table-new-{name}"):
+            st.markdown(f"**{label}**")
+            files = st.file_uploader(hint, key=f"new-{name}", **options)
+            if files:
+                st.caption(f"Выбрано файлов: {len(files)}")
+    with st.container(border=True, key="table-new-book"):
+        st.file_uploader(
+            "Книга «Расчет» нужна только для проверки качества, можно не добавлять",
+            type=_BOOK_TYPES,
+            key="new-book",
+        )
+    muted("Сначала программа покажет, что будет прочитано и чего не хватает. Обработка начнётся по кнопке.")
+
+
+def _add_buttons(slug: str, no: int, active: bool) -> None:
+    """Название тендера и три кнопки добавления файлов."""
+    title = next((info.title for info in list_tenders() if info.slug == slug), slug)
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        title_key = f"title-{slug}-{no}"
+        st.text_input(
+            "Название тендера", value=title, key=title_key, on_change=_on_title, args=(slug, title_key)
+        )
+        for label, name, hint, options in _UPLOADS:
+            with st.popover(label, disabled=active, width="content"):
+                key = f"add-{name}-{slug}-{no}"
+                files = st.file_uploader(hint, key=key, **options)
+                st.button(
+                    "Добавить в тендер",
+                    key=f"add-{name}",
+                    type="primary",
+                    disabled=not files,
+                    on_click=_on_add,
+                    args=(slug, key),
+                )
+
+
+def _composition_notes(found: Composition) -> None:
+    """Чего не хватает в пакете и на какие файлы посмотреть."""
+    unknown = found.unknown
+    names = ", ".join(f"«{item.title.rpartition('/')[2]}»" for item in unknown[:_NAMED])
+    if len(unknown) > _NAMED:
+        names += f" и ещё {len(unknown) - _NAMED}"
+    look = f"Укажите, что это за файлы: {names}. Программа их не поняла." if unknown else ""
+    if not found.has_tech_part:
+        note_box("Не найдена техническая часть", f"Перечень может получиться неполным. {look}".strip())
+    elif unknown:
+        note_box("Есть непонятные файлы", look)
+
+
+def widget_id(item: FileCheck) -> str:
+    """Часть ключа полей файла: зависит от файла и его значений в описи.
+
+    По номеру строки ключ давать нельзя: когда файл убран, поля следующих
+    строк показали бы значения соседей.
+    """
+    text = f"{item.path}|{item.doc_type.value}|{item.relevant}"
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) -> None:
+    """Строка файла: что это, учитывать ли, замечание, «Убрать»."""
+    with st.container(key=f"row-file-{number}"):
+        columns = st.columns(_WIDTHS, vertical_alignment="center")
+        folder, _, name = item.title.rpartition("/")
+        columns[0].html(
+            f'<div class="ta-file">{html.escape(name)}</div>'
+            f'<div class="ta-muted ta-file">{html.escape(folder)}</div>'
+        )
+        options = [
+            kind for kind in TYPE_LABELS if kind is not DocType.ARCHIVE or kind is item.doc_type
+        ]
+        ident = widget_id(item)
+        type_key = f"doc-type-{slug}-{no}-{ident}"
+        columns[1].selectbox(
+            "Что это",
+            options,
+            index=options.index(item.doc_type),
+            format_func=TYPE_LABELS.__getitem__,
+            key=type_key,
+            label_visibility="collapsed",
+            disabled=active or not item.usable,
+            on_change=_on_type,
+            args=(slug, item.path, type_key),
+        )
+        relevant_key = f"doc-relevant-{slug}-{no}-{ident}"
+        columns[2].checkbox(
+            "Да" if item.relevant else "Нет",
+            value=item.relevant,
+            key=relevant_key,
+            disabled=active or not item.usable,
+            on_change=_on_relevant,
+            args=(slug, item.path, relevant_key),
+        )
+        columns[3].html(f'<div class="ta-note">{html.escape(item.note)}</div>')
+        columns[4].button(
+            "Убрать",
+            key=f"danger-remove-{number}",
+            type="tertiary",
+            disabled=active,
+            on_click=_on_remove,
+            args=(slug, item.path),
+        )
+
+
+def _files_table(slug: str, no: int, found: Composition, active: bool) -> None:
+    """Файлы пакета и итог: сколько всего и сколько будет прочитано."""
+    will_read = sum(item.will_read for item in found.files)
+    muted(
+        f"Файлов: {len(found.files)}. Будет прочитано: {will_read}. "
+        f"Не читается: {len(found.unread)}."
+    )
+    with st.container(border=True, key="table-files"):
+        for column, title in zip(st.columns(_WIDTHS), ("Файл", "Что это", "Учитывать", "Замечание")):
+            column.html(f'<div class="ta-muted">{title}</div>')
+        for number, item in enumerate(found.files):
+            _file_row(slug, no, number, item, active)
+
+
+def _removed(slug: str, active: bool) -> None:
+    """Убранные файлы с кнопкой возврата."""
+    paths = removed_files(slug)
+    if not paths:
+        return
+    with st.expander(f"Убранные файлы: {len(paths)}"):
+        for number, path in enumerate(paths):
+            left, right = st.columns([5, 1], vertical_alignment="center")
+            left.text(path)
+            right.button(
+                "Вернуть",
+                key=f"file-restore-{number}",
+                disabled=active,
+                on_click=_on_restore,
+                args=(slug, path),
+            )
+
+
+def _book(slug: str, no: int, active: bool) -> None:
+    """Книга «Расчет»: есть ли она, добавить или заменить."""
+    has_book = (gold_dir() / f"{slug}.json").is_file()
+    with st.container(
+        border=True,
+        key="table-book",
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+    ):
+        state = "Сейчас добавлена." if has_book else "Сейчас не добавлена."
+        st.markdown(f"Книга «Расчет» нужна только для проверки качества. {state}", width="content")
+        with st.popover(
+            "Заменить книгу" if has_book else "Добавить книгу", disabled=active, width="content"
+        ):
+            key = f"book-{slug}-{no}"
+            book = st.file_uploader("Книга Excel", type=_BOOK_TYPES, key=key)
+            st.button(
+                "Сохранить книгу",
+                key="book-save",
+                type="primary",
+                disabled=book is None,
+                on_click=_on_book,
+                args=(slug, key),
+            )
+
+
+@st.fragment(run_every=2)
+def _wait(slug: str, seen: tuple[str, str]) -> None:
+    """Пока задача идёт, следить за ней и обновить экран, когда она закончится."""
+    status = latest_status(slug)
+    if status is None or (status.id, status.state) != seen:
+        st.rerun()
+    worker_warning()
+    if status.check_only:
+        st.info("Проверяю состав документов…")
+    else:
+        st.info("Идёт обработка. Менять документы можно после её окончания.")
+
+
+def _load(slug: str) -> Inventory | None:
+    """Опись тендера; нет описи — ``None``, испорченная показывается как ошибка."""
+    path = work_dir(slug) / _INVENTORY_NAME
+    if not path.is_file():
+        return None
+    try:
+        return load_inventory(path)
+    except (ValueError, OSError) as error:
+        st.error(f"Опись не читается, проверьте состав ещё раз: {error}")
+        return None
+
+
+def _check_failed(status: JobStatus | None) -> bool:
+    """Последней была проверка состава, и она не закончилась."""
+    return status is not None and status.check_only and status.state in ("error", "stopped")
+
+
+def render(slug: str | None) -> None:
+    """Документы выбранного тендера либо форма нового."""
+    if slug is None or is_draft():
+        _draft()
+        return
+
+    status = latest_status(slug)
+    active = status is not None and status.active
+    failed = _check_failed(status)
+    no = st.session_state.setdefault(_VERSION_KEY, 0)
+    title = page_title("Документы", "documents")
+    inv = _load(slug)
+    outdated = is_outdated(slug)
+    with title:
+        if inv is None or failed:
+            st.button(
+                "Проверить состав",
+                key="check-start",
+                type="primary",
+                disabled=active,
+                on_click=_on_check,
+                args=(slug,),
+            )
+        else:
+            start_button(slug, active=active, changed=outdated, disabled=not raw_files(slug))
+
+    _add_buttons(slug, no, active)
+    if active:
+        _wait(slug, (status.id, status.state))
+    elif failed:
+        st.error(status.error or "Проверка состава остановлена")
+    if outdated and not active:
+        note_box(
+            "Документы или их типы изменены, перечень устарел",
+            "Нажмите «Применить и обработать заново», чтобы собрать перечень с изменениями.",
+        )
+
+    if inv is None:
+        if not active:
+            st.info("Состав ещё не проверен.")
+    else:
+        found = check_composition(inv)
+        _composition_notes(found)
+        _files_table(slug, no, found, active)
+    _removed(slug, active)
+    _book(slug, no, active)

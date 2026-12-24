@@ -14,6 +14,7 @@ from tender.extract.run import run_extract
 from tender.ingest.pipeline import build_inventory
 from tender.jobs.queue import Job, JobStatus, read_job, read_status, write_status
 from tender.llm.client import LLMUnavailable
+from tender.used_documents import save_used
 
 STEP_TITLES: dict[str, str] = {
     "ingest": "Шаг: опись",
@@ -27,6 +28,11 @@ NO_LLM_WARNING = "модель недоступна, обработка идёт
 def _raw_dir(slug: str) -> Path:
     """Каталог с сырыми файлами тендера."""
     return data_dir() / "tenders" / slug / "raw"
+
+
+def _say(text: str) -> None:
+    """Строка журнала со временем."""
+    print(f"{datetime.now():%H:%M:%S}  {text}")
 
 
 def _ensure_llm(
@@ -71,7 +77,7 @@ def run_job(
             status.doc_no = 0
             status.doc_total = 0
             write_status(status)
-            print(STEP_TITLES.get(step, f"Шаг: {step}"))
+            _say(STEP_TITLES.get(step, f"Шаг: {step}"))
 
             if step == "ingest":
                 summary = build_inventory(_raw_dir(job.slug), work_dir(job.slug), job.slug)
@@ -89,7 +95,7 @@ def run_job(
                     status.doc_total = total
                     status.llm_calls = getattr(llm, "calls", 0)
                     write_status(status)
-                    print(f"Документ {number} из {total}: {path}")
+                    _say(f"Документ {number} из {total}: {path}")
 
                 summary = run_extract(
                     job.slug, llm, ocr=ocr, on_progress=on_progress
@@ -108,6 +114,8 @@ def run_job(
             status.llm_calls = getattr(llm_cache.get("llm"), "calls", 0)
             write_status(status)
 
+        if "assemble" in job.steps:
+            save_used(job.slug)
         status.state = "done"
     except Exception as error:
         traceback.print_exc()

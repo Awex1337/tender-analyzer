@@ -71,7 +71,7 @@ def open_positions(data_dir: Path, positions: list[dict] | None = None) -> AppTe
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
-    at.radio(key="screen").set_value("Перечень").run()
+    at.button(key="screen-Перечень").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(_SLUG).run()
     assert not at.exception

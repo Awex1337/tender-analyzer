@@ -21,7 +21,7 @@ from tender.ingest.dedup import norm_name
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, DocumentRecord, load_inventory
 from tender.ingest.unpack import ARCHIVE_EXTS
-from tender.jobs.queue import latest_status
+from tender.jobs.queue import latest_processing
 from tender.jobs.runner import NO_LLM_WARNING
 from tender.schema import Position, load_positions
 
@@ -233,7 +233,7 @@ def _without_llm(slug: str, report: Path) -> bool:
     Задание не учитывается, если отчёт извлечения новее: тендер обработали
     заново из консоли, а она заданий не оставляет.
     """
-    status = latest_status(slug)
+    status = latest_processing(slug)
     if status is None or NO_LLM_WARNING not in status.warnings:
         return False
     if status.finished_at is None:

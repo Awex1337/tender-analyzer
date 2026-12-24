@@ -1,17 +1,14 @@
-"""Проверка смены тендера на экранах «Отброшено и узлы» и «Опись»."""
+"""Проверка смены тендера на экране «Не вошло в перечень»."""
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 import tender.ui
-from tender.ingest.inventory import DocumentRecord, Inventory, save_inventory
-from tender.jobs.queue import submit
 from tender.schema import NodeDetail, Position, RejectedPosition
 
 
@@ -50,7 +47,7 @@ def _open_screen(
     screen: str,
 ) -> AppTest:
     """Открыть экран Streamlit-приложения для выбранного тендера."""
-    at.radio(key="screen").set_value(screen).run()
+    at.button(key=f"screen-{screen}").click().run()
     assert not at.exception
     at.selectbox(key="slug").set_value(slug).run()
     assert not at.exception
@@ -86,7 +83,7 @@ def test_switch_tender_clears_rejected_selection(
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
-    _open_screen(at, "a", "Отброшено и узлы")
+    _open_screen(at, "a", "Не вошло в перечень")
 
     key = _rejected_key(at)
     at.session_state[key] = {"selection": {"rows": [4], "columns": [], "cells": []}}
@@ -94,7 +91,7 @@ def test_switch_tender_clears_rejected_selection(
     assert not at.exception
     assert at.button(key="restore")
 
-    _open_screen(at, "b", "Отброшено и узлы")
+    _open_screen(at, "b", "Не вошло в перечень")
     assert "restore" not in [button.key for button in at.button]
 
 
@@ -119,35 +116,6 @@ def test_node_count_is_formatted(
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
-    _open_screen(at, "a", "Отброшено и узлы")
+    _open_screen(at, "a", "Не вошло в перечень")
 
     assert "8" in at.dataframe[0].value.to_dict("records")[0]["Число узлов"]
-
-
-def test_inventory_rerun_reports_duplicate_submit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Повторная обработка показывает ошибку вместо traceback."""
-    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
-    _make_tender(tmp_path, "a")
-    save_inventory(
-        Inventory(
-            tender="a",
-            created_at=datetime.now(),
-            documents=[
-                DocumentRecord(path="а.pdf", ext=".pdf", size=1, sha256="x")
-            ],
-        ),
-        tmp_path / "work" / "a" / "inventory.json",
-    )
-    submit("a")
-
-    at = AppTest.from_file(
-        Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
-    ).run()
-    assert not at.exception
-    _open_screen(at, "a", "Опись")
-
-    at.button(key="inventory-rerun").click().run()
-    assert not at.exception
-    assert "тендер a уже обрабатывается" in at.error[0].value

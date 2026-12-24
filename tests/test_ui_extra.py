@@ -1,4 +1,4 @@
-"""Тесты экрана «Отброшено и узлы»: таблицы, возврат строк и обработка ошибок."""
+"""Тесты экрана «Не вошло в перечень»: таблицы, возврат строк и обработка ошибок."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from tender.schema import NodeDetail, Position, RejectedPosition, SourceRef
 _APP_FILE = Path(tender.ui.__file__).with_name("app.py")
 
 _SLUG = "test-extra"
-_SCREEN = "Отброшено и узлы"
+_SCREEN = "Не вошло в перечень"
 _NO_RESULT_INFO = "Перечня ещё нет: сначала обработайте тендер."
 _ALREADY_RESTORED = "строка уже возвращена в перечень"
 
@@ -112,10 +112,10 @@ def _fill_lists(work: Path) -> None:
 
 
 def _open_screen(data_dir: Path, slug: str | None = _SLUG) -> AppTest:
-    """Запустить приложение и переключиться на экран «Отброшено и узлы»."""
+    """Запустить приложение и переключиться на экран «Не вошло в перечень»."""
     at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
     assert not at.exception
-    at.radio(key="screen").set_value(_SCREEN).run()
+    at.button(key=f"screen-{_SCREEN}").click().run()
     assert not at.exception
     if slug is not None:
         at.selectbox(key="slug").set_value(slug).run()

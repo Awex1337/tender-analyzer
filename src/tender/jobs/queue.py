@@ -54,6 +54,17 @@ class JobStatus(BaseModel):
     finished_at: datetime | None = None
     error: str | None = None
     warnings: list[str] = []
+    steps: list[Step] = ALL_STEPS
+
+    @property
+    def active(self) -> bool:
+        """Ждёт ли задача очереди или уже выполняется."""
+        return self.state in ("queued", "running")
+
+    @property
+    def check_only(self) -> bool:
+        """Задача только проверяет состав пакета и перечень не собирает."""
+        return self.steps == ["ingest"]
 
 
 def queue_dir() -> Path:
@@ -97,7 +108,7 @@ def submit(
         no_ocr=no_ocr,
     )
     _write_json(queue_dir() / f"{job_id}.job.json", job)
-    write_status(JobStatus(id=job_id, slug=slug))
+    write_status(JobStatus(id=job_id, slug=slug, steps=job.steps))
     return job
 
 
@@ -137,6 +148,37 @@ def latest_status(slug: str) -> JobStatus | None:
         if status.slug == slug:
             found = status
     return found
+
+
+def latest_processing(slug: str) -> JobStatus | None:
+    """Последняя обработка тендера; проверки состава не считаются."""
+    found: JobStatus | None = None
+    for status in list_statuses():
+        if status.slug == slug and not status.check_only:
+            found = status
+    return found
+
+
+def stop_and_wait(slug: str, timeout: float = 20.0, poll: float = 0.25) -> None:
+    """Остановить задачу тендера и дождаться, пока она освободит его файлы.
+
+    Если обработчик не запущен, задача уже не выполняется и просто помечается
+    остановленной.
+
+    Raises:
+        ValueError: Задача не остановилась за ``timeout`` секунд.
+    """
+    deadline = time.monotonic() + timeout
+    while (status := latest_status(slug)) is not None and status.active:
+        if status.state == "running" and not worker_alive():
+            status.state = "stopped"
+            status.finished_at = datetime.now()
+            write_status(status)
+            return
+        request_stop(status.id)
+        if time.monotonic() > deadline:
+            raise ValueError("Обработка ещё не остановилась. Подождите и повторите")
+        time.sleep(poll)
 
 
 def request_stop(job_id: str) -> None:

@@ -6,25 +6,50 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from tender.ui import extra, inventory, positions, progress, quality, tenders, upload
-from tender.ui.state import show_error
+from tender.ui import documents, extra, positions, progress, quality, tenders
+from tender.ui.state import (
+    DOCUMENTS,
+    POSITIONS,
+    PROCESSING,
+    QUALITY,
+    REJECTED,
+    TENDERS,
+    close_draft,
+    go,
+    show_error,
+)
+from tender.ui.style import apply_style
 from tender.workspace import list_tenders
 
-# Экраны приложения: имя экрана — функция отрисовки по слага тендера.
+# Экраны приложения по ходу работы: имя экрана — функция отрисовки по слагу тендера.
 SCREENS: dict[str, Callable[[str | None], None]] = {
-    "Тендеры": tenders.render,
-    "Новый тендер": upload.render,
-    "Ход обработки": progress.render,
-    "Опись": inventory.render,
-    "Перечень": positions.render,
-    "Отброшено и узлы": extra.render,
-    "Качество": quality.render,
+    TENDERS: tenders.render,
+    DOCUMENTS: documents.render,
+    PROCESSING: progress.render,
+    POSITIONS: positions.render,
+    REJECTED: extra.render,
+    QUALITY: quality.render,
 }
+
+
+def _menu(current: str) -> None:
+    """Крупные пункты меню: нажимается вся строка, текущий экран выделен."""
+    with st.container(key="menu"):
+        for screen in SCREENS:
+            st.button(
+                screen,
+                key=f"screen-{screen}",
+                type="secondary" if screen == current else "tertiary",
+                width="stretch",
+                on_click=go,
+                args=(screen,),
+            )
 
 
 def main() -> None:
     """Собрать боковую панель и показать выбранный экран."""
     st.set_page_config(page_title="Анализ тендеров", layout="wide")
+    apply_style()
 
     titles = {info.slug: info.title for info in list_tenders()}
     if st.session_state.get("slug") not in titles:
@@ -32,20 +57,24 @@ def main() -> None:
         if titles:
             st.session_state["slug"] = next(iter(titles))
 
-    slug = st.sidebar.selectbox(
-        "Тендер",
-        list(titles),
-        key="slug",
-        format_func=lambda s: titles.get(s, s),
-    )
-    if st.session_state.get("screen") not in SCREENS:
-        st.session_state.pop("screen", None)
+    screen = st.session_state.get("screen")
+    if screen not in SCREENS:
+        screen = TENDERS
 
-    screen = st.sidebar.radio("Экран", list(SCREENS), key="screen")
+    with st.sidebar:
+        st.markdown("#### Анализ тендеров")
+        slug = st.selectbox(
+            "Открытый тендер",
+            list(titles),
+            key="slug",
+            format_func=lambda s: titles.get(s, s),
+            placeholder="Тендеров пока нет",
+            on_change=close_draft,
+        )
+        _menu(screen)
 
     show_error()
-    if screen in SCREENS:
-        SCREENS[screen](slug)
+    SCREENS[screen](slug)
 
 
 main()

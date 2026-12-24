@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 import tender.ui
 from streamlit.testing.v1 import AppTest
 
 from tender.jobs.queue import JobStatus, State
-from tender.ui.tenders import last_recalls, tender_state
+from tender.ui.tenders import tender_state
 from tender.workspace import TenderInfo
 
 
@@ -44,16 +42,16 @@ def test_tender_state_from_status(state: State) -> None:
 
 def test_tender_state_without_status() -> None:
     """Без задачи подпись берётся из наличия результата."""
-    assert tender_state(make_info("a")) == "не обработан"
-    assert tender_state(make_info("a", has_result=True)) == "готов"
+    assert tender_state(make_info("a")) == "Не обработан"
+    assert tender_state(make_info("a", has_result=True)) == "Перечень готов"
 
 
 def test_tender_state_matches_states_table() -> None:
-    """Каждое состояние задачи имеет подпись."""
+    """Каждое состояние обработки имеет подпись."""
     from tender.ui.tenders import STATES
 
     for state in ("queued", "running", "done", "error", "stopped"):
-        assert tender_state(make_info("a", state=state)) == STATES[state]
+        assert tender_state(make_info("a", state=state, has_result=True)) == STATES[state]
 
 
 def make_tender(data_dir: Path, slug: str, title: str) -> None:
@@ -75,20 +73,27 @@ def run_app() -> AppTest:
     return at
 
 
+def shown_text(at: AppTest) -> str:
+    """Весь текст экрана: обычный и со своей разметкой."""
+    return " ".join(
+        [item.value for item in at.markdown] + [str(item.proto.body) for item in at.get("html")]
+    )
+
+
 def test_shows_tenders_and_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Список показывает оба тендера и подпись «не обработан»."""
+    """Список показывает оба тендера и подпись «Не обработан»."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     make_tender(tmp_path, "a", "Тендер А")
     make_tender(tmp_path, "b", "Тендер Б")
 
     at = run_app()
 
-    shown = " ".join(item.value for item in at.markdown)
+    shown = shown_text(at)
     assert "Тендер А" in shown
     assert "Тендер Б" in shown
-    assert "не обработан" in shown
+    assert "Не обработан" in shown
 
 
 def test_shows_ready_for_result(
@@ -103,7 +108,7 @@ def test_shows_ready_for_result(
 
     at = run_app()
 
-    assert "готов" in " ".join(item.value for item in at.markdown)
+    assert "Перечень готов" in " ".join(item.value for item in at.markdown)
 
 
 def test_empty_folder(
@@ -117,19 +122,51 @@ def test_empty_folder(
     assert at.info[0].value == "Тендеров пока нет."
 
 
-def test_last_recalls_takes_last_non_empty(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Из журнала берётся последнее непустое значение полноты."""
-    rows: list[Any] = [
-        SimpleNamespace(tender="a", recall=None),
-        SimpleNamespace(tender="a", recall=0.5),
-        SimpleNamespace(tender="b", recall=None),
-        SimpleNamespace(tender="a", recall=0.75),
-    ]
-    monkeypatch.setattr("tender.ui.tenders.read_bench_rows", lambda: rows)
+def test_check_only_job_does_not_look_like_processing() -> None:
+    """Проверка состава не выдаётся за обработку и не прячет готовый перечень."""
+    from dataclasses import replace
 
-    assert last_recalls() == {"a": 0.75}
+    from tender.ui.tenders import CHECKING
+
+    info = make_info("a", has_result=True)
+    check = JobStatus(id="1", slug="a", state="running", steps=["ingest"])
+    assert tender_state(replace(info, status=check)) == CHECKING
+    done = check.model_copy(update={"state": "done"})
+    assert tender_state(replace(info, status=done)) == "Перечень готов"
+    assert tender_state(replace(info, status=done, has_result=False)) == "Не обработан"
+
+
+def test_delete_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Удаление просит подтверждения, из корзины тендер возвращается."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    make_tender(tmp_path, "a", "Тендер А")
+
+    at = run_app()
+    at.button(key="danger-delete-a").click().run()
+    assert (tmp_path / "tenders" / "a").is_dir()
+    at.button(key="delete-confirm").click().run()
+    assert not at.exception
+    assert not (tmp_path / "tenders" / "a").exists()
+
+    at = run_app()
+    assert "Тендер А" in shown_text(at)
+    next(b for b in at.button if (b.key or "").startswith("restore-")).click().run()
+    assert not at.exception
+    assert (tmp_path / "tenders" / "a" / "raw").is_dir()
+
+
+def test_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Новое название сохраняется, дата создания остаётся."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    make_tender(tmp_path, "a", "Тендер А")
+
+    at = run_app()
+    at.button(key="rename-a").click().run()
+    at.text_input(key="rename-title").set_value("Другое имя")
+    at.button(key="rename-save").click().run()
+    assert not at.exception
+    saved = json.loads((tmp_path / "tenders" / "a" / "tender.json").read_text(encoding="utf-8"))
+    assert saved == {"title": "Другое имя", "created_at": "2024-01-02T03:04:05"}
 
 
 def test_open_button_does_not_raise(

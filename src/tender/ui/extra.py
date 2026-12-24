@@ -1,4 +1,4 @@
-"""Экран «Отброшено и узлы»: отклонённые строки, состав узлов, работы и машины."""
+"""Экран «Не вошло в перечень»: отклонённые строки, состав узлов, работы и машины."""
 
 from __future__ import annotations
 
@@ -206,8 +206,8 @@ def _rejected_tab(slug: str, rows: list[tuple[str, int, RejectedPosition]]) -> N
 
 
 def render(slug: str | None) -> None:
-    """Экран «Отброшено и узлы» для выбранного тендера."""
-    st.header("Отброшено и узлы")
+    """Экран «Не вошло в перечень» для выбранного тендера."""
+    st.header("Не вошло в перечень")
     if not slug or not (work_dir(slug) / _RESULT_FILE).is_file():
         st.info("Перечня ещё нет: сначала обработайте тендер.")
         return

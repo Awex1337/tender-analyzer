@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from datetime import datetime
@@ -19,7 +20,12 @@ from tender.config import gold_dir, work_dir
 from tender.gold import load_gold
 from tender.ingest.inventory import load_inventory, sha256_file
 from tender.ingest.names import is_service_path
-from tender.ingest.overrides import OVERRIDES_NAME, load_overrides, save_overrides
+from tender.ingest.overrides import (
+    OVERRIDES_NAME,
+    DocOverride,
+    load_overrides,
+    save_overrides,
+)
 from tender.ingest.unpack import ARCHIVE_EXTS, UNPACKED_SUFFIX, unpack_all
 from tender.schema import save_positions
 from tender.upload_paths import upload_paths
@@ -37,6 +43,9 @@ __all__ = [
 _REMOVED_NAME = "removed"
 _ARCHIVES_NAME = "removed-archives"
 _BOOKS_NAME = "old-books"
+
+# Типы убранных файлов, заданные вручную: файл в ``removed`` — его прежние пути и правка.
+_REMOVED_TYPES_NAME = "removed.overrides.json"
 
 
 def _raw(slug: str) -> Path:
@@ -166,8 +175,27 @@ def _source_path(slug: str, path: str) -> str:
     return record.converted_from or path if record is not None else path
 
 
+def _load_removed_types(slug: str) -> dict[str, dict]:
+    try:
+        return json.loads(
+            (tenders_dir() / slug / _REMOVED_TYPES_NAME).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_removed_types(slug: str, types: dict[str, dict]) -> None:
+    path = tenders_dir() / slug / _REMOVED_TYPES_NAME
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(types, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def remove_document(slug: str, path: str) -> str:
-    """Убрать файл из тендера в ``removed``; вернуть путь убранного файла."""
+    """Убрать файл из тендера в ``removed``; вернуть путь убранного файла.
+
+    Тип, заданный вручную, запоминается и вернётся вместе с файлом.
+    """
     raw = _raw(slug)
     source = _source_path(slug, path)
     if source not in raw_files(slug):
@@ -183,17 +211,43 @@ def remove_document(slug: str, path: str) -> str:
 
     overrides_path = work_dir(slug) / OVERRIDES_NAME
     overrides = load_overrides(overrides_path)
-    if overrides.pop(path, None) is not None:
+    override = overrides.pop(path, None)
+    removed = target.relative_to(raw.parent / _REMOVED_NAME).as_posix()
+    if override is not None:
+        types = _load_removed_types(slug)
+        types[removed] = {
+            "path": path,
+            "source": source,
+            "override": override.model_dump(mode="json"),
+        }
+        _save_removed_types(slug, types)
         save_overrides(overrides_path, overrides)
-    return target.relative_to(raw.parent / _REMOVED_NAME).as_posix()
+    return removed
 
 
 def restore_document(slug: str, path: str) -> None:
-    """Вернуть убранный файл на прежнее место."""
+    """Вернуть убранный файл на прежнее место вместе с типом, заданным вручную."""
     if path not in removed_files(slug):
         raise ValueError(f"Файл «{path}» не найден")
     raw = _raw(slug)
-    _move(raw.parent / _REMOVED_NAME / path, _free(raw / path))
+    types = _load_removed_types(slug)
+    kept = types.pop(path, None)
+    # Второй убранный файл с тем же путём лежит под номером, а вернуться должен под своим именем.
+    target = _free(raw / (kept["source"] if kept else path))
+    _move(raw.parent / _REMOVED_NAME / path, target)
+    if kept is None:
+        return
+
+    # Имя занято другим файлом: опись увидит возвращённый файл под новым путём.
+    place = target.relative_to(raw).as_posix()
+    key = kept["path"]
+    if place != kept["source"]:
+        key = str(PurePosixPath(key).with_name(target.stem + PurePosixPath(key).suffix))
+    overrides_path = work_dir(slug) / OVERRIDES_NAME
+    overrides = load_overrides(overrides_path)
+    overrides[key] = DocOverride.model_validate(kept["override"])
+    save_overrides(overrides_path, overrides)
+    _save_removed_types(slug, types)
 
 
 def replace_book(slug: str, name: str, stream: IO[bytes]) -> None:

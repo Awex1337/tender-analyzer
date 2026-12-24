@@ -79,6 +79,31 @@ def test_remove_and_restore(folder: Path) -> None:
     assert load_overrides(overrides) == {}
     restore_document(SLUG, "а.txt")
     assert raw_files(SLUG) == ["а.txt"] and removed_files(SLUG) == []
+    assert load_overrides(overrides) == {"а.txt": DocOverride(doc_type=DocType.VOR)}
+
+
+def test_type_follows_file_when_name_is_taken(folder: Path) -> None:
+    """Пока файл был убран, его имя заняли: тип возвращается к нему, а не к соседу."""
+    overrides = work_dir(SLUG) / OVERRIDES_NAME
+    save_overrides(overrides, {"а.txt": DocOverride(relevant=False)})
+    remove_document(SLUG, "а.txt")
+    add_documents(SLUG, [("а.txt", io.BytesIO(b"2"))])
+    restore_document(SLUG, "а.txt")
+    assert (folder / "raw" / "а (2).txt").read_bytes() == b"1"
+    assert load_overrides(overrides) == {"а (2).txt": DocOverride(relevant=False)}
+
+
+def test_two_removed_files_with_one_name_keep_their_types(folder: Path) -> None:
+    """Два убранных файла с одним именем не путают типы."""
+    overrides = work_dir(SLUG) / OVERRIDES_NAME
+    save_overrides(overrides, {"а.txt": DocOverride(doc_type=DocType.VOR)})
+    remove_document(SLUG, "а.txt")
+    add_documents(SLUG, [("а.txt", io.BytesIO(b"2"))])
+    save_overrides(overrides, {"а.txt": DocOverride(doc_type=DocType.ESTIMATE)})
+    second = remove_document(SLUG, "а.txt")
+    restore_document(SLUG, second)
+    assert (folder / "raw" / "а.txt").read_bytes() == b"2"
+    assert load_overrides(overrides) == {"а.txt": DocOverride(doc_type=DocType.ESTIMATE)}
 
 
 def test_remove_unknown_file(folder: Path) -> None:

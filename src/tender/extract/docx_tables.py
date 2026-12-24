@@ -912,12 +912,18 @@ def _read_tables(doc: Document, heading: str | None) -> list[_Table]:
     return tables
 
 
+def _is_column_numbers(cells: list[str]) -> bool:
+    """Строка номеров граф под шапкой: «1 | 2 | 3», номера идут подряд с единицы."""
+    numbers = _unique_cells([_flatten(cell) for cell in cells])
+    return len(numbers) >= 2 and numbers == [str(n) for n in range(1, len(numbers) + 1)]
+
+
 def _requirement_text(table: _Table) -> str:
     """Строки «параметр: значение» из таблицы требований."""
     lines: list[str] = []
-    for cells in table.rows:
+    for index, cells in enumerate(table.rows):
         parts = [_flatten(cell) for cell in cells if _flatten(cell)]
-        if len(parts) < 2:
+        if len(parts) < 2 or (index == 0 and _is_column_numbers(cells)):
             continue
         lines.append(f"{parts[0]}: {parts[1]}")
     return "\n".join(lines)

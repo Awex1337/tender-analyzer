@@ -15,7 +15,7 @@ from tender.ingest.unpack import ARCHIVE_EXTS
 __all__ = ["RELEVANT_TYPES", "RULES_VERSION", "classify", "is_relevant"]
 
 #: Версия правил классификации: опись, собранная другой версией, пересобирается.
-RULES_VERSION = 8
+RULES_VERSION = 9
 
 #: Типы документов, которые участвуют в сверке с эталоном.
 RELEVANT_TYPES = {
@@ -46,6 +46,20 @@ _PROCUREMENT_HINTS = (
 )
 _REFERENCE_HINTS = ("паспорт", "фотоотчет", "заключение", "расчет", "отчет", "обследован")
 _DRAWING_HINTS = ("схема", "план", "чертеж", "структура", "шкаф")
+
+
+# Заголовок Word-документа со спецификацией и сколько первых строк считаются заголовком.
+_SPEC_TITLE_RE = re.compile(r"(?:\d+[\d.]*\s*)?спецификация\s.*(?:оборудовани|материал|издели)")
+_TITLE_LINES = 5
+
+
+def _has_spec_title(head: str) -> bool:
+    """True, когда документ озаглавлен «Спецификация оборудования, изделий и материалов».
+
+    Упоминание спецификации дальше по тексту (например, в договоре) не считается.
+    """
+    lines = [line for line in map(norm_name, head.splitlines()) if line][:_TITLE_LINES]
+    return any(_SPEC_TITLE_RE.match(line) for line in lines)
 
 
 def is_relevant(doc_type: DocType) -> bool:
@@ -147,5 +161,8 @@ def classify(
         or "иос" in words
     ):
         return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
+
+    if ext.lower() == ".docx" and _has_spec_title(head):
+        return DocType.SPEC_DRAWING, "правило 11: спецификация в заголовке"
 
     return DocType.UNKNOWN, "ни одно правило не сработало"

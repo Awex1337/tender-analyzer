@@ -12,7 +12,7 @@ from docx import Document
 
 from ingest_helpers import make_pdf
 from tender.ingest.inventory import DocType, load_inventory
-from tender.ingest.pipeline import build_inventory, format_table
+from tender.ingest.pipeline import NO_TECH_PART, build_inventory, format_table
 from tender.cli import main
 
 # Имена файлов синтетического пакета тендера.
@@ -190,6 +190,32 @@ def test_format_table_lists_types(raw_dir: Path, tmp_path: Path) -> None:
 
     assert "VOR" in text
     assert "ANSWER_BOOK" in text
+
+
+def test_incomplete_package_is_reported(tmp_path: Path) -> None:
+    """Нет технической части — предупреждение, непрочитанные документы — списком с причиной."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _write_vor(raw / _VOR_XLSX)
+    letter = Document()
+    letter.add_paragraph("Письмо")
+    letter.save(raw / "Информация.docx")
+    spec = Document()
+    spec.add_paragraph("Спецификация изделий и оборудования")
+    spec.save(raw / "Приложение.docx")
+    (raw / "лист.dwg").write_bytes(b"dwg")
+
+    inv = build_inventory(raw, tmp_path / "work", "t1")
+    text = format_table(inv)
+
+    assert NO_TECH_PART in load_inventory(tmp_path / "work" / "inventory.json").warnings
+    assert {r.path for r in inv.documents if r.relevant} == {_VOR_XLSX, "Приложение.docx"}
+    unread = text.split("Не будут прочитаны:")[1]
+    assert "лист.dwg: " in unread and "Информация.docx: программа не поняла" in unread
+    assert "Приложение.docx" not in unread
+
+    _write_tech(raw / _TECH_DOCX)
+    assert NO_TECH_PART not in build_inventory(raw, tmp_path / "work", "t1").warnings
 
 
 def _write_raw_tender(raw: Path, tmp_path: Path) -> None:

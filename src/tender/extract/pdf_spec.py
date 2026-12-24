@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import heapq
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
@@ -19,6 +21,7 @@ import pdfplumber
 from pydantic import BaseModel, Field
 
 from tender.extract.base import ExtractResult, name_similarity, snippet
+from tender.extract.left_rows import SheetAccount, TableUse
 from tender.extract.split_names import is_name_tail
 from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
@@ -305,12 +308,14 @@ class PageData:
         layout: Разметка страницы или ``None``.
         markdown: Текст распознавания или ``None``.
         ocr: True, когда страница получена распознаванием.
+        skipped: True, когда страница не разбирается: в ней только ищутся неучтённые строки.
     """
 
     number: int
     layout: PageLayout | None = None
     markdown: str | None = None
     ocr: bool = False
+    skipped: bool = False
 
 
 class TableResult(BaseModel):
@@ -322,6 +327,7 @@ class TableResult(BaseModel):
         warnings: Предупреждения разбора.
         dropped: Число отброшенных строк.
         llm_calls: Число обращений к LLM; в этом модуле всегда 0.
+        used: Номера строк таблицы (с 1), которые стали позициями.
     """
 
     positions: list[Any] = Field(default_factory=list)
@@ -329,6 +335,7 @@ class TableResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     dropped: int = 0
     llm_calls: int = 0
+    used: set[int] = Field(default_factory=set)
 
 
 def _cell(row: list[str], index: int | None) -> str:
@@ -916,6 +923,7 @@ def _apply_answer(
         if mixed:
             position.flags.append(QTY_MIXED)
         result.positions.append(position)
+        result.used.update(picked)
         seen.update(picked)
 
 
@@ -1126,6 +1134,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         if mixed:
             position.flags.append(QTY_MIXED)
         result.positions.append(position)
+        result.used.add(row_no)
         last = position
         open_name = _cell(row, name_index) if qty_text else ""
 
@@ -1363,6 +1372,39 @@ def _markdown_tables(text: str, number: int) -> list[RawTable]:
     return tables
 
 
+def chosen_pages(doc: DocumentRecord) -> list[int]:
+    """Номера страниц, которые разбираются.
+
+    Документ, нужный только из-за спецификаций внутри: прочие страницы не читаются,
+    а сканы читаются — что на них, до распознавания неизвестно.
+    """
+    numbers = range(1, max(doc.pages or 0, 0) + 1)
+    if not doc.spec_pages:
+        return list(numbers)
+    chosen = {*doc.scan_pages, *doc.spec_pages}
+    return [number for number in numbers if number in chosen]
+
+
+def skipped_pages(doc: DocumentRecord, path: Path) -> Iterator[PageData]:
+    """Страницы с шапкой таблицы, которые опись не признала спецификацией.
+
+    Позиции из них не берутся. Они нужны учёту строк: спецификация на них видна как
+    неразобранная, а не пропадает. Лист, который не читается, пропускается молча.
+    """
+    numbers = [n for n in doc.other_table_pages if n not in {*doc.spec_pages, *doc.scan_pages}]
+    if not doc.spec_pages or not numbers:
+        return
+    with pdfplumber.open(str(path)) as pdf:
+        for number in sorted(numbers):
+            page = pdf.pages[number - 1]
+            try:
+                layout = layout_from_pdf_page(page, number, doc.needs_encoding_fix)
+            except Exception:  # noqa: BLE001 - лист и так не разбирается
+                layout = None
+            page.close()
+            yield PageData(number=number, layout=layout, skipped=True)
+
+
 def iter_pages(
     doc: DocumentRecord,
     path: Path,
@@ -1394,13 +1436,7 @@ def iter_pages(
     counters = stats if stats is not None else {}
     scans = set(doc.scan_pages)
 
-    # Документ, нужный только из-за спецификаций внутри: прочие страницы не читаются,
-    # а сканы читаются — что на них, до распознавания неизвестно.
-    chosen = scans | set(doc.spec_pages) if doc.spec_pages else None
-
-    for number in range(1, max(doc.pages or 0, 0) + 1):
-        if chosen is not None and number not in chosen:
-            continue
+    for number in chosen_pages(doc):
         if number in scans:
             if ocr is None:
                 notes.append(
@@ -1494,16 +1530,27 @@ def extract(
     table_no = 0
     # В документе-ведомости объёмов работ материалы стоят среди работ: таблицы нужны все.
     foreign = None if doc.doc_type == _VOR_TYPE else ForeignTables()
+    account = SheetAccount(doc.path)
+    read: set[int] = set()
+    pages = iter_pages(doc, path, ocr, result.warnings, stats)
 
-    for page in iter_pages(doc, path, ocr, result.warnings, stats):
+    for page in heapq.merge(pages, skipped_pages(doc, path), key=lambda item: item.number):
+        read.add(page.number)
+        if page.skipped:
+            uses = [TableUse(table) for table in sheet_tables(doc.path, page, result.warnings)]
+            account.page(page.number, page.layout, uses, page.ocr)
+            continue
         before = len(result.positions)
+        uses: list[TableUse] = []
         for table in sheet_tables(doc.path, page, result.warnings):
+            uses.append(TableUse(table))
             if doc.spec_pages and not is_spec_table(table):
                 continue
             table_no += 1
             parsed = sheet_positions(
                 table, page_context(doc.path, page, table_no), llm, result.warnings
             )
+            uses[-1].number, uses[-1].used = table_no, parsed.used
             flag = foreign.flag(table, page.layout) if foreign is not None else None
             if flag is not None:
                 for position in parsed.positions:
@@ -1524,5 +1571,8 @@ def extract(
             result.warnings.append(f"{doc.path}, с. {page.number} — OCR без позиций, проверить изображение")
         if page.ocr:
             stats["ocr_pages"] = stats.get("ocr_pages", 0) + 1
+        account.page(page.number, page.layout, uses, page.ocr)
 
+    account.unread([number for number in chosen_pages(doc) if number not in read])
+    result.leftovers = account.result()
     return result

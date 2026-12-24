@@ -13,9 +13,11 @@ import streamlit as st
 from tender.assemble.store import read_json_list
 from tender.edits import DELETED_REASON, AddedPosition, Edits, delete_rows, open_edits
 from tender.extract.base import MachineItem, WorkItem
+from tender.leftovers import view_leftovers
 from tender.review import first_source, name_with_mark, source_place, unit_or_dash
 from tender.schema import NodeDetail, Position, RejectedPosition
 from tender.ui.edit_store import change_edits
+from tender.ui.left_tab import TAB_LEFT, render_left
 from tender.ui.rows import format_quantity
 from tender.ui.style import count_text, muted, page_title
 from tender.workspace import work_dir
@@ -350,12 +352,16 @@ def render(slug: str | None) -> None:
     _, edits, stale = open_edits(work)
     if stale and (edits.rows or edits.added):
         muted("Правки ещё не перенесены на новую сборку. Сделайте это на экране «Перечень».")
-    tab_rejected, tab_nodes, tab_works, tab_machines, tab_dismantled = st.tabs(
-        ["Отброшено", "Состав узлов", "Работы", "Машины", "Демонтаж"]
+    tab_rejected, tab_left, tab_nodes, tab_works, tab_machines, tab_dismantled = st.tabs(
+        ["Отброшено", TAB_LEFT, "Состав узлов", "Работы", "Машины", "Демонтаж"],
+        default=TAB_LEFT if st.session_state.pop("open-left", False) else None,
     )
 
     with tab_rejected:
         _rejected_tab(slug, rejected_rows(work))
+
+    with tab_left:
+        render_left(view_leftovers(work))
 
     with tab_nodes:
         details = read_json_list(work / _NODE_DETAILS_FILE, NodeDetail)

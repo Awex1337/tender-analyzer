@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -16,6 +17,7 @@ import streamlit as st
 from tender.config import work_dir
 from tender.edited_export import build_edited_xlsx
 from tender.edits import Edits, open_edits, transfer_saved
+from tender.leftovers import view_leftovers
 from tender.problems import Problems, find_problems
 from tender.review import check_reasons, first_source, needs_check, note_text, source_place, unit_or_dash
 from tender.safe_store import check_ready
@@ -193,6 +195,25 @@ def _download(slug: str, edits: Edits) -> None:
     )
 
 
+def _open_left() -> None:
+    """Перейти на вкладку «Не разобрано»."""
+    st.session_state["open-left"] = True
+    go(REJECTED)
+
+
+def _left_link(folder: Path) -> None:
+    """Сколько строк и таблиц программа увидела, но не прочла."""
+    view = view_leftovers(folder)
+    if view is None or not (view.check or view.sheets or view.gaps):
+        return
+    st.button(
+        f"Не разобрано: строк {len(view.check)}, таблиц {len(view.sheets)}",
+        key="link-left",
+        type="tertiary",
+        on_click=_open_left,
+    )
+
+
 def _problems(found: Problems) -> None:
     """Сводка над перечнем: из каких документов ничего не взято и как работала модель."""
     if found.llm != "ok":
@@ -319,6 +340,7 @@ def render(slug: str | None) -> None:
             on_click=go,
             args=(REJECTED,),
         )
+        _left_link(work_dir(slug))
 
     if stale:
         st.warning("Перечень собран заново, правки относятся к прежней сборке.")

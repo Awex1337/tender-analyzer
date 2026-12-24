@@ -18,6 +18,7 @@ from tender.safe_store import check_ready
 from tender.edits import final_positions, open_edits
 from tender.export.result_xlsx import export_result_xlsx
 from tender.extract.base import MachineItem, WorkItem
+from tender.leftovers import view_leftovers
 from tender.review import first_source, source_place
 from tender.schema import NodeDetail, Position, RejectedPosition
 
@@ -72,6 +73,7 @@ def build_edited_xlsx(slug: str) -> bytes:
             machines,
             dismantled,
             Path(tmp) / "result.xlsx",
+            view_leftovers(work),
         )
         return Path(path).read_bytes()
 

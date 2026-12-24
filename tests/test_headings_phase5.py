@@ -172,7 +172,9 @@ def test_extract_stamp_fallback_no_warning() -> None:
     page.layout = layout
 
     doc = MagicMock()
-    doc.path = Path("test.pdf")
+    doc.path = "test.pdf"
+    doc.pages = 1
+    doc.spec_pages = []
 
     # Мок для iter_pages
     import tender.extract.questionnaire as mod

@@ -2,8 +2,8 @@
 
 Книга повторяет форму исходного сметного листа («Мат»), поэтому её можно
 загрузить обратно через :func:`tender.gold.load_gold`, и добавляет рабочие
-листы: «Проверка» (спорные позиции), «Отброшено», «Состав узлов» и
-«Работы и демонтаж».
+листы: «Проверка» (спорные позиции), «Отброшено», «Состав узлов»,
+«Работы и демонтаж» и «Не разобрано».
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import openpyxl
 from openpyxl.styles import Font
 
 from tender.extract.base import MachineItem, WorkItem
+from tender.leftovers import LeftItem, LeftView, gap_place, plain_text
 from tender.review import (
     NO_UNIT,
     check_reasons,
@@ -36,6 +37,7 @@ SHEET_CHECK = "Проверка"
 SHEET_REJECTED = "Отброшено"
 SHEET_NODES = "Состав узлов"
 SHEET_WORKS = "Работы и демонтаж"
+SHEET_LEFT = "Не разобрано"
 
 # Заголовки листа «Мат»: колонка A остаётся пустой, данные идут с B.
 _MAT_HEADERS: tuple[str, ...] = ("", "№", "Наименование", "Единица", "Количество", "Цена", "", "", "Примечание")
@@ -66,6 +68,8 @@ _WORKS_HEADERS: tuple[str, ...] = (
     "Строка",
     "Примечание",
 )
+
+_LEFT_HEADERS: tuple[str, ...] = ("Что это", "Строка документа", "Почему не разобрана", "Где")
 
 # Группы листа «Мат»: категория и подпись строки-заголовка группы.
 _GROUPS: tuple[tuple[Category | None, str], ...] = (
@@ -232,6 +236,24 @@ def _write_works_sheet(
         row += 1
 
 
+def _write_left_sheet(book: openpyxl.Workbook, left: LeftView) -> None:
+    """Лист «Не разобрано»: сначала то, что проверить, затем листы, номера и остальное."""
+    sheet = book.create_sheet(SHEET_LEFT)
+    _write_headers(sheet, _LEFT_HEADERS)
+
+    def write_items(kind: str, items: list[LeftItem]) -> None:
+        for item in items:
+            sheet.append([kind, plain_text(item.row.text), item.row.reason, "; ".join(item.places)])
+
+    write_items("проверить", left.check)
+    for table in left.sheets:
+        sheet.append(["непрочитанная таблица", plain_text(table.title) or None, table.reason, table.place])
+    for gap in left.gaps:
+        sheet.append(["пропуск в нумерации", f"нет № {', '.join(gap.missing)}", None, gap_place(gap)])
+    write_items("прочитано в другом месте", left.known)
+    write_items("похоже, не поставка", left.other)
+
+
 def export_result_xlsx(
     positions: list[Position],
     rejected: list[RejectedPosition],
@@ -240,11 +262,13 @@ def export_result_xlsx(
     machines: list[MachineItem],
     dismantled: list[Position],
     path: str | Path,
+    left: LeftView | None = None,
 ) -> Path:
     """Записать результат сверки в книгу ``result.xlsx`` и вернуть её путь.
 
     Лист «Мат» повторяет форму исходного сметного листа, остальные листы —
     рабочие: спорные позиции, отброшенные позиции, состав узлов и работы.
+    Лист «Не разобрано» есть, только когда учёт строк для тендера сделан.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -257,6 +281,8 @@ def export_result_xlsx(
         _write_rejected_sheet(book, rejected)
         _write_nodes_sheet(book, details)
         _write_works_sheet(book, works, machines, dismantled)
+        if left is not None:
+            _write_left_sheet(book, left)
         book.save(target)
     finally:
         book.close()

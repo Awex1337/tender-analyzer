@@ -164,6 +164,7 @@ def test_run_extract_saves_all_results(work: Path) -> None:
         str(work / "positions.xlsx"),
         str(work / "unparsed.md"),
         str(work / "dismantled.json"),
+        str(work / "leftovers.json"),
         str(work / "extract_report.md"),
     ]
 

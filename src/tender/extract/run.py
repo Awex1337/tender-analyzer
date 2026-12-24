@@ -24,10 +24,19 @@ from pydantic import BaseModel, Field
 from tender.config import work_dir
 from tender.export.mat_xlsx import export_mat_xlsx
 from tender.extract import pdf_spec, questionnaire, tz_text
-from tender.extract.base import ExtractResult, HardCell, MachineItem, WorkItem
+from tender.extract.base import (
+    ExtractResult,
+    HardCell,
+    LeftRow,
+    Leftovers,
+    MachineItem,
+    WorkItem,
+    snippet,
+)
 from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.llm_cells import extract_hard_cells, write_unparsed
 from tender.extract.vor_xlsx import extract as extract_vor
+from tender.leftovers import LEFTOVERS_NAME
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, Inventory, load_inventory
 from tender.normalize import norm_text
@@ -56,6 +65,9 @@ _PDF_EXTS = frozenset({".pdf"})
 # Строка отчёта о документе, тип которого не разбирается.
 _UNSUPPORTED = "тип документа не поддерживается"
 
+# Строка с материалами одной ячейкой, которую не разобрали ни правила, ни модель.
+_HARD_CELL = "материалы записаны одной ячейкой, разделить их не удалось"
+
 
 class NoInventoryError(Exception):
     """В рабочем каталоге тендера нет описи документов."""
@@ -79,6 +91,7 @@ class ExtractSummary(BaseModel):
         dismantled: Число позиций демонтажа.
         ocr_pages: Число страниц, прочитанных через OCR.
         dropped: Число строк и ответов, отброшенных проверкой.
+        left: Число строк таблиц с количеством, которые не удалось разобрать.
     """
 
     per_doc: dict[str, int] = Field(default_factory=dict)
@@ -95,6 +108,7 @@ class ExtractSummary(BaseModel):
     dismantled: int = 0
     ocr_pages: int = 0
     dropped: int = 0
+    left: int = 0
 
 
 def _suffix(doc_path: str) -> str:
@@ -122,6 +136,11 @@ def _merge_results(first: ExtractResult, second: ExtractResult) -> ExtractResult
         warnings=[*first.warnings, *second.warnings],
         dismantled=[*first.dismantled, *second.dismantled],
         stats=stats,
+        leftovers=Leftovers(
+            rows=[*first.leftovers.rows, *second.leftovers.rows],
+            gaps=[*first.leftovers.gaps, *second.leftovers.gaps],
+            sheets=[*first.leftovers.sheets, *second.leftovers.sheets],
+        ),
     )
 
 
@@ -159,6 +178,19 @@ def is_supported(doc_type: DocType, ext: str) -> bool:
         ``True``, если для пары «тип, расширение» есть экстрактор.
     """
     return _extractor(doc_type, ext) is not None
+
+
+def _left_cell(cell: HardCell, path: str) -> LeftRow:
+    """Неразобранная ячейка с материалами как строка «Не разобрано»."""
+    text = " | ".join(part for part in (cell.work_name, cell.text) if part)
+    return LeftRow(
+        text=snippet(text),
+        reason=_HARD_CELL,
+        file=cell.file or path,
+        sheet=cell.sheet,
+        table=cell.table,
+        row=cell.row,
+    )
 
 
 def _source_key(source: SourceRef) -> tuple[str, str | None, int | None, int | None, int | None]:
@@ -221,6 +253,7 @@ def _save_results(
     machines: list[MachineItem],
     unparsed: list[HardCell],
     dismantled: list[Position],
+    leftovers: Leftovers,
     report_rows: list[list[str]],
     warnings: list[str],
 ) -> list[str]:
@@ -256,6 +289,10 @@ def _save_results(
     dismantled_path = wd / DISMANTLED_NAME
     _write_json_list(dismantled_path, dismantled)
     saved.append(str(dismantled_path))
+
+    leftovers_path = wd / LEFTOVERS_NAME
+    leftovers_path.write_text(leftovers.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    saved.append(str(leftovers_path))
 
     report_path = wd / REPORT_NAME
     _write_report(report_path, slug, report_rows, warnings)
@@ -361,6 +398,7 @@ def run_extract(
     machines: list[MachineItem] = []
     unparsed: list[HardCell] = []
     dismantled: list[Position] = []
+    leftovers = Leftovers()
     report_rows: list[list[str]] = []
 
     if only is None:
@@ -408,6 +446,8 @@ def run_extract(
         summary.llm_calls += cells.calls
         summary.warnings.extend(_with_path(doc.path, text) for text in cells.warnings)
         unparsed.extend(cells.unparsed)
+        leftovers.add(result.leftovers)
+        leftovers.rows.extend(_left_cell(cell, doc.path) for cell in cells.unparsed)
 
         doc_positions = _dedup([*result.positions, *cells.positions])
         positions.extend(doc_positions)
@@ -442,12 +482,14 @@ def run_extract(
     summary.works = len(works)
     summary.machines = len(machines)
     summary.unparsed = len(unparsed)
+    summary.left = len(leftovers.rows)
     if replacing and not positions:
         raise ValueError("Повторное извлечение пусто. Сохранена предыдущая версия.")
     with TemporaryDirectory(dir=wd) as tmp:
         stage = Path(tmp)
         paths = _save_results(
-            slug, stage, positions, works, machines, unparsed, dismantled, report_rows, summary.warnings
+            slug, stage, positions, works, machines, unparsed, dismantled, leftovers,
+            report_rows, summary.warnings,
         )
         dest = wd
         if only is not None:

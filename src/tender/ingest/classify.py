@@ -15,7 +15,7 @@ from tender.ingest.unpack import ARCHIVE_EXTS
 __all__ = ["RELEVANT_TYPES", "RULES_VERSION", "classify", "is_relevant"]
 
 #: Версия правил классификации: опись, собранная другой версией, пересобирается.
-RULES_VERSION = 9
+RULES_VERSION = 10
 
 #: Типы документов, которые участвуют в сверке с эталоном.
 RELEVANT_TYPES = {

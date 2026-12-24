@@ -94,6 +94,7 @@ def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Invent
         if override.doc_type is not None:
             # Тип задан человеком: документ читается целиком, а не по найденным страницам.
             record.spec_pages = []
+            record.other_table_pages = []
             record.doc_type = override.doc_type
             record.doc_type_reason = "исправлено вручную"
             record.relevant = is_relevant(record.doc_type) and (

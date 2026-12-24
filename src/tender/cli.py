@@ -174,6 +174,7 @@ def _run_extract(args: argparse.Namespace) -> int:
     print(f"OCR-страниц: {summary.ocr_pages}")
     print(f"Демонтаж: {summary.dismantled}")
     print(f"Отброшено проверкой: {summary.dropped}")
+    print(f"Строк таблиц не разобрано: {summary.left}")
     print(f"Время: {summary.duration_s:.1f} с")
     print("Сохранено:")
     for path in summary.saved:

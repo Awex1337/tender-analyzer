@@ -17,10 +17,18 @@ from docx.text.paragraph import Paragraph
 from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
 
-from tender.extract.base import ExtractResult, MachineItem, WorkItem, snippet
+from tender.extract.base import ExtractResult, LeftRow, Leftovers, MachineItem, WorkItem, snippet
+from tender.extract.left_rows import (
+    LOST_ROW,
+    UNREAD_TABLE,
+    distinct_cells,
+    left_row,
+    lost_in_table,
+)
 from tender.extract.vor_formula import U, fix_unit
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
+from tender.pdf.quantity_rows import is_quantity_row
 from tender.schema import REQUIREMENTS_ONLY, Category, Position, SourceRef
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
@@ -1064,6 +1072,9 @@ def extract(
     group: str | None = None
     category: Category | None = None
 
+    # Строки, из которых получилась работа или повтор изделия: (таблица, строка).
+    done: set[tuple[int | None, int | None]] = set()
+
     for table in tables:
         # Подзаголовок внутри таблицы: строка, где заполнена только колонка
         # наименования и нет колонки категории («Кабель контрольный с медными
@@ -1088,6 +1099,7 @@ def extract(
         for offset, cells in enumerate(table.rows):
             row_index = table.first_row_index + offset
             if _repeats_product(table, offset):
+                done.add((table.number, row_index))
                 continue
             if _is_group_row(cells, table.roles.get("name")):
                 text = _group_text(cells, table.roles.get("name"))
@@ -1104,6 +1116,8 @@ def extract(
             )
             table_positions.extend(row_positions)
             works.extend(row_works)
+            if row_works:
+                done.add((table.number, row_index))
             if warning is not None:
                 warnings.append(warning)
 
@@ -1111,9 +1125,47 @@ def extract(
         positions.extend(table_positions)
 
     _apply_requirements(tables, built)
+    done.update((source.table, source.row) for item in positions for source in item.sources)
+    done.update((machine.table, machine.row) for machine in machines)
     return ExtractResult(
-        positions=positions, works=works, machines=machines, warnings=warnings
+        positions=positions,
+        works=works,
+        machines=machines,
+        warnings=warnings,
+        leftovers=Leftovers(rows=_left_rows(doc, tables, done)),
     )
+
+
+def _left_rows(
+    doc: DocumentRecord, tables: list[_Table], done: set[tuple[int | None, int | None]]
+) -> list[LeftRow]:
+    """Строки таблиц с количеством, из которых ничего не получилось.
+
+    В таблицах требований число с единицей — параметр изделия, они не проверяются.
+    """
+    rows: list[LeftRow] = []
+    for table in tables:
+        if table.is_requirement:
+            continue
+        read = {"name", "qty"} <= table.roles.keys()
+        for offset, cells in enumerate(table.rows):
+            number = table.first_row_index + offset
+            if (table.number, number) in done:
+                continue
+            if is_quantity_row(distinct_cells(cells)) or (
+                read and lost_in_table(cells, table.roles["qty"])
+            ):
+                rows.append(
+                    left_row(
+                        distinct_cells(cells),
+                        LOST_ROW if read else UNREAD_TABLE,
+                        (table.heading or "")[:_SECTION_LIMIT],
+                        file=doc.path,
+                        table=table.number,
+                        row=number,
+                    )
+                )
+    return rows
 
 
 def _read_machine_table(

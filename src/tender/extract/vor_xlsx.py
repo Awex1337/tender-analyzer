@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING
 import openpyxl
 
 from tender.extract.base import ExtractResult, HardCell, WorkItem, snippet
+from tender.extract.left_rows import LOST_ROW, UNREAD_TABLE, distinct_cells, left_row
 from tender.extract.vor_formula import fix_unit, parse_formula
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
+from tender.pdf.quantity_rows import is_quantity_row
 from tender.schema import Position, SourceRef
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
@@ -108,6 +110,17 @@ def _to_float(text: str) -> float | None:
         return None
 
 
+def _keep_left(
+    result: ExtractResult, doc: DocumentRecord, sheet: str, row: int, cells: list[str], reason: str
+) -> None:
+    """Записать в «Не разобрано» строку с единицей и количеством, которую разбор пропустил."""
+    cells = distinct_cells(cells)
+    if is_quantity_row(cells):
+        result.leftovers.rows.append(
+            left_row(cells, reason, sheet, file=doc.path, sheet=sheet, row=row)
+        )
+
+
 def extract(
     doc: DocumentRecord, path: Path, llm: LLMClient | None = None
 ) -> ExtractResult:
@@ -141,6 +154,9 @@ def _read_sheet(
     header = _find_header(ws)
     if header is None:
         result.warnings.append(f"лист «{ws.title}»: не найдена строка заголовков ВОР")
+        for row in ws.iter_rows():
+            cells = ["" if cell.value is None else str(cell.value) for cell in row]
+            _keep_left(result, doc, ws.title, row[0].row, cells, UNREAD_TABLE)
         return
 
     header_row, columns = header
@@ -171,6 +187,7 @@ def _read_sheet(
             continue
 
         if not name or not (qty_text or formula):
+            _keep_left(result, doc, ws.title, row_number, texts, LOST_ROW)
             continue
 
         unit_text = _cell_text(row, unit_col)

@@ -12,7 +12,18 @@ from rapidfuzz import fuzz
 from tender.normalize import norm_text
 from tender.schema import Position
 
-__all__ = ["ExtractResult", "HardCell", "MachineItem", "WorkItem", "name_similarity", "snippet"]
+__all__ = [
+    "ExtractResult",
+    "HardCell",
+    "LeftGap",
+    "LeftRow",
+    "LeftSheet",
+    "Leftovers",
+    "MachineItem",
+    "WorkItem",
+    "name_similarity",
+    "snippet",
+]
 
 # Максимальная длина сниппета в ``SourceRef``.
 _SNIPPET_LIMIT = 300
@@ -56,6 +67,63 @@ class MachineItem(BaseModel):
     row: int | None = None
 
 
+class LeftRow(BaseModel):
+    """Строка таблицы с количеством, которая не попала ни в перечень, ни в «Не вошло».
+
+    Attributes:
+        text: Ячейки строки через « | ».
+        reason: Почему строка осталась неразобранной.
+        table_title: Подпись таблицы, если она известна.
+        table_read: False, когда таблица не прочитана целиком.
+        supply: False, когда строка явно не о поставке: работа, демонтаж, машины.
+    """
+
+    text: str
+    reason: str
+    file: str = ""
+    sheet: str | None = None
+    page: int | None = None
+    table: int | None = None
+    row: int | None = None
+    table_title: str = ""
+    table_read: bool = True
+    supply: bool = True
+
+
+class LeftGap(BaseModel):
+    """Пропуск в нумерации позиций: номера, которых нет ни в одной строке документа."""
+
+    missing: list[str]
+    after: str = ""
+    before: str = ""
+    file: str = ""
+    page: int | None = None
+    table: int | None = None
+
+
+class LeftSheet(BaseModel):
+    """Лист, на котором таблица, похоже, есть, а программа не прочла на нём ничего."""
+
+    file: str
+    page: int | None = None
+    sheet: str | None = None
+    reason: str
+
+
+class Leftovers(BaseModel):
+    """«Не разобрано»: что программа видит в таблицах, но прочитать не смогла."""
+
+    rows: list[LeftRow] = Field(default_factory=list)
+    sheets: list[LeftSheet] = Field(default_factory=list)
+    gaps: list[LeftGap] = Field(default_factory=list)
+
+    def add(self, other: Leftovers) -> None:
+        """Дописать неразобранное другого документа."""
+        self.rows.extend(other.rows)
+        self.gaps.extend(other.gaps)
+        self.sheets.extend(other.sheets)
+
+
 class ExtractResult(BaseModel):
     """Результат разбора одного документа пакета тендера."""
 
@@ -68,6 +136,8 @@ class ExtractResult(BaseModel):
     dismantled: list[Position] = Field(default_factory=list)
     # Счётчики разбора; отсутствующий ключ считается нулём.
     stats: dict[str, int] = Field(default_factory=dict)
+    # Строки таблиц, которые не стали ни позицией, ни работой, ни машиной.
+    leftovers: Leftovers = Field(default_factory=Leftovers)
 
 
 def snippet(text: str) -> str:

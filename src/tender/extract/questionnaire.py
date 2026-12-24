@@ -27,7 +27,8 @@ from tender.schema import Category, Position, SourceRef
 from .base import ExtractResult, name_similarity
 from tender.pdf.layout import group_lines
 
-from .pdf_spec import iter_pages, page_context, page_text, sheet_positions, sheet_tables
+from .left_rows import SheetAccount, TableUse
+from .pdf_spec import chosen_pages, iter_pages, page_context, page_text, sheet_positions, sheet_tables
 from .vor_formula import U, fix_unit
 
 __all__ = ["QUESTIONNAIRE_SCHEMA", "QuestionAnswer", "extract", "parse_heading", "stamp_fallback_name"]
@@ -329,15 +330,18 @@ def extract(
     main: Position | None = None
     table_no = 0
     pages: list[tuple[Any, str]] = []
+    account = SheetAccount(doc.path)
 
     for page in iter_pages(doc, path, ocr, result.warnings, stats):
         text = page_text(page)
         pages.append((page, text))
+        uses: list[TableUse] = []
         for table in sheet_tables(doc.path, page, result.warnings):
             table_no += 1
             parsed = sheet_positions(
                 table, page_context(doc.path, page, table_no), llm, result.warnings
             )
+            uses.append(TableUse(table, table_no, parsed.used))
             result.positions.extend(parsed.positions)
             result.dismantled.extend(parsed.dismantled)
             result.warnings.extend(parsed.warnings)
@@ -346,6 +350,11 @@ def extract(
             stats["llm_calls"] = stats.get("llm_calls", 0) + parsed.llm_calls
         if page.ocr:
             stats["ocr_pages"] = stats.get("ocr_pages", 0) + 1
+        account.page(page.number, page.layout, uses, page.ocr)
+
+    read = {page.number for page, _ in pages}
+    account.unread([number for number in chosen_pages(doc) if number not in read])
+    result.leftovers = account.result()
 
     # Заголовок: сначала название листа, потом строки содержимого сверху вниз.
     for page, text in pages:

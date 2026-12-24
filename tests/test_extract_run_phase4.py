@@ -113,7 +113,9 @@ def test_phase4_documents_extracted(work: Path) -> None:
     assert ocr.calls == [1]
     assert summary.dismantled == 1
     assert summary.ocr_pages == 1
-    assert summary.saved[-2:] == [str(work / "dismantled.json"), str(work / "extract_report.md")]
+    assert summary.saved[-3:] == [
+        str(work / name) for name in ("dismantled.json", "leftovers.json", "extract_report.md")
+    ]
 
     report = (work / "extract_report.md").read_text(encoding="utf-8")
     assert "| документ | страниц | таблиц | позиций | демонтаж | отброшено проверкой | OCR-страниц | вызовов LLM | время, с |" in report

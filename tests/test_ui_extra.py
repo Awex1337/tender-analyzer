@@ -136,14 +136,14 @@ def _tab_texts(at: AppTest) -> list[str]:
 
 
 def test_all_tabs_render_with_filled_lists(data_dir: Path) -> None:
-    """Все пять вкладок рисуются, когда каждый список заполнен."""
+    """Все вкладки рисуются, когда каждый список заполнен."""
     work = _make_tender(data_dir)
     _write_result(work, [_position("Кабель ВВГ")])
     _fill_lists(work)
 
     at = _open_screen(data_dir)
 
-    assert _tab_texts(at) == ["Отброшено", "Состав узлов", "Работы", "Машины", "Демонтаж"]
+    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов", "Работы", "Машины", "Демонтаж"]
     assert not at.exception
 
 
@@ -154,7 +154,7 @@ def test_all_tabs_render_without_lists(data_dir: Path) -> None:
 
     at = _open_screen(data_dir)
 
-    assert _tab_texts(at) == ["Отброшено", "Состав узлов", "Работы", "Машины", "Демонтаж"]
+    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов", "Работы", "Машины", "Демонтаж"]
     assert not at.exception
     assert "Отброшенных строк нет." in [info.value for info in at.info]
     assert "Узлов нет." in [info.value for info in at.info]
@@ -346,3 +346,58 @@ def test_quantity_formatting(data_dir: Path) -> None:
     assert extra_mod._node_table(
         [NodeDetail(node="Узел 1", count=2.0, position=_position("Балка", quantity=None))]
     )[0][4] == ""
+
+
+def _left_file(work: Path) -> None:
+    """Неразобранное: одна строка для проверки и одна таблица."""
+    row = {
+        "text": "7 | Полка навесная | шт. | 4",
+        "reason": "таблица не прочитана",
+        "file": "doc.pdf",
+        "page": 3,
+        "table_read": False,
+    }
+    gap = {"missing": ["5"], "after": "4", "before": "6", "file": "doc.pdf", "page": 2}
+    _write(work / "leftovers.json", json.dumps({"rows": [row], "gaps": [gap]}, ensure_ascii=False))
+
+
+def test_left_tab_shows_rows_sheets_and_gaps(data_dir: Path) -> None:
+    """Вкладка «Не разобрано»: строки, непрочитанные таблицы и пропуски номеров."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _left_file(work)
+
+    at = _open_screen(data_dir)
+
+    texts = [item.value for item in at.markdown]
+    assert "**Проверить: 1**" in texts
+    assert "**Таблицы, которые программа не прочла: 1**" in texts
+    assert "**Пропуски в нумерации: 1**" in texts
+    assert "7 | Полка навесная | шт. | 4" in at.dataframe[0].value.iloc[0].tolist()
+
+
+def test_left_tab_for_old_tender(data_dir: Path) -> None:
+    """Тендер, обработанный до учёта строк: сказано, что сделать."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+
+    at = _open_screen(data_dir)
+
+    assert any("Обработайте его заново" in info.value for info in at.info)
+
+
+def test_positions_link_opens_left_tab(data_dir: Path) -> None:
+    """На «Перечне» видно, сколько не разобрано; нажатие ведёт на вкладку."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    _left_file(work)
+    at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
+    at.selectbox(key="slug").set_value(_SLUG).run()
+    at.button(key="screen-Перечень").click().run()
+
+    link = at.button(key="link-left")
+    assert link.label == "Не разобрано: строк 1, таблиц 1"
+    link.click().run()
+
+    assert not at.exception
+    assert "**Проверить: 1**" in [item.value for item in at.markdown]

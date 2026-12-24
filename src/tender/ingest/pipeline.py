@@ -217,6 +217,7 @@ def _find_hidden_specs(
         record.doc_type = DocType.SPEC_DRAWING
         record.doc_type_reason = "правило 12: спецификация внутри документа"
         record.spec_pages = list(pages)
+        record.other_table_pages = [n for n in table_pages[record.path] if n not in pages]
         record.warnings.append(f"разбираются только спецификации: стр. {listed}")
 
 

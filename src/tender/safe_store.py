@@ -9,7 +9,7 @@ from uuid import uuid4
 LOCK = ".a8-writing"
 PENDING = ".needs-assembly"
 EXTRACT = ("positions.json", "works.json", "machines.json", "positions.xlsx",
-           "unparsed.md", "dismantled.json", "extract_report.md")
+           "unparsed.md", "dismantled.json", "extract_report.md", "leftovers.json")
 ASSEMBLY = ("result.xlsx", "result.json", "rejected.json", "node_details.json", "assemble_report.md")
 EDITS = ("edits_lost.json", "edits.json")
 DRAWING_REVIEWS = "drawing_conflicts.json"

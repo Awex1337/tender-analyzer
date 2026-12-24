@@ -54,6 +54,8 @@ class DocumentRecord(BaseModel):
     needs_encoding_fix: bool = False
     #: Страницы со спецификациями, если документ признан нужным только по ним: остальные не разбираются.
     spec_pages: list[int] = Field(default_factory=list)
+    #: Прочие страницы такого документа, где есть слова шапки таблицы: их проверяет только учёт строк.
+    other_table_pages: list[int] = Field(default_factory=list)
     doc_type: DocType = DocType.UNKNOWN
     doc_type_reason: str = ""
     relevant: bool = False

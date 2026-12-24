@@ -18,7 +18,14 @@ from tender.pdf.row_split import has_quantity
 from tender.pdf.table import RawTable, find_tables
 from tender.schema import EXISTING_SCHEME, LOAD_TABLE, PRODUCT_PARTS, WORK_VOLUME, Flag
 
-__all__ = ["ForeignTables", "find_spec_pages", "is_spec_table", "may_have_spec", "page_may_have_spec"]
+__all__ = [
+    "ForeignTables",
+    "find_spec_pages",
+    "is_foreign_title",
+    "is_spec_table",
+    "may_have_spec",
+    "page_may_have_spec",
+]
 
 #: Слова шапки, без которых таблица не разбирается: «наименование» и «количество».
 _HEADER_STEMS = ("наимен", "кол")
@@ -60,6 +67,10 @@ _WORK_VOLUME_RE = re.compile(r"ведомост\w*\s+об[ъь]?[её]м\w*\s+(?
 
 #: Слова подписи, при которых в таблице есть и поставка: такую ведомость отбрасывать нельзя.
 _SUPPLY_CAPTION_RE = re.compile(r"материал|оборудовани|издели|спецификаци")
+
+#: Слова подписи таблиц не о поставке: демонтаж и технико-экономические показатели.
+_DEMOUNT_STEM = "демонт"
+_FIGURES_STEM = "показател"
 
 #: Подпись «Комплектация <шкаф, терминал или шифр изделия>»: изделие приходит собранным.
 _PRODUCT_PARTS_RE = re.compile(
@@ -128,6 +139,14 @@ def _is_other(text: str) -> bool:
     if _FOREIGN_SPEC_RE.search(text):
         return True
     return _SPEC_NAME_STEM not in text and bool(_OTHER_CAPTION_RE.search(text))
+
+
+def is_foreign_title(title: str) -> bool:
+    """True, когда подпись говорит, что таблица не о поставке: работы, демонтаж, машины, площади."""
+    text = title.lower()
+    if _DEMOUNT_STEM in text:
+        return True
+    return not _SUPPLY_CAPTION_RE.search(text) and (_is_other(text) or _FIGURES_STEM in text)
 
 
 def is_spec_table(table: RawTable) -> bool:

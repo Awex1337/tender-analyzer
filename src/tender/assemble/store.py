@@ -11,6 +11,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from tender.export.result_xlsx import export_result_xlsx
+from tender.leftovers import load_leftovers, sort_leftovers
 from tender.schema import NodeDetail, Position, PositionList, RejectedPosition
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -50,10 +51,13 @@ def write_outputs(
     """Подготовить пять файлов и опубликовать с резервной копией."""
     folder = Path(wd)
     folder.mkdir(parents=True, exist_ok=True)
+    left = load_leftovers(folder)
+    read = [*positions, *(item.position for item in rejected)]
+    view = sort_leftovers(left, read) if left is not None else None
     with TemporaryDirectory(dir=folder) as stage:
         tmp = {name: Path(stage) / name for name in ASSEMBLY}
         export_result_xlsx(
-            positions, rejected, details, works, machines, dismantled, tmp[RESULT_XLSX]
+            positions, rejected, details, works, machines, dismantled, tmp[RESULT_XLSX], view
         )
 
         result_list = PositionList(

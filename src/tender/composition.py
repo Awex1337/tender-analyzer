@@ -33,6 +33,7 @@ _DOUBT_OTHER = "Иная документация, в разбор не берё
 _DOUBT_EMPTY = "Таблиц с оборудованием и материалами не найдено"
 _DOUBT_FORMAT = "Раздел в этом формате программа сама не проверяет"
 _DOUBT_CODE = "Раздел узнан только по шифру, он может значить и другое"
+_DOUBT_TABLE = "Есть таблица с количеством, оборудование из неё не взято"
 _DOUBT_PAGES = "Есть страницы без текста, они не прочитаны"
 _DOUBT_SCAN = "Текст не читается, таблицы с оборудованием могли остаться незамеченными"
 
@@ -192,6 +193,9 @@ def _doubt(record: DocumentRecord) -> str:
         return _DOUBT_FORMAT
     if record.doc_type is not DocType.PROJECT_SECTION:
         return ""
+    if section.search is Search.NONE and record.other_table_pages:
+        listed = _pages_text(record.other_table_pages)
+        return f"{_DOUBT_TABLE}: стр. {listed}" if listed else _DOUBT_TABLE
     return _DOUBT_EMPTY if section.search is Search.SUPPLY else ""
 
 

@@ -97,7 +97,9 @@ def _read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
-def test_bench_writes_csv_and_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bench_writes_csv_and_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Полный прогон: строка журнала, отчёты JSON и нулевой код возврата."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     _make_tender("alpha")
@@ -127,6 +129,9 @@ def test_bench_writes_csv_and_reports(tmp_path: Path, monkeypatch: pytest.Monkey
     payload = json.loads(report_path.read_text(encoding="utf-8"))
     assert payload["assembled"]["gold_count"] == 2
     assert payload["raw"]["gold_count"] == 2
+    # Полный перечень меряется отдельно и не меняет строку журнала.
+    assert payload["full"]["matched"] == 2
+    assert "найдено 2 из 2" in capsys.readouterr().out
 
 
 def test_bench_failure_does_not_stop_other_tenders(

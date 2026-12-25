@@ -210,21 +210,26 @@ def _find_hidden_specs(
 
     Такой документ становится нужным, но разбираются в нём только найденные страницы.
     Одинаковые файлы проверяются один раз. Ошибка чтения уходит в предупреждения записи.
+    Если спецификации нет, запоминаются страницы с таблицами, похожими на поставку:
+    о них программа скажет человеку.
     """
-    known: dict[str, list[int]] = {}
+    known: dict[str, tuple[list[int], list[int]]] = {}
     for record in records:
         if record.doc_type not in _SEARCHED_TYPES or not table_pages.get(record.path):
             continue
         if record.sha256 not in known:
             try:
-                known[record.sha256] = find_spec_pages(
-                    files / record.path, table_pages[record.path], record.warnings
+                unsure: list[int] = []
+                pages = find_spec_pages(
+                    files / record.path, table_pages[record.path], record.warnings, unsure
                 )
+                known[record.sha256] = (pages, unsure)
             except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
                 record.warnings.append(f"не удалось проверить таблицы: {error}")
                 continue
-        pages = known[record.sha256]
+        pages, unsure = known[record.sha256]
         if not pages:
+            record.other_table_pages = list(unsure)
             continue
         listed = ", ".join(str(number) for number in pages)
         record.doc_type = DocType.SPEC_DRAWING

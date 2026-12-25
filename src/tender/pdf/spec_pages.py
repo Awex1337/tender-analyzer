@@ -24,6 +24,7 @@ __all__ = [
     "is_continued",
     "is_foreign_title",
     "is_spec_table",
+    "is_supply_like",
     "may_have_spec",
     "page_may_have_spec",
 ]
@@ -56,6 +57,9 @@ _OTHER_HEADER_STEMS = (
     "назначени", "областьприменени", "мощност", "грузопод", "наименованиегруз", "массагруз",
     "отход", "опасност", "професси", "должност", "загрязн",
 )
+
+#: Те из них, что говорят об отходах, выбросах и штате. Остальные бывают и у «Перечня оборудования».
+_WASTE_HEADER_STEMS = ("отход", "опасност", "загрязн", "професси", "должност")
 
 #: Количество не в штуках поставки: «т/год», «чел.», «в смену».
 _OTHER_QTY_RE = re.compile(r"год|чел|смен|сут")
@@ -186,6 +190,26 @@ def is_spec_table(table: RawTable) -> bool:
     return (by_form or by_caption) and _has_data(table)
 
 
+def is_supply_like(table: RawTable) -> bool:
+    """True, когда таблица с количеством может оказаться поставкой, хотя спецификацией не названа.
+
+    Проверка мягче, чем :func:`is_spec_table`: «Перечень оборудования» в разделе охраны
+    окружающей среды сама программа не прочтёт, но сказать о нём человеку нужно.
+
+    Args:
+        table: Таблица листа с ролями колонок.
+    """
+    if "name" not in table.roles or "qty" not in table.roles:
+        return False
+    header = "".join(compact(cell) for cell in table.header)
+    foreign = (
+        _is_other(table.caption.lower())
+        or any(stem in header for stem in _WASTE_HEADER_STEMS)
+        or _OTHER_QTY_RE.search(_header(table, "qty"))
+    )
+    return not foreign and _has_data(table)
+
+
 def _is_operating_scheme(layout: PageLayout | None) -> bool:
     """True для листа «Нормальная схема …»: на нём то, что уже стоит и работает."""
     if layout is None:
@@ -259,7 +283,10 @@ class ForeignTables:
 
 
 def find_spec_pages(
-    path: Path, pages: list[int], warnings: list[str] | None = None
+    path: Path,
+    pages: list[int],
+    warnings: list[str] | None = None,
+    unsure: list[int] | None = None,
 ) -> list[int]:
     """Номера страниц, на которых есть спецификация.
 
@@ -267,6 +294,8 @@ def find_spec_pages(
         path: Путь к файлу PDF.
         pages: Страницы, которые стоит проверить (см. :func:`may_have_spec`), с 1.
         warnings: Список, куда добавляются листы, на которых разбор таблиц не удался.
+        unsure: Список, куда добавляются страницы без спецификации, где есть таблица,
+            похожая на поставку (:func:`is_supply_like`).
 
     Returns:
         Номера страниц по возрастанию.
@@ -287,6 +316,8 @@ def find_spec_pages(
                     )
             if any(is_spec_table(table) for table in tables):
                 found.append(number)
+            elif unsure is not None and any(is_supply_like(table) for table in tables):
+                unsure.append(number)
             # Разметка листа большая: без очистки память растёт с каждой страницей.
             page.close()
     return found

@@ -9,6 +9,7 @@ TENDERS = "Тендеры"
 DOCUMENTS = "Документы"
 PROCESSING = "Обработка"
 POSITIONS = "Перечень"
+FULL = "Полный перечень"
 REJECTED = "Не вошло в перечень"
 QUALITY = "Качество"
 

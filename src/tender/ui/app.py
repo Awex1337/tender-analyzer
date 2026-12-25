@@ -6,9 +6,10 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from tender.ui import documents, extra, positions, progress, quality, tenders
+from tender.ui import documents, extra, full, positions, progress, quality, tenders
 from tender.ui.state import (
     DOCUMENTS,
+    FULL,
     POSITIONS,
     PROCESSING,
     QUALITY,
@@ -27,6 +28,7 @@ SCREENS: dict[str, Callable[[str | None], None]] = {
     DOCUMENTS: documents.render,
     PROCESSING: progress.render,
     POSITIONS: positions.render,
+    FULL: full.render,
     REJECTED: extra.render,
     QUALITY: quality.render,
 }

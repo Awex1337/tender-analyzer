@@ -10,12 +10,13 @@ from reportlab.lib.pagesizes import A3, landscape
 from reportlab.pdfgen import canvas
 
 from pdf_helpers import draw_table, make_pdf_cyr
+from tender.composition import check_composition
 from tender.config import work_dir
 from tender.extract.run import run_extract
 from tender.ingest.inventory import DocType, DocumentRecord, load_inventory
 from tender.ingest.overrides import DocOverride, apply_overrides
 from tender.ingest.pipeline import build_inventory
-from tender.pdf.spec_pages import is_spec_table, may_have_spec
+from tender.pdf.spec_pages import is_spec_table, is_supply_like, may_have_spec
 from tender.pdf.table import RawTable, detect_roles
 from tender.schema import load_positions
 
@@ -229,3 +230,29 @@ def test_quick_check_of_text() -> None:
     assert may_have_spec("Наимено-\nвание изделия\nКол-во")
     assert may_have_spec(header.encode("cp1251").decode("latin-1"))
     assert not may_have_spec("Описание принятых решений")
+
+
+@pytest.mark.parametrize("name", ["100-ПД-ООС.pdf", "100-ПД-ОДИ.pdf", "100-ПД-ТБЭ.pdf"])
+def test_unnamed_table_in_unread_section_is_reported(raw: Path, name: str) -> None:
+    """«Перечень оборудования» в разделе, который не читается: файл просят проверить."""
+    listed = _table("Перечень оборудования", _LIST, [["1", "Контейнер", "шт.", "3", ""]])
+    make_pdf_cyr(raw / name, [_PROSE, listed])
+    inv = build_inventory(raw, work_dir("t"), "t")
+    assert not inv.documents[0].relevant and inv.documents[0].other_table_pages == [2]
+    assert [item.doubt[-6:] for item in check_composition(inv).doubtful] == ["стр. 2"]
+
+
+def test_waste_table_is_not_reported(raw: Path) -> None:
+    """Отходы и выбросы поставкой быть не могут: о них человека не спрашивают."""
+    waste = _table("Перечень образующихся отходов", _LIST, [["1", "Лом", "т", "3", ""]])
+    make_pdf_cyr(raw / "100-ПД-ООС.pdf", [_PROSE, waste])
+    assert check_composition(build_inventory(raw, work_dir("t"), "t")).doubtful == []
+
+
+def test_supply_like_tables() -> None:
+    """Мягкая проверка берёт перечень с графой «Назначение», но не отходы и не штат."""
+    header = ["Поз.", "Наименование", "Назначение", "Кол."]
+    assert is_supply_like(_raw("Перечень оборудования", header, ["1", "Насос", "Полив", "2"]))
+    assert not is_supply_like(_raw("", ["Наименование", "Класс опасности", "Кол."], ["Лом", "5", "2"]))
+    assert not is_supply_like(_raw("", ["Наименование", "Кол., т/год"], ["Лом", "2"]))
+    assert not is_supply_like(_raw("Перечень", ["Наименование", "Марка"], ["Насос", "Н1"]))

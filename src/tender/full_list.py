@@ -1,0 +1,340 @@
+"""Полный перечень: каждая прочитанная строка документов и что с ней стало.
+
+Сборка объединяет повторы и отсеивает лишнее, поэтому нужная строка иногда пропадает.
+Здесь не пропадает ничего: строка либо стоит в перечне, либо рядом с ней написана
+причина. Модуль ничего не извлекает и не меняет, он сводит вместе то, что уже
+сохранила обработка: прочитанные строки, перечень, «Не вошло» и «Не разобрано».
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+from pydantic import TypeAdapter
+from rapidfuzz import fuzz
+
+from tender.edits import Edits, RowEdit, applied, open_edits
+from tender.extract.base import LeftRow, job_unit
+from tender.leftovers import LeftItem, LeftView, row_place, view_leftovers
+from tender.normalize import norm_text
+from tender.pdf.quantity_rows import is_amount, is_unit
+from tender.review import first_source, name_with_mark, source_place
+from tender.schema import NodeDetail, Position, RejectedPosition, SourceRef, is_supply, load_positions
+
+__all__ = ["FullRow", "State", "full_positions", "full_rows", "left_position", "load_full_rows"]
+
+_READ_NAME = "positions.json"
+_REJECTED = TypeAdapter(list[RejectedPosition])
+_NODES = TypeAdapter(list[NodeDetail])
+
+
+class State(str, Enum):
+    """Что стало со строкой документа."""
+
+    LISTED = "В перечне"
+    JOB = "В работах и машинах"
+    JOINED = "Объединена"
+    DROPPED = "Отсеяна"
+    UNREAD = "Не разобрана"
+
+
+@dataclass(slots=True)
+class FullRow:
+    """Строка полного перечня.
+
+    Attributes:
+        position: Строка с её количеством и местом в документах.
+        state: Что с ней стало.
+        reason: Почему она не стоит в перечне отдельной строкой; у строк перечня пусто.
+        places: Все места, где встретилась неразобранная строка.
+    """
+
+    position: Position
+    state: State
+    reason: str = ""
+    places: list[str] = field(default_factory=list)
+
+    @property
+    def place(self) -> str:
+        """Место строки в документах."""
+        return "; ".join(self.places) or source_place(first_source(self.position))
+
+
+#: Сходство названий, при котором строка работ получилась из прочитанной.
+_SAME_NAME = 90
+
+#: Строка документа: файл, лист, страница, таблица и номер строки.
+_Place = tuple[str, str | None, int | None, int | None, int | None]
+
+
+def _place(source: SourceRef) -> _Place:
+    return (source.file, source.sheet, source.page, source.table, source.row)
+
+
+def _amount(position: Position) -> str:
+    """Количество с единицей или пустая строка."""
+    if position.quantity is None:
+        return ""
+    return f"{position.quantity:g} {position.unit or ''}".strip().replace(".", ",")
+
+
+def _name_key(position: Position) -> str:
+    return norm_text(name_with_mark(position))
+
+
+class _Pool:
+    """Строки, среди которых ищется продолжение прочитанной строки; каждая занимается один раз."""
+
+    def __init__(self, positions: Iterable[Position]) -> None:
+        self.positions = list(positions)
+        self.free = set(range(len(self.positions)))
+        self._first: dict[_Place, list[int]] = defaultdict(list)
+        self._any: dict[_Place, list[int]] = defaultdict(list)
+        for number, position in enumerate(self.positions):
+            for order, source in enumerate(position.sources):
+                if order == 0:
+                    self._first[_place(source)].append(number)
+                self._any[_place(source)].append(number)
+
+    def take(self, read: Position, *, exact: bool) -> int | None:
+        """Занять строку, которая начинается с того же места документа.
+
+        Args:
+            read: Прочитанная строка.
+            exact: Название должно совпасть целиком: из одной ячейки бывает несколько позиций.
+        """
+        found = [number for number in self._around(read, self._first) if number in self.free]
+        if exact:
+            name = _name_key(read)
+            found = [number for number in found if _name_key(self.positions[number]) == name]
+        if not found:
+            return None
+        best = self._closest(read, found)
+        self.free.discard(best)
+        return best
+
+    def holder(self, read: Position) -> int | None:
+        """Строка, среди источников которой есть это место."""
+        found = self._around(read, self._any)
+        return self._closest(read, found) if found else None
+
+    def names(self, read: Position) -> bool:
+        """True, если с этого же места взята строка с тем же названием, возможно дополненным."""
+        number = self.holder(read)
+        return number is not None and self._likeness(read, number) >= _SAME_NAME
+
+    def _around(self, read: Position, index: dict[_Place, list[int]]) -> list[int]:
+        found = [number for source in read.sources for number in index.get(_place(source), ())]
+        return list(dict.fromkeys(found))
+
+    def _same_amount(self, read: Position, number: int) -> bool:
+        return self.positions[number].quantity == read.quantity
+
+    def _closest(self, read: Position, numbers: list[int]) -> int:
+        return max(
+            numbers, key=lambda number: (self._likeness(read, number), self._same_amount(read, number))
+        )
+
+    def _likeness(self, read: Position, number: int) -> float:
+        return fuzz.token_set_ratio(_name_key(read), _name_key(self.positions[number]))
+
+
+def _joined_reason(read: Position, holder: FullRow) -> str:
+    """В какой строке перечня учтена эта и отличается ли там количество."""
+    main = holder.position
+    text = f"Учтена в строке «{name_with_mark(main)}»"
+    if holder.state is State.DROPPED:
+        return f"{text}, которую удалили вы"
+    ours, theirs = _amount(read), _amount(main)
+    if theirs and ours != theirs:
+        text += f", там {theirs}"
+    return text
+
+
+def left_position(row: LeftRow) -> Position:
+    """Неразобранная строка таблицы как позиция: название, единица и количество.
+
+    Графы узнаются по виду ячеек. Если количество не нашлось, в названии остаётся
+    весь текст строки.
+    """
+    cells = [cell.strip() for cell in row.text.split(" | ")]
+    source = SourceRef(
+        file=row.file, sheet=row.sheet, page=row.page, table=row.table, row=row.row, snippet=row.text
+    )
+    if len(cells) > 1 and re.fullmatch(r"[\d.\s]+", cells[0]):
+        cells = cells[1:]
+    for index in range(1, len(cells)):
+        if not is_unit(cells[index]):
+            continue
+        near = [number for number in (index + 1, index - 1) if 0 < number < len(cells)]
+        amount = next((number for number in near if is_amount(cells[number])), None)
+        if amount is None:
+            continue
+        quantity, unit = _first_pair(cells[amount], cells[index])
+        name = " ".join(cells[: min(index, amount)])
+        return Position(name=name, unit=unit, quantity=quantity, sources=[source])
+    return Position(name=" ".join(cells), sources=[source])
+
+
+def _first_pair(amounts: str, units: str) -> tuple[float | None, str | None]:
+    """Количество и единица; в записи через дробь берётся первое число: «- / 19» — это 19."""
+    names = units.split("/")
+    for index, part in enumerate(amounts.split("/")):
+        if match := re.search(r"\d[\d\s]*(?:[.,]\d+)?", part):
+            number = float(re.sub(r"\s", "", match.group()).replace(",", "."))
+            return number, job_unit(names[index] if index < len(names) else names[0])
+    return None, job_unit(names[0])
+
+
+def _left_rows(left: LeftView) -> list[FullRow]:
+    """Неразобранные строки: сначала похожие на поставку."""
+
+    def rows(items: list[LeftItem], extra: str) -> list[FullRow]:
+        return [
+            FullRow(
+                position=left_position(item.row),
+                state=State.UNREAD,
+                reason="; ".join(filter(None, [item.row.reason[:1].upper() + item.row.reason[1:], extra])),
+                places=item.places or [row_place(item.row)],
+            )
+            for item in items
+        ]
+
+    return [
+        *rows(left.check, ""),
+        *rows(left.known, "похожая строка прочитана в другом месте"),
+        *rows(left.other, "похоже, это не поставка"),
+    ]
+
+
+def _listed(position: Position, row: RowEdit | None) -> FullRow:
+    """Строка перечня с правкой пользователя."""
+    if row is not None and row.deleted:
+        return FullRow(position, State.DROPPED, "Удалена вами")
+    current = applied(position, row) if row is not None else position
+    return FullRow(current, State.LISTED if is_supply(current) else State.JOB)
+
+
+def full_rows(
+    read: list[Position],
+    result: list[Position],
+    rejected: list[RejectedPosition],
+    details: list[NodeDetail],
+    left: LeftView | None = None,
+    edits: Edits | None = None,
+) -> list[FullRow]:
+    """Свести все прочитанные строки в один список по порядку документов.
+
+    Строки перечня, работы и машины стоят здесь все до одной, даже если прочитанная
+    строка для них не нашлась.
+
+    Args:
+        read: Строки, прочитанные из документов, до сборки.
+        result: Собранный перечень вместе с работами и машинами.
+        rejected: Строки из «Не вошло в перечень».
+        details: Состав узлов, свёрнутых в одну строку перечня.
+        left: «Не разобрано»; ``None``, если тендер обработан до появления учёта.
+        edits: Правки пользователя к ``result``.
+    """
+    by_index = {row.index: row for row in edits.rows} if edits else {}
+    added = [item for item in edits.added if not item.deleted] if edits else []
+    returned = [(item.origin or item.plain()).model_dump_json() for item in added]
+
+    listed = [_listed(position, by_index.get(number)) for number, position in enumerate(result)]
+    supply = [number for number, position in enumerate(result) if is_supply(position)]
+    in_supply = _Pool(result[number] for number in supply)
+    in_jobs = _Pool(position for position in result if not is_supply(position))
+    in_nodes = _Pool(detail.position for detail in details)
+    dropped = _Pool(item.position for item in rejected)
+
+    # Сначала точные пары: иначе похожая строка заняла бы чужое место.
+    rest: list[Position] = []
+    rows: list[FullRow] = []
+    for position in read:
+        if in_supply.take(position, exact=True) is None and dropped.take(position, exact=True) is None:
+            rest.append(position)
+    for position in rest:
+        if (number := in_nodes.take(position, exact=True)) is not None:
+            node = details[number].node
+            rows.append(FullRow(position, State.JOINED, f"Деталь узла «{node}», он стоит в перечне одной строкой"))
+        elif in_supply.take(position, exact=False) is not None:
+            continue
+        elif (number := in_supply.holder(position)) is not None:
+            reason = _joined_reason(position, listed[supply[number]])
+            rows.append(FullRow(position, State.JOINED, reason))
+        elif not in_jobs.names(position):
+            rows.append(FullRow(position, State.DROPPED, "Пропала при сборке, причина не записана"))
+
+    for item in rejected:
+        key = item.position.model_dump_json()
+        if key in returned:
+            # Вернувшаяся строка стоит ниже, среди добавленных.
+            returned.remove(key)
+            continue
+        rows.append(FullRow(item.position, State.DROPPED, item.reason[:1].upper() + item.reason[1:]))
+    rows += listed
+    rows += [_listed(item.plain(), None) for item in added]
+    if left is not None:
+        rows += _left_rows(left)
+    return _in_order(rows, read)
+
+
+def _in_order(rows: list[FullRow], read: list[Position]) -> list[FullRow]:
+    """Порядок документов: файл, лист, страница, таблица, строка; без источника — в конце."""
+    files: dict[str, int] = {}
+    sheets: dict[tuple[str, str | None], int] = {}
+    last = float("inf")
+    for position in [*read, *(row.position for row in rows)]:
+        for source in position.sources[:1]:
+            files.setdefault(source.file, len(files))
+            sheets.setdefault((source.file, source.sheet), len(sheets))
+
+    def key(row: FullRow) -> tuple:
+        source = first_source(row.position)
+        if source is None:
+            return (last, 0, 0, 0, 0)
+        # У строки листа без прочитанной таблицы номера таблицы нет: она стоит под таблицами листа.
+        return (
+            files[source.file],
+            sheets[source.file, source.sheet],
+            source.page or 0,
+            last if source.table is None else source.table,
+            last if source.row is None else source.row,
+        )
+
+    return sorted(rows, key=key)
+
+
+def _read_list(path: Path, adapter: TypeAdapter) -> list:
+    return adapter.validate_json(path.read_bytes()) if path.is_file() else []
+
+
+def load_full_rows(folder: str | Path) -> list[FullRow]:
+    """Полный перечень тендера из рабочей папки, с правками пользователя.
+
+    Правки к прежней сборке не учитываются, как и на остальных экранах.
+    """
+    work = Path(folder)
+    result, edits, stale = open_edits(work)
+    read = work / _READ_NAME
+    return full_rows(
+        load_positions(read).positions if read.is_file() else [],
+        result,
+        _read_list(work / "rejected.json", _REJECTED),
+        _read_list(work / "node_details.json", _NODES),
+        view_leftovers(work),
+        None if stale else edits,
+    )
+
+
+def full_positions(rows: list[FullRow]) -> list[Position]:
+    """Строки для сверки с книгой: в ней работы стоят среди материалов, поэтому вид строки не важен."""
+    return [
+        row.position if is_supply(row.position) else row.position.model_copy(update={"category": None})
+        for row in rows
+    ]

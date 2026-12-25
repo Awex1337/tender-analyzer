@@ -50,7 +50,7 @@ def test_new_inventory_has_current_rules_version(tmp_path: Path) -> None:
     path.write_text(inv.model_dump_json(indent=2), encoding="utf-8")
 
     assert load_inventory(path).rules_version == RULES_VERSION
-    assert RULES_VERSION == 13
+    assert RULES_VERSION == 14
 
 
 def test_extract_warns_about_stale_inventory(

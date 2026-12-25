@@ -22,10 +22,11 @@ from tender.assemble.pipeline import run_assemble
 from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, work_dir
 from tender.evaluate import EvalReport, evaluate
 from tender.extract.run import run_extract
+from tender.full_list import full_positions, load_full_rows
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory
-from tender.schema import load_positions
+from tender.schema import PositionList, load_positions
 
 __all__ = [
     "BenchResult",
@@ -104,6 +105,7 @@ class BenchTender:
         tender: Имя тендера (каталог в ``<data_dir>/tenders``).
         report: Отчёт сверки собранного перечня с эталоном.
         raw_report: Отчёт сверки перечня до сборки.
+        full_report: Отчёт сверки полного перечня: все прочитанные строки, лишнее в нём допустимо.
         gold: Число позиций в эталоне.
         pred: Число позиций в собранном перечне.
         extra: Число лишних позиций собранного перечня.
@@ -122,6 +124,7 @@ class BenchTender:
     tender: str
     report: EvalReport | None = None
     raw_report: EvalReport | None = None
+    full_report: EvalReport | None = None
     gold: int = 0
     pred: int = 0
     extra: int = 0
@@ -476,11 +479,15 @@ def _report_json(report: EvalReport) -> dict[str, Any]:
     return report.model_dump(mode="json")
 
 
-def _write_report_json(path: Path, report: EvalReport | None, raw: EvalReport | None) -> None:
-    """Записать отчёты сверки тендера: собранный перечень и перечень до сборки."""
+def _write_report_json(
+    path: Path, report: EvalReport | None, raw: EvalReport | None, full: EvalReport | None = None
+) -> None:
+    """Записать отчёты сверки тендера: собранный перечень, перечень до сборки и полный."""
     payload: dict[str, Any] = {"assembled": _report_json(report) if report else None}
     if raw is not None and raw is not report:
         payload["raw"] = _report_json(raw)
+    if full is not None:
+        payload["full"] = _report_json(full)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -556,6 +563,19 @@ def _print_table(rows: list[BenchTender]) -> None:
     print("-+-".join("-" * width for width in widths))
     for cells in table:
         print(" | ".join(cell.ljust(width) for cell, width in zip(cells, widths)))
+
+
+def _print_full(rows: list[BenchTender]) -> None:
+    """Напечатать полноту полного перечня: он меряется отдельно, лишние строки в нём не ошибка."""
+    found = [(item.tender, item.full_report) for item in rows if item.full_report is not None]
+    if not found:
+        return
+    print("Полный перечень, все прочитанные строки:")
+    for tender, report in found:
+        print(
+            f"{tender.ljust(_NAME_WIDTH)} | {_percent(report.recall).ljust(_VALUE_WIDTH)} | "
+            f"найдено {report.matched} из {report.gold_count}, строк {report.pred_count}"
+        )
 
 
 def run_bench(
@@ -636,6 +656,7 @@ def run_bench(
 
     _append_csv(csv_path, rows)
     _print_table(result.rows)
+    _print_full(result.rows)
     for warning in warnings:
         print(warning)
     print(f"Тендеров: {len(result.rows)}, с ошибками: {result.failed}")
@@ -693,12 +714,16 @@ def _run_one(
         item.raw_report = evaluate(gold, load_positions(positions_path))
         if result_path.is_file():
             item.report = evaluate(gold, load_positions(result_path))
+            full = full_positions(load_full_rows(wd))
+            item.full_report = evaluate(gold, PositionList(tender=slug, origin="pipeline", positions=full))
         else:
             item.report = item.raw_report
 
         item.pred = item.report.pred_count
         item.extra = item.report.extra
-        _write_report_json(report_dir / f"{slug}.json", item.report, item.raw_report)
+        _write_report_json(
+            report_dir / f"{slug}.json", item.report, item.raw_report, item.full_report
+        )
     except Exception as error:  # noqa: BLE001 - сбой одного тендера не роняет замер
         item.error = str(error)
     finally:

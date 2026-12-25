@@ -51,13 +51,8 @@ _PARAMS_KEYWORDS = ("характеристик", "основные параме
 _PURPOSE_KEYWORDS = ("област", "назначен")
 
 # Слова-начала наименования работы: такая строка — работа, а не позиция.
-_WORK_WORDS = (
-    "прокладка",
-    "монтаж",
-    "демонтаж",
-    "укладка",
-    "засыпка",
-    "разработка",
+_WORK_WORDS_RE = re.compile(
+    r"(?:монтаж|демонтаж|укладка|засыпка|разработка|прокладка(?!\s+[а-яё-]+ая(?![а-яё])))(?![а-яё])|(?:де)?монтажные\s+работы"
 )
 
 # Короткие ключевые слова: ищутся только как отдельные слова простой формы
@@ -673,10 +668,7 @@ def _is_work_name(name: str) -> bool:
     Слова «установка» и «устройство» в списке намеренно нет: ими называют и
     оборудование («Устройство комплектное переносное», «Установка пожаротушения»).
     """
-    normalized = norm_text(name)
-    return any(
-        normalized.startswith(word) for word in _WORK_WORDS
-    )
+    return bool(_WORK_WORDS_RE.match(norm_text(name)))
 
 
 def _is_machine_table(roles: dict[str, int]) -> bool:
@@ -775,7 +767,7 @@ def _position_from_row(
         return [], [], None
 
     if _is_work_name(name):
-        return [], [_work_from_row(doc, table, row_index, cells, name)], None
+        return [], _works_from_row(doc, table, row_index, cells, name, title_name), None
 
     unit: str | None = fix_unit(_cell_at(cells, unit_index))
 
@@ -927,26 +919,57 @@ def _build_position(
     )
 
 
-def _work_from_row(
+def _works_from_row(
     doc: DocumentRecord,
     table: _Table,
     row_index: int,
     cells: list[str],
     name: str,
-) -> WorkItem:
-    """Собрать работу ``name`` из строки данных таблицы."""
-    quantity, unit, _ = _parse_quantity_cell(_first_line(_cell_at(cells, table.roles.get("qty"))))
-    unit_text = _flatten(_cell_at(cells, table.roles.get("unit")))
-    return WorkItem(
-        name=name,
-        unit=job_unit(unit_text) or unit,
-        quantity=quantity,
-        file=doc.path,
-        section=table.heading,
-        table=table.number,
-        row=row_index,
-        snippet=snippet(" | ".join(_unique_cells(cells))),
-    )
+    title_name: str = "",
+) -> list[WorkItem]:
+    """Работы строки данных: у каждого количества в ячейке своя работа.
+
+    «Прокладка кабеля, в т.ч.: в лотке, в трубе» с числами 80 и 632 — две работы. Если
+    числа с названиями не сошлись, работа одна, без количества, а числа остаются в ``mixed``.
+    """
+
+    def item(work: str, quantity: float | None, unit: str | None, mixed: str | None = None) -> WorkItem:
+        return WorkItem(
+            name=work,
+            unit=unit,
+            quantity=quantity,
+            file=doc.path,
+            section=table.heading,
+            table=table.number,
+            row=row_index,
+            snippet=snippet(" | ".join(_unique_cells(cells))),
+            mixed=mixed,
+        )
+
+    raw_qty = _raw_cell(table, row_index, table.roles.get("qty"))
+    unit = job_unit(_flatten(_cell_at(cells, table.roles.get("unit"))))
+    quantities = _split_quantity_lines(raw_qty)
+    if quantities is None:
+        quantity, own_unit, _ = _parse_quantity_cell(_first_line(raw_qty))
+        return [item(name, quantity, unit or own_unit)]
+
+    unit_lines = _cell_lines(_raw_cell(table, row_index, table.roles.get("unit")))
+    units = [job_unit(line) for line in unit_lines]
+    if len(set(units)) <= 1:
+        units = (units or [None]) * len(quantities)
+        units = units[: len(quantities)]
+    lines = _split_name_lines(_raw_cell(table, row_index, table.roles.get("name")))
+    names = _match_name_lines(lines, len(quantities))
+    if names is lines and not all(_is_work_name(line) for line in lines):
+        # Под общим названием стоят не работы, а их части: где чьё число, неизвестно.
+        names = None
+    if names is None or len(units) != len(quantities):
+        same = units[0] if len(set(units)) == 1 else None
+        return [item(name, None, same, " / ".join(_cell_lines(raw_qty)))]
+    return [
+        item(full_name(title_name, line) if title_name else line, quantity, line_unit)
+        for line, quantity, line_unit in zip(names, quantities, units)
+    ]
 
 
 def _read_tables(doc: Document, heading: str | None) -> list[_Table]:

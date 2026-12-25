@@ -51,7 +51,7 @@ def test_materials_stay_out_of_works() -> None:
 def test_priced_list_is_all_works() -> None:
     """Ведомость по расценкам называет изделия, но работы в ней все строки."""
     result = _result()
-    add_jobs(result, _rows("Ящик до 5 кг", "Кабель по дну канала", "Провод в коробе"), JobKind.BUILD)
+    add_jobs(result, _rows("Ящик до 5 кг", "Рейка на готовое основание", "Провод в коробе"), JobKind.BUILD)
     assert len(result.works) == 3
 
 

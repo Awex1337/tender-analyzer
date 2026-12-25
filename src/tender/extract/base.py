@@ -50,6 +50,7 @@ class WorkItem(BaseModel):
     """Строка ведомости объёмов работ (без привязки к конкретному материалу).
 
     ``kind`` — вид работы по подписи таблицы: значение :class:`~tender.work_words.JobKind`.
+    ``mixed`` — текст ячейки с несколькими количествами, которые не удалось разделить.
     """
 
     name: str
@@ -63,6 +64,7 @@ class WorkItem(BaseModel):
     table: int | None = None
     kind: str | None = None
     snippet: str | None = None
+    mixed: str | None = None
     materials_ref: list[int] = Field(default_factory=list)
 
 

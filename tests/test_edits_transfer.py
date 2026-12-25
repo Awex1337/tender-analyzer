@@ -19,7 +19,7 @@ from tender.edits import (
     transfer_edits,
     transfer_saved,
 )
-from tender.schema import Position, PositionList, SourceRef, save_positions
+from tender.schema import Category, Position, PositionList, SourceRef, save_positions
 
 
 def make_position(name: str, row: int, quantity: float = 1.0) -> Position:
@@ -41,15 +41,15 @@ def make_work(wd: Path, positions: list[Position]) -> None:
 
 
 def test_position_key_uses_first_source() -> None:
-    """Ключ включает поля первого источника."""
+    """Ключ включает поля первого источника и часть перечня."""
     position = make_position("Кабель", 7, 12.0)
-    assert position_key(position) == ("Кабель", None, 12.0, "шт", "ТЗ.docx", None, None, 1, 7)
+    assert position_key(position) == ("Кабель", None, 12.0, "шт", "ТЗ.docx", None, None, 1, 7, None)
 
 
 def test_position_key_without_sources() -> None:
-    """Без источников поля источника равны ``None``."""
+    """Без источников поля источника и части равны ``None``."""
     key = position_key(Position(name="Балка", quantity=2.0, unit="т"))
-    assert key == ("Балка", None, 2.0, "т", None, None, None, None, None)
+    assert key == ("Балка", None, 2.0, "т", None, None, None, None, None, None)
 
 
 def test_shuffled_list_keeps_all_corrections() -> None:
@@ -294,3 +294,31 @@ def test_added_row_place_from_next_neighbour() -> None:
     fresh = [make_position("Н", 10)]
     moved, _ = transfer_edits(edits, fresh, "новая", previous=old)
     assert [item.name for item in final_positions(fresh, moved)[0]] == ["Н", "+"]
+
+
+def _both_parts() -> list[Position]:
+    source = [SourceRef(file="a.pdf", page=1, table=1, row=2)]
+    return [
+        Position(name="Устройство подушки", quantity=3, unit="м3", category=category, sources=source)
+        for category in (Category.MATERIAL, Category.WORK)
+    ]
+
+
+def test_row_in_two_parts_keeps_its_own_edits() -> None:
+    """Строка стоит и в материалах, и в работах: правка каждой переносится отдельно."""
+    old = _both_parts()
+    edits = set_row(Edits(base="old"), 0, old[0], deleted=True)
+    edits = set_row(edits, 1, old[1], after=old[1].model_copy(update={"quantity": 7}))
+    moved, lost = transfer_edits(edits, [Position(name="Новая"), *_both_parts()], "new", previous=old)
+    assert lost == []
+    assert [(row.index, row.deleted) for row in moved.rows] == [(1, True), (2, False)]
+    assert moved.rows[1].after.quantity == 7
+
+
+def test_edit_follows_row_to_other_part() -> None:
+    """Новая версия программы унесла строку в работы: исправленное количество идёт за ней."""
+    supply, work = _both_parts()
+    edits = set_row(Edits(base="old"), 0, supply, after=supply.model_copy(update={"quantity": 7}))
+    moved, _ = transfer_edits(edits, [work], "new", previous=[supply])
+    assert moved.rows[0].after.quantity == 7
+    assert moved.rows[0].after.category is Category.WORK

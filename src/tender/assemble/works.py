@@ -25,6 +25,7 @@ from tender.review import source_place
 from tender.schema import (
     KIND_LLM,
     MAYBE_REPEAT,
+    QTY_MIXED,
     WORK_VOLUME,
     Category,
     Position,
@@ -46,7 +47,7 @@ __all__ = ["JobSplit", "as_job", "clean_dismantled", "job_list", "split_jobs"]
 _ORDER = (JobKind.BUILD, JobKind.DEMOUNT, JobKind.TEST, JobKind.MACHINE)
 
 #: Пометки поставки, которые к работе не относятся.
-_KEPT_FLAGS = frozenset({"ocr", KIND_LLM})
+_KEPT_FLAGS = frozenset({"ocr", KIND_LLM, QTY_MIXED})
 
 #: Заголовок внутри таблицы: «Демонтажные работы», «Полы. Ведомость работ».
 _HEADING_RE = re.compile(r"(?:[а-я-]+(?:ые|ие)\s+(?:и\s+)?){1,3}работы|.*ведомость\s+(?:[а-я-]+\s+){0,2}работ")
@@ -198,6 +199,8 @@ def _work_position(work: WorkItem) -> Position:
         unit=work.unit,
         quantity=work.quantity,
         section=work.section,
+        note=f"количества в ячейке: {work.mixed}" if work.mixed else None,
+        flags=[QTY_MIXED] if work.mixed else [],
         sources=[source] if work.file else [],
     )
     return as_job(position, kind)

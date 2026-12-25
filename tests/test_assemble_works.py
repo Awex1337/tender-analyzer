@@ -15,6 +15,7 @@ from tender.config import work_dir
 from tender.evaluate import evaluate
 from tender.extract.base import MachineItem, WorkItem
 from tender.llm.client import LLMUnavailable
+from tender.review import needs_check
 from tender.schema import KIND_LLM, MAYBE_REPEAT, Category, Position, PositionList, SourceRef, save_positions
 
 
@@ -140,3 +141,18 @@ def test_pipeline_writes_all_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         ("Кран", "machine"),
     ]
     assert (summary.positions, summary.works, summary.machines) == (1, 1, 1)
+
+
+def test_unmatched_quantities_ask_for_check() -> None:
+    """Работа, у которой не сошлись числа с названиями, просит проверки и показывает числа."""
+    job = job_list([], [WorkItem(name="Прокладка шнура", unit="м", mixed="80 / 632", file="a.docx")], [], [])[0]
+    assert job.quantity is None
+    assert needs_check(job)
+    assert "80 / 632" in job.note
+
+
+def test_goods_named_like_work_stay_in_supply() -> None:
+    """Без модели сомнительная строка остаётся поставкой."""
+    split = _split(_row("Сборка ЯЩ-10"), _row("Маркировка кабельная"))
+    assert len(split.supply) == len(split.unclear) == 2
+    assert split.jobs == []

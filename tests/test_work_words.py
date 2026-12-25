@@ -84,3 +84,56 @@ def test_joined_name() -> None:
 def test_job_unit_keeps_multiplier(raw: str, unit: str | None) -> None:
     """Множитель единицы меняет цену работы, поэтому он сохраняется."""
     assert job_unit(raw) == unit
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Сборка ЯЩ-10",
+        "Теплоизоляция трубная 20 мм",
+        "Маркировка кабельная",
+        "Затяжка железобетонная",
+        "Заделка кабельная",
+        "Прокладка резиновая",
+        "Облицовка керамическая",
+    ],
+)
+def test_goods_named_like_work_are_doubtful(name: str) -> None:
+    """Товар с названием работы сам в работы не уходит: о нём спрашивают модель."""
+    assert name_kind(name) is None
+    assert looks_verbal(name)
+
+
+def test_insulation_is_work_and_material() -> None:
+    """Изоляция труб — работа, но материал из строки не пропадает."""
+    assert name_kind("Теплоизоляция трубопроводов") is JobKind.BUILD
+    assert names_supply_too("Теплоизоляция трубопроводов")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Спецификация оборудования и механизмов",
+        "Оборудование взамен демонтируемого",
+        "Спецификация оборудования для пусконаладочных работ",
+        "Ведомость объёмов работ и материалов",
+        "Материалы для монтажных работ",
+    ],
+)
+def test_mixed_title_has_no_kind(title: str) -> None:
+    """Подпись, где названа и поставка, вид строк не задаёт."""
+    assert title_kind(title) is None
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        ("Потребность в машинах, механизмах и оборудовании", JobKind.MACHINE),
+        ("Ведомость демонтируемого оборудования", JobKind.DEMOUNT),
+        ("Объем испытаний электрооборудования", JobKind.TEST),
+        ("Ведомость объемов работ по монтажу оборудования", JobKind.BUILD),
+    ],
+)
+def test_equipment_as_object_of_work(title: str, kind: JobKind) -> None:
+    """Оборудование, над которым работают, подпись смешанной не делает."""
+    assert title_kind(title) is kind

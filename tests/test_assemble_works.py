@@ -23,7 +23,9 @@ def _row(name: str, quantity: float | None = 1, unit: str | None = "шт", file:
     return Position(name=name, quantity=quantity, unit=unit, sources=[SourceRef(file=file, page=1, table=1)], **extra)
 
 
-def _split(*rows: Position) -> JobSplit:
+def _split(*rows: Position, section: str | None = None) -> JobSplit:
+    if section is not None:
+        rows = tuple(row.model_copy(update={"section": section}) for row in rows)
     return split_jobs(*clean_positions(list(rows)))
 
 
@@ -51,6 +53,21 @@ def test_work_with_material_is_in_both_parts() -> None:
     split = _split(_row("Устройство песчаной подушки", 3, "м3"))
     assert _names(split.supply) == _names(split.jobs) == ["Устройство песчаной подушки"]
     assert "осталась и в материалах" in split.jobs[0].note
+
+
+def test_supply_heading_ends_the_works() -> None:
+    """Под «Спецификация материалов» внутри ведомости работ идут материалы, а не работы."""
+    split = _split(
+        _row("Демонтажные работы", None, None),
+        _row("Плитка старая", 5, "м2"),
+        _row("Спецификация материалов на отделку", None, None),
+        _row("Стяжка из раствора М100", 2, "м3"),
+        section="Ведомость объемов работ",
+    )
+    assert _names(split.jobs) == ["Плитка старая"]
+    assert _names(split.supply) == ["Стяжка из раствора М100"] and not split.unclear
+    # Заголовок не пропадает: он виден среди строк, не вошедших в перечень.
+    assert "Спецификация материалов на отделку" in [item.position.name for item in split.rejected]
 
 
 @pytest.mark.parametrize(

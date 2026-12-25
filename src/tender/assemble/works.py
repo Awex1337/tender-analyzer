@@ -53,6 +53,9 @@ _KEPT_FLAGS = frozenset({"ocr", KIND_LLM, QTY_MIXED})
 #: Заголовок внутри таблицы: «Демонтажные работы», «Полы. Ведомость работ».
 _HEADING_RE = re.compile(r"(?:[а-я-]+(?:ые|ие)\s+(?:и\s+)?){1,3}работы|.*ведомость\s+(?:[а-я-]+\s+){0,2}работ")
 
+#: Заголовок поставки внутри таблицы: «Спецификация материалов». Работы над ним кончились.
+_SUPPLY_HEADING_RE = re.compile(r"[\s\d.,)–—-]*(?:спецификация|ведомость|перечень)\s")
+
 #: Единица расценки: «1 точка», «1система».
 _ONE_UNIT_RE = re.compile(r"^1\s*(?=[а-яё])", re.IGNORECASE)
 
@@ -119,11 +122,13 @@ def _table_of(position: Position) -> tuple | None:
 
 
 def _is_heading(position: Position) -> bool:
-    return (
-        position.quantity is None
-        and not position.unit
-        and bool(_HEADING_RE.fullmatch(norm_text(position.name).strip(" .:")))
-    )
+    """Заголовок внутри таблицы: ни количества, ни единицы, а название — вид строк под ним."""
+    if position.quantity is not None or position.unit:
+        return False
+    text = norm_text(position.name).strip(" .:")
+    if _HEADING_RE.fullmatch(text):
+        return True
+    return bool(_SUPPLY_HEADING_RE.match(text)) and is_supply_title(text)
 
 
 def _context(position: Position, headings: dict[tuple, JobKind | None]) -> JobKind | None:
@@ -136,8 +141,9 @@ def _context(position: Position, headings: dict[tuple, JobKind | None]) -> JobKi
 
 def _in_supply_table(position: Position, headings: dict[tuple, JobKind | None]) -> bool:
     """True, когда таблица названа поставкой. Решает ближайшая подпись, которая что-то говорит."""
-    if _table_of(position) in headings:
-        return False
+    table = _table_of(position)
+    if table is not None and table in headings:
+        return headings[table] is None
     for title in (position.group or "", position.section or ""):
         if is_supply_title(title):
             return True

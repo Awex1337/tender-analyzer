@@ -43,8 +43,10 @@ _SCAN_SHARE = 0.5
 # Что ищется в файле.
 _SEARCH_ALL = "Ищем оборудование, материалы, работы"
 _SEARCH_JOBS = "Ищем только работы и машины"
-_SEARCH_ESTIMATE = "Здесь бывают работы, но сметы пока не читаются"
 _SEARCH_NONE = "Не разбирается"
+
+# Документы, в которых бывают только работы и машины.
+_JOB_TYPES = (DocType.PROJECT_SECTION, DocType.PNR_PROGRAM, DocType.ESTIMATE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,9 +170,9 @@ def _note(record: DocumentRecord) -> str:
 def _search(record: DocumentRecord, will_read: bool) -> str:
     """Что программа ищет в файле."""
     if will_read:
-        jobs = record.jobs_only or record.doc_type in (DocType.PROJECT_SECTION, DocType.PNR_PROGRAM)
+        jobs = record.jobs_only or record.doc_type in _JOB_TYPES
         return _SEARCH_JOBS if jobs else _SEARCH_ALL
-    return _SEARCH_ESTIMATE if record.doc_type is DocType.ESTIMATE else _SEARCH_NONE
+    return _SEARCH_NONE
 
 
 def _doubt(record: DocumentRecord) -> str:
@@ -189,7 +191,7 @@ def _doubt(record: DocumentRecord) -> str:
         return _DOUBT_SCAN if many else _DOUBT_PAGES
     if record.section_unclear:
         return _DOUBT_CODE
-    if section is not None and record.ext.lower() != ".pdf":
+    if section is not None and record.ext.lower() != ".pdf" and record.doc_type is not DocType.ESTIMATE:
         return _DOUBT_FORMAT
     if record.doc_type is not DocType.PROJECT_SECTION:
         return ""

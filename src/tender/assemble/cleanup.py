@@ -7,6 +7,7 @@ import re
 from tender.normalize import norm_text
 from tender.pdf.row_split import QTY_LINES_SEP
 from tender.schema import (
+    ESTIMATE_SUPPLY,
     EXISTING_SCHEME,
     LOAD_TABLE,
     PRODUCT_PARTS,
@@ -55,6 +56,7 @@ _FOREIGN_REASONS = {
     EXISTING_SCHEME: _REASON_EXISTING,
     PRODUCT_PARTS: "состав изделия",
     REQUIREMENTS_ONLY: "таблица требований без количества",
+    ESTIMATE_SUPPLY: "оборудование или материал из сметы: в перечень берётся из спецификаций",
 }
 
 # Строка-группа: только название раздела поставки, без чего-либо ещё.

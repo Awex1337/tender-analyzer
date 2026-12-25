@@ -62,12 +62,20 @@ def test_doc_type_override_makes_record_relevant() -> None:
     assert inv.documents[0].relevant is True
 
 
-def test_doc_type_override_to_non_relevant_type() -> None:
-    """Правка типа на смету снимает релевантность."""
+def test_doc_type_override_to_estimate() -> None:
+    """Документ, который человек назвал сметой, читается ради работ и машин."""
     record = make_record(doc_type=DocType.TECH_PART, relevant=True)
     inv = apply_overrides(make_inventory(record), {"а.docx": DocOverride(doc_type=DocType.ESTIMATE)})
 
     assert inv.documents[0].doc_type == DocType.ESTIMATE
+    assert inv.documents[0].relevant and inv.documents[0].jobs_only
+
+
+def test_doc_type_override_to_non_relevant_type() -> None:
+    """Правка типа на неразбираемый снимает релевантность."""
+    record = make_record(doc_type=DocType.TECH_PART, relevant=True)
+    inv = apply_overrides(make_inventory(record), {"а.docx": DocOverride(doc_type=DocType.UNKNOWN)})
+
     assert inv.documents[0].relevant is False
 
 

@@ -191,3 +191,31 @@ def test_goods_named_like_work_stay_in_supply() -> None:
     split = _split(_row("Сборка ЯЩ-10"), _row("Маркировка кабельная"))
     assert len(split.supply) == len(split.unclear) == 2
     assert split.jobs == []
+
+
+def _estimate(name: str, unit: str, quantity: float) -> WorkItem:
+    return WorkItem(name=name, unit=unit, quantity=quantity, file="b.xlsx", code="ГЭСН01-01-001-01", kind="Строительные и монтажные работы")
+
+
+def test_estimate_row_like_list_row_is_marked() -> None:
+    """Смета пишет иначе и меряет сотнями; помечается строка сметы, и выбирается ближайшая пара."""
+    works = [
+        WorkItem(name="Окраска стен склада краской", unit="м2", quantity=350, file="a.docx"),
+        WorkItem(name="Грунтовка стен склада", unit="м2", quantity=350, file="a.docx"),
+        _estimate("Окраска цветной эмалью стен склада", "100 м2", 3.5),
+        _estimate("Окраска цветной эмалью потолка", "100 м2", 4.5),
+    ]
+    jobs = {job.name: job for job in job_list([], works, [], [])}
+    assert len(jobs) == 4
+    marked = [name for name, job in jobs.items() if MAYBE_REPEAT in job.flags]
+    assert marked == ["Окраска цветной эмалью стен склада"]
+    assert "Окраска стен склада краской" in jobs[marked[0]].note
+
+
+def test_same_word_mounting_is_not_a_repeat() -> None:
+    """«Монтаж» и «2 шт» есть почти у всех работ: этого мало для повтора."""
+    works = [
+        WorkItem(name="Монтаж полки", unit="шт", quantity=2, file="a.docx"),
+        _estimate("Монтаж лестницы приставной", "шт", 2),
+    ]
+    assert not any(MAYBE_REPEAT in job.flags for job in job_list([], works, [], []))

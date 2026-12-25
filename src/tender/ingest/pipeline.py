@@ -64,6 +64,7 @@ _SEARCHED_TYPES = frozenset({DocType.UNKNOWN, DocType.PROJECT_SECTION})
 
 # Форматы, в которых ищутся таблицы работ и машин.
 _JOBS_EXTS = frozenset({".pdf", ".docx"})
+_ESTIMATE_EXTS = _JOBS_EXTS | {".xlsx", ".xlsm"}
 
 # Ширина столбцов текстовой таблицы: файл, тип, relevant, дубль, скан, кодировка.
 _COLUMNS = (36, 14, 8, 24, 12, 12)
@@ -243,14 +244,17 @@ def _find_hidden_specs(
 def _mark_jobs_only(records: list[DocumentRecord], table_pages: dict[str, list[int]]) -> None:
     """Отметить документы, где спецификаций нет, но бывают таблицы работ и машин.
 
-    Это программа пусконаладочных работ и разделы, в которых искать есть что
-    (:class:`~tender.ingest.sections.Search`). Смет здесь нет: их таблицы устроены иначе.
+    Это сметы, программа пусконаладочных работ и разделы, в которых искать есть что
+    (:class:`~tender.ingest.sections.Search`).
     """
     for record in records:
         section = SECTIONS.get(record.section or "")
         if record.doc_type is DocType.PROJECT_SECTION and record.section == ESTIMATE_KEY:
             # Спецификации внутри не нашлось, значит это и правда смета.
             record.doc_type = DocType.ESTIMATE
+        if record.doc_type is DocType.ESTIMATE:
+            record.jobs_only = record.ext in _ESTIMATE_EXTS
+            continue
         wanted = record.doc_type is DocType.PNR_PROGRAM or (
             record.doc_type is DocType.PROJECT_SECTION
             and section is not None

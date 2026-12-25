@@ -19,7 +19,7 @@ from tender.extract.base import LeftGap, LeftRow, Leftovers
 from tender.normalize import norm_text, numeric_tokens
 from tender.pdf.row_split import has_quantity
 from tender.review import name_with_mark
-from tender.schema import Position, RejectedPosition, SourceRef
+from tender.schema import ESTIMATE_SUPPLY, Position, RejectedPosition, SourceRef
 
 __all__ = [
     "LEFTOVERS_NAME",
@@ -276,4 +276,6 @@ def view_leftovers(folder: str | Path) -> LeftView | None:
     kept, _ = final_positions(positions, Edits(base=edits.base) if stale else edits)
     path = work / _REJECTED_NAME
     rejected = _REJECTED.validate_json(path.read_bytes()) if path.is_file() else []
-    return sort_leftovers(left, [*positions, *kept, *(item.position for item in rejected)])
+    # Строка сметы в перечень не идёт: по ней нельзя считать, что материал уже прочитан.
+    read = [item.position for item in rejected if ESTIMATE_SUPPLY not in item.position.flags]
+    return sort_leftovers(left, [*positions, *kept, *read])

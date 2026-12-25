@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from tender.config import work_dir
 from tender.export.mat_xlsx import export_mat_xlsx
-from tender.extract import pdf_spec, questionnaire, tz_text
+from tender.extract import estimate, pdf_spec, questionnaire, tz_text
 from tender.extract.base import (
     ExtractResult,
     HardCell,
@@ -38,6 +38,7 @@ from tender.extract.llm_cells import extract_hard_cells, write_unparsed
 from tender.extract.vor_xlsx import extract as extract_vor
 from tender.leftovers import LEFTOVERS_NAME
 from tender.ingest.formats import unreadable_text
+from tender.ingest.sections import ESTIMATE_KEY
 from tender.ingest.inventory import DocType, Inventory, load_inventory
 from tender.ingest.textinfo import extract_head
 from tender.normalize import norm_text
@@ -63,6 +64,7 @@ REPORT_NAME = "extract_report.md"
 _VOR_EXTS = frozenset({".xlsx", ".xlsm"})
 _DOCX_EXTS = frozenset({".docx"})
 _PDF_EXTS = frozenset({".pdf"})
+_ESTIMATE_EXTS = _VOR_EXTS | _DOCX_EXTS | _PDF_EXTS
 
 # Строка отчёта о документе, тип которого не разбирается.
 _UNSUPPORTED = "тип документа не поддерживается"
@@ -154,6 +156,14 @@ def _extract_tech_part(doc: Any, path: Path, llm: Any) -> ExtractResult:
     return _merge_results(tables, text)
 
 
+def _extract_pdf(doc: Any, path: Path, llm: Any, ocr: Any) -> ExtractResult:
+    """Спецификации PDF; в томе сметы со спецификацией внутри читаются и сами сметы."""
+    found = pdf_spec.extract(doc, path, llm, ocr=ocr)
+    if doc.section != ESTIMATE_KEY:
+        return found
+    return _merge_results(found, estimate.extract(doc, path))
+
+
 def _extract_docx_jobs(doc: Any, path: Path, llm: Any) -> ExtractResult:
     """Только работы и машины документа Word: оборудование в нём упомянуто, но не заказано."""
     found = extract_docx(doc, path, None)
@@ -169,9 +179,11 @@ def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
     if doc_type is DocType.SPEC_DRAWING and ext in _DOCX_EXTS:
         return extract_docx
     if doc_type in (DocType.SPEC_DRAWING, DocType.VOR) and ext in _PDF_EXTS:
-        return lambda doc, path, llm: pdf_spec.extract(doc, path, llm, ocr=ocr)
+        return lambda doc, path, llm: _extract_pdf(doc, path, llm, ocr)
     if doc_type is DocType.QUESTIONNAIRE and ext in _PDF_EXTS:
         return lambda doc, path, llm: questionnaire.extract(doc, path, llm, ocr=ocr)
+    if doc_type is DocType.ESTIMATE and ext in _ESTIMATE_EXTS:
+        return lambda doc, path, llm: estimate.extract(doc, path)
     if doc_type in (DocType.PROJECT_SECTION, DocType.PNR_PROGRAM):
         if ext in _PDF_EXTS:
             return lambda doc, path, llm: pdf_spec.extract(doc.model_copy(update={"jobs_only": True}), path)

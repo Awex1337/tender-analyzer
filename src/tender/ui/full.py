@@ -30,14 +30,14 @@ _OLD_TEXT = (
 
 _OPEN = "Документ"
 
-#: Столбцы таблицы и их ширина в точках. Файл стоит сразу за количеством, чтобы был виден без прокрутки.
+#: Столбцы таблицы и их ширина в точках. Файл и причина видны без прокрутки.
 COLUMNS: dict[str, int] = {
-    "Наименование": 380,
-    "Ед.": 60,
-    "Кол-во": 80,
-    "Файл": 230,
-    _OPEN: 105,
-    "Что со строкой": 150,
+    "Наименование": 300,
+    "Ед.": 50,
+    "Кол-во": 70,
+    "Файл": 170,
+    _OPEN: 100,
+    "Что со строкой": 140,
     "Почему": 380,
     "Место": 420,
 }
@@ -99,10 +99,11 @@ def _filters(slug: str, rows: list[FullRow]) -> list[FullRow]:
     counts = Counter(row.state for row in rows)
     state = st.segmented_control(
         "Что со строкой",
-        [None, *(state for state in State if counts[state])],
-        default=None,
+        [_ALL, *(state for state in State if counts[state])],
+        default=_ALL,
+        required=True,
         key=f"full-state-{slug}",
-        format_func=lambda item: f"{_ALL}: {len(rows)}" if item is None else f"{item.value}: {counts[item]}",
+        format_func=lambda item: f"{_ALL}: {len(rows)}" if item == _ALL else f"{item.value}: {counts[item]}",
         label_visibility="collapsed",
         persist_state="session",
     )
@@ -111,7 +112,7 @@ def _filters(slug: str, rows: list[FullRow]) -> list[FullRow]:
         text = search_box("Поиск по названию, марке и причине", f"search-full-{slug}")
     with by_file:
         file = file_box((source.file for row in rows for source in row.position.sources), f"file-full-{slug}")
-    return visible_rows(rows, state, file, text)
+    return visible_rows(rows, None if state == _ALL else state, file, text)
 
 
 def _table(slug: str, rows: list[FullRow]) -> FullRow | None:

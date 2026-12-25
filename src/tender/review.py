@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import Any
 
 from tender.schema import Category, Position, SourceRef
@@ -25,6 +26,7 @@ __all__ = [
     "note_text",
     "first_source",
     "sheet_page",
+    "source_files",
     "source_place",
     "quantity_variants",
     "check_reasons",
@@ -111,6 +113,15 @@ def sheet_page(source: Any) -> str:
     if sheet and page:
         return f"{sheet} / стр. {page}"
     return str(sheet or page or "")
+
+
+def source_files(position: Position) -> str:
+    """Имя файла, из которого взята строка, и сколько ещё файлов её содержат."""
+    files = list(dict.fromkeys(source.file for source in position.sources))
+    if not files:
+        return ""
+    name = PurePosixPath(files[0]).name
+    return name if len(files) == 1 else f"{name} (+{len(files) - 1})"
 
 
 def source_place(source: SourceRef | None) -> str:

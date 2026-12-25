@@ -16,7 +16,9 @@ from tender.export.result_xlsx import (
     SHEET_WORKS,
     export_result_xlsx,
 )
+from tender.extract.base import LeftGap
 from tender.gold import _is_empty, load_gold
+from tender.leftovers import LeftView
 from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
 
 
@@ -80,12 +82,45 @@ def test_round_trip_keeps_positions(tmp_path: Path) -> None:
 
     loaded = load_gold(path, tender="тест")
 
+    assert loaded.positions[0].sources[0].row == 3
     # Лист «Мат» пишется группами: сначала оборудование, затем материалы.
     assert [(p.name, p.unit, p.quantity, p.category) for p in loaded.positions] == [
         ("Стеллаж", "шт", 4.0, Category.EQUIPMENT),
         ("Кабель ВВГнг 3х2,5", "м", 120.0, Category.MATERIAL),
         ("Заглушка", None, 1.0, Category.MATERIAL),
     ]
+
+
+def test_round_trip_keeps_note(tmp_path: Path) -> None:
+    """Примечание своей книги читается из её последней колонки."""
+    path = export_result_xlsx(
+        positions=[make_position("Щит", customer_supplied=True, note="в осях 1-2")],
+        rejected=[],
+        details=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    position = load_gold(path, tender="тест").positions[0]
+
+    assert position.note == "в осях 1-2; оборудование Заказчика"
+    assert position.customer_supplied
+
+
+def test_old_result_book_is_still_read(tmp_path: Path) -> None:
+    """Книга прежней версии программы, таблица с колонки B, читается как раньше."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = SHEET_MAT
+    sheet.append(["", "№", "Наименование", "Единица", "Количество", "Цена", "", "", "Примечание"])
+    sheet.append([None, None, "ОБОРУДОВАНИЕ 1"])
+    sheet.append([None, 1, "Щит", "шт", 2, None, None, None, "оборудование Заказчика"])
+    path = tmp_path / "old.xlsx"
+    book.save(path)
+    book.close()
+
+    positions = [p for p in load_gold(path, tender="тест").positions if p.name == "Щит"]
+
+    assert [(p.quantity, p.category, p.customer_supplied) for p in positions] == [(2.0, Category.EQUIPMENT, True)]
 
 
 def test_mat_sheet_layout(tmp_path: Path) -> None:
@@ -104,19 +139,72 @@ def test_mat_sheet_layout(tmp_path: Path) -> None:
     book = openpyxl.load_workbook(path)
     try:
         sheet = book[SHEET_MAT]
-        rows = [tuple(row) for row in sheet.iter_rows(min_col=1, max_col=9, values_only=True)]
+        rows = [tuple(row) for row in sheet.iter_rows(values_only=True)]
     finally:
         book.close()
 
-    # Пустые ячейки openpyxl читает как ``None``.
-    assert rows[0] == (None, "№", "Наименование", "Единица", "Количество", "Цена", None, None, "Примечание")
-    assert rows[1][2] == "ОБОРУДОВАНИЕ 1"
-    assert rows[2][1:5] == (1, "Щит", "шт", 2.0)
-    assert rows[2][8] == "оборудование Заказчика"
-    assert rows[3][2] == "ИТОГО"
-    assert rows[4][2] == "МАТЕРИАЛ"
-    assert rows[5][1:5] == (1, "Кабель", "—", None)
-    assert rows[6][2] == "ИТОГО"
+    assert rows == [
+        ("№", "Наименование", "Единица", "Количество", "Цена", "Примечание"),
+        (None, "ОБОРУДОВАНИЕ 1", None, None, None, None),
+        (1, "Щит", "шт", 2, None, "оборудование Заказчика"),
+        (None, "ИТОГО", None, 2, None, None),
+        (None, "МАТЕРИАЛ", None, None, None, None),
+        (1, "Кабель", "—", None, None, None),
+        (None, "ИТОГО", None, 0, None, None),
+    ]
+
+
+def test_lists_do_not_name_files(tmp_path: Path) -> None:
+    """В самом перечне нет файлов: ни в материалах, ни в работах, ни в машинах."""
+    path = export_result_xlsx(
+        positions=[
+            make_position("Щит", category=Category.EQUIPMENT),
+            make_position("Монтаж щита", category=Category.WORK),
+            make_position("Автокран", category=Category.MACHINE),
+        ],
+        rejected=[],
+        details=[],
+        path=tmp_path / "result.xlsx",
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        for title in (SHEET_MAT, SHEET_WORKS, SHEET_MACHINES):
+            cells = [cell for row in book[title].iter_rows(values_only=True) for cell in row]
+            assert "Файл" not in cells
+            assert not any("result.xlsx" in str(cell) for cell in cells)
+    finally:
+        book.close()
+
+
+def test_sheets_are_readable(tmp_path: Path) -> None:
+    """На каждом листе таблица с первого столбца, ширина задана, длинный текст переносится."""
+    path = export_result_xlsx(
+        positions=[
+            make_position("Кабель " * 40, qty_conflict=True),
+            make_position("Монтаж кабеля", category=Category.WORK),
+            make_position("Автокран", category=Category.MACHINE),
+        ],
+        rejected=[RejectedPosition(position=make_position("Болт"), reason="повтор")],
+        details=[NodeDetail(node="Узел 1", count=4.0, position=make_position("Гайка"))],
+        path=tmp_path / "result.xlsx",
+        left=LeftView(gaps=[LeftGap(file="vor.docx", missing=["7"])]),
+    )
+
+    book = openpyxl.load_workbook(path)
+    try:
+        assert len(book.sheetnames) == 7
+        for sheet in book:
+            assert sheet.max_row > 1
+            assert sheet.freeze_panes == "A2"
+            for title in sheet[1]:
+                assert title.value
+                assert sheet.column_dimensions[title.column_letter].width >= 6
+            assert all(cell.alignment.wrap_text for row in sheet.iter_rows() for cell in row)
+            # Высота не задана: Excel подбирает её по тексту, и после правки тоже.
+            assert all(dimension.height is None for dimension in sheet.row_dimensions.values())
+    finally:
+        book.close()
 
 
 def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
@@ -161,7 +249,7 @@ def test_works_and_machines_have_own_sheets(tmp_path: Path) -> None:
     try:
         works = list(book[SHEET_WORKS].iter_rows(min_row=1, max_col=7, values_only=True))
         machines = list(book[SHEET_MACHINES].iter_rows(min_row=2, max_col=4, values_only=True))
-        supply = [row[0] for row in book[SHEET_MAT].iter_rows(min_row=2, min_col=3, max_col=3, values_only=True)]
+        supply = [row[0] for row in book[SHEET_MAT].iter_rows(min_row=2, min_col=2, max_col=2, values_only=True)]
         check = list(book[SHEET_CHECK].iter_rows(min_row=2, max_col=1, values_only=True))
         rejected = list(book[SHEET_REJECTED].iter_rows(min_row=2, max_col=4, values_only=True))
         nodes = list(book[SHEET_NODES].iter_rows(min_row=2, max_col=5, values_only=True))
@@ -246,6 +334,6 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
     finally:
         book.close()
 
-    # Колонка A пуста, наименование — колонка C; заголовки групп и итоги пропускаем.
-    names = [row[2] for row in rows if row[2] not in ("ОБОРУДОВАНИЕ 1", "МАТЕРИАЛ", "ИТОГО")]
+    # Наименование — колонка B; заголовки групп и итоги пропускаем.
+    names = [row[1] for row in rows if row[1] not in ("ОБОРУДОВАНИЕ 1", "МАТЕРИАЛ", "ИТОГО")]
     assert names == [expected]

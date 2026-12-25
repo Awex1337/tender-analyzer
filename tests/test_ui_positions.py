@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 import tender.ui
 from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory
-from tender.schema import Category, Position, PositionList, save_positions
+from tender.schema import Category, Position, PositionList, SourceRef, save_positions
 
 _SLUG = "test"
 
@@ -20,6 +20,7 @@ COLUMNS: tuple[str, ...] = (
     "Марка",
     "Ед.",
     "Кол-во",
+    "Файл",
     "Проверить",
     "Правка",
     "Категория",
@@ -295,6 +296,22 @@ def test_parts_are_shown_separately(app: tuple[AppTest, Path]) -> None:
     assert _shown(at) == ["Кран"]
     at.button_group(key=f"part-{_SLUG}").set_value(Part.SUPPLY).run()
     assert _shown(at) == [position.name for position in _positions()]
+
+
+def test_file_is_shown_in_every_part(app: tuple[AppTest, Path]) -> None:
+    """Файл строки виден у материалов, работ и машин."""
+    from tender.ui.rows import Part
+
+    at, work = app
+    rows = _with_jobs(work)
+    for row in rows:
+        row.sources = [SourceRef(file=f"Том/{row.name}.pdf", page=1)]
+    save_positions(work / "result.json", PositionList(tender=_SLUG, origin="pipeline", positions=rows))
+    for part in Part:
+        at.button_group(key=f"part-{_SLUG}").set_value(part).run()
+        assert not at.exception
+        frame = at.dataframe[0].value
+        assert list(frame["Файл"]) == [f"{name}.pdf" for name in frame["Наименование"]]
 
 
 def test_new_row_goes_to_open_part(app: tuple[AppTest, Path]) -> None:

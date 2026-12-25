@@ -8,7 +8,7 @@ import openpyxl
 import pytest
 
 from tender.export.result_xlsx import SHEET_NODES, SHEET_REJECTED, export_result_xlsx
-from tender.review import source_place
+from tender.review import source_files, source_place
 from tender.schema import NodeDetail, Position, RejectedPosition, SourceRef
 
 
@@ -16,6 +16,21 @@ def test_source_place_describes_table_row() -> None:
     """Таблица Word: файл, таблица и строка."""
     source = SourceRef(file="ТЗ.docx", table=6, row=4)
     assert source_place(source) == "ТЗ.docx, таблица 6, строка 4"
+
+
+@pytest.mark.parametrize(
+    ("files", "text"),
+    [
+        ([], ""),
+        (["Том 1/ВОР.xlsx"], "ВОР.xlsx"),
+        (["ВОР.xlsx", "ВОР.xlsx"], "ВОР.xlsx"),
+        (["ВОР.xlsx", "ТЗ.docx", "Том 2/ТЗ.docx"], "ВОР.xlsx (+2)"),
+    ],
+)
+def test_source_files(files: list[str], text: str) -> None:
+    """Имя файла без папок; повторы одного файла не считаются."""
+    position = Position(name="Щит", sources=[SourceRef(file=file) for file in files])
+    assert source_files(position) == text
 
 
 def test_source_place_describes_paragraph() -> None:

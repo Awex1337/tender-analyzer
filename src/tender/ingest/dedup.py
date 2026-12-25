@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from pathlib import Path, PurePosixPath
 
 from rapidfuzz.fuzz import ratio, token_set_ratio
@@ -154,13 +154,21 @@ def _different_documents(first: str, second: str) -> bool:
     return bool(left_words - right_words and right_words - left_words)
 
 
-def _sort_key(record: DocumentRecord, useful: _Useful) -> tuple[bool, int, int, str]:
-    """Ключ предпочтительности: разбирается ли документ, формат, длина пути, путь."""
-    return (not useful(record), format_rank(record), len(record.path), record.path)
+def _sort_key(
+    record: DocumentRecord, useful: _Useful, chosen: Set[str]
+) -> tuple[bool, bool, int, int, str]:
+    """Ключ предпочтительности: разбирается ли, выбран ли человеком, формат, длина пути, путь."""
+    return (
+        not useful(record),
+        record.path not in chosen,
+        format_rank(record),
+        len(record.path),
+        record.path,
+    )
 
 
-def _mark_same_hash(records: list[DocumentRecord], useful: _Useful) -> None:
-    """Пометить записи с одинаковым хешем: выживает разбираемая, затем первая по пути."""
+def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[str]) -> None:
+    """Пометить записи с одинаковым хешем: выживает разбираемая, выбранная, первая по пути."""
     by_hash: dict[str, list[DocumentRecord]] = {}
     for record in records:
         by_hash.setdefault(record.sha256, []).append(record)
@@ -168,7 +176,7 @@ def _mark_same_hash(records: list[DocumentRecord], useful: _Useful) -> None:
     for group in by_hash.values():
         if len(group) < 2:
             continue
-        group.sort(key=lambda record: (not useful(record), record.path))
+        group.sort(key=lambda record: (not useful(record), record.path not in chosen, record.path))
         keeper = group[0]
         for record in group[1:]:
             record.duplicate_of = keeper.path
@@ -190,8 +198,10 @@ def _candidates(records: list[DocumentRecord]) -> list[DocumentRecord]:
     return sorted(found, key=lambda record: record.path)
 
 
-def _mark_same_doc_other_format(records: list[DocumentRecord], useful: _Useful) -> None:
-    """Пометить один документ в двух форматах: выживает разбираемый, затем лучший формат."""
+def _mark_same_doc_other_format(
+    records: list[DocumentRecord], useful: _Useful, chosen: Set[str]
+) -> None:
+    """Пометить один документ в двух форматах: выживает разбираемый, выбранный, лучший формат."""
     pending = _candidates(records)
 
     for idx, first in enumerate(pending):
@@ -209,7 +219,7 @@ def _mark_same_doc_other_format(records: list[DocumentRecord], useful: _Useful) 
             if _different_documents(first.path, second.path):
                 continue
 
-            keeper, loser = sorted((first, second), key=lambda record: _sort_key(record, useful))
+            keeper, loser = sorted((first, second), key=lambda record: _sort_key(record, useful, chosen))
             loser.duplicate_of = keeper.path
             loser.duplicate_reason = "same_doc_other_format"
             loser.relevant = False
@@ -217,7 +227,11 @@ def _mark_same_doc_other_format(records: list[DocumentRecord], useful: _Useful) 
                 break
 
 
-def mark_duplicates(records: list[DocumentRecord], useful: _Useful | None = None) -> None:
+def mark_duplicates(
+    records: list[DocumentRecord],
+    useful: _Useful | None = None,
+    chosen: Set[str] = frozenset(),
+) -> None:
     """Пометить дубли в ``records`` на месте: сначала по хешу, затем по формату.
 
     В обоих проходах сначала выигрывает запись, которую программа разберёт
@@ -234,10 +248,12 @@ def mark_duplicates(records: list[DocumentRecord], useful: _Useful | None = None
         records: Записи описи; меняются на месте.
         useful: Разберёт ли программа документ; ``None`` — считать все равными.
             Типы записей к этому времени должны быть определены.
+        chosen: Пути файлов, которые человек сам велел читать: они важнее своих
+            копий, если программа разберёт и те и другие.
     """
     check: _Useful = useful if useful is not None else (lambda _record: True)
-    _mark_same_hash(records, check)
-    _mark_same_doc_other_format(records, check)
+    _mark_same_hash(records, check, chosen)
+    _mark_same_doc_other_format(records, check, chosen)
 
 
 def mark_answer_books(records: list[DocumentRecord], files_dir: Path) -> bool:

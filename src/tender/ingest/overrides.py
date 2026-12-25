@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from tender.ingest.classify import is_relevant
 from tender.ingest.inventory import DocType, Inventory
 
-__all__ = ["DocOverride", "apply_overrides", "load_overrides", "save_overrides"]
+__all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "save_overrides"]
 
 # Имя файла ручных правок внутри рабочей папки.
 OVERRIDES_NAME = "inventory.overrides.json"
@@ -65,6 +65,27 @@ def save_overrides(path: Path, overrides: dict[str, DocOverride]) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     os.replace(tmp, target)
+
+
+def chosen_paths(overrides: dict[str, DocOverride]) -> set[str]:
+    """Пути файлов, которые человек велел читать: отметкой «Учитывать» или типом.
+
+    Args:
+        overrides: Правки по posix-путям файлов.
+
+    Returns:
+        Пути, у которых правка включает файл в сверку.
+    """
+    return {
+        path
+        for path, override in overrides.items()
+        if override.relevant
+        or (
+            override.relevant is None
+            and override.doc_type is not None
+            and is_relevant(override.doc_type)
+        )
+    }
 
 
 def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Inventory:

@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from docx import Document
 
-from tender.ingest.inventory import DocType, DocumentRecord, Inventory, load_inventory
+from ingest_helpers import make_pdf
+from record_helpers import make_docx
+
+from tender.ingest.classify import RULES_VERSION
+from tender.ingest.inventory import (
+    DocType,
+    DocumentRecord,
+    Inventory,
+    load_inventory,
+    save_inventory,
+)
 from tender.ingest.overrides import (
     DocOverride,
     apply_overrides,
+    chosen_paths,
     load_overrides,
     save_overrides,
 )
@@ -122,7 +134,7 @@ def test_build_inventory_applies_overrides(tmp_path: Path) -> None:
     raw = tmp_path / "raw"
     raw.mkdir()
     document = Document()
-    document.add_paragraph("Техническая часть")
+    document.add_paragraph("Общие сведения")
     document.save(raw / "прочее.docx")
 
     work = tmp_path / "work"
@@ -143,6 +155,85 @@ def test_build_inventory_applies_overrides(tmp_path: Path) -> None:
     inv = build_inventory(raw, work, "t", keep=True)
     assert inv.documents[0].doc_type == DocType.TECH_PART
     assert inv.documents[0].relevant is True
+
+
+def test_overrides_survive_new_rules(tmp_path: Path) -> None:
+    """Опись старой версии правил пересобирается, а ручные типы остаются."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for name in ("Паспорт насоса.docx", "ТЗ.docx"):
+        document = Document()
+        document.add_paragraph(name)
+        document.save(raw / name)
+    work = tmp_path / "work"
+    inv = build_inventory(raw, work, "t")
+    save_overrides(
+        work / "inventory.overrides.json",
+        {
+            "Паспорт насоса.docx": DocOverride(doc_type=DocType.SPEC_DRAWING),
+            "ТЗ.docx": DocOverride(relevant=False),
+        },
+    )
+    inv.rules_version = RULES_VERSION - 1
+    save_inventory(inv, work / "inventory.json")
+
+    found = {r.path: r for r in build_inventory(raw, work, "t", keep=True).documents}
+
+    assert found["Паспорт насоса.docx"].doc_type is DocType.SPEC_DRAWING
+    assert found["Паспорт насоса.docx"].relevant is True
+    assert found["ТЗ.docx"].relevant is False
+
+
+def test_chosen_file_beats_its_copy(tmp_path: Path) -> None:
+    """Файл, который велел читать человек, не уступает копии с понятным именем."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    document = Document()
+    document.add_paragraph("Общие сведения")
+    document.save(raw / "Приложение Б.docx")
+    shutil.copyfile(raw / "Приложение Б.docx", raw / "ТЗ.docx")
+    work = tmp_path / "work"
+    save_overrides(
+        work / "inventory.overrides.json",
+        {"Приложение Б.docx": DocOverride(doc_type=DocType.SPEC_DRAWING, relevant=True)},
+    )
+
+    found = {r.path: r for r in build_inventory(raw, work, "t").documents}
+
+    assert found["Приложение Б.docx"].doc_type is DocType.SPEC_DRAWING
+    assert found["Приложение Б.docx"].relevant is True
+    assert found["ТЗ.docx"].duplicate_of == "Приложение Б.docx"
+    assert found["ТЗ.docx"].relevant is False
+
+
+@pytest.mark.parametrize(
+    "override", [DocOverride(doc_type=DocType.TECH_PART), DocOverride(relevant=True)]
+)
+def test_unreadable_choice_keeps_readable_copy(tmp_path: Path, override: DocOverride) -> None:
+    """Техническая часть в PDF не разбирается: выбор PDF не выключает её копию в Word."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    make_docx(raw / "Техническая часть.docx", "Общие сведения")
+    make_pdf(raw / "Техническая часть.pdf", ["text"])
+    work = tmp_path / "work"
+    save_overrides(work / "inventory.overrides.json", {"Техническая часть.pdf": override})
+
+    found = {r.path: r for r in build_inventory(raw, work, "t").documents}
+
+    assert found["Техническая часть.docx"].relevant is True
+    assert found["Техническая часть.docx"].duplicate_of is None
+    assert found["Техническая часть.pdf"].duplicate_of == "Техническая часть.docx"
+
+
+def test_chosen_paths() -> None:
+    assert chosen_paths(
+        {
+            "а": DocOverride(doc_type=DocType.SPEC_DRAWING),
+            "б": DocOverride(relevant=True),
+            "в": DocOverride(doc_type=DocType.SPEC_DRAWING, relevant=False),
+            "г": DocOverride(doc_type=DocType.ESTIMATE),
+        }
+    ) == {"а", "б"}
 
 
 @pytest.mark.parametrize("doc_type", [DocType.TECH_PART, DocType.ESTIMATE])

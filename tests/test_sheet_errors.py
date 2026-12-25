@@ -106,5 +106,18 @@ def test_hidden_specs_survive_bad_sheet(raw: Path, monkeypatch: pytest.MonkeyPat
     assert "стр. 2 — таблицы не разобраны, проверьте лист вручную: сбой разбора" in record.warnings
 
 
+def test_specs_inside_project_volume_are_found(raw: Path) -> None:
+    """Том проекта сам не читается, но спецификация внутри него находится."""
+    make_pdf_cyr(raw / "100-ПД-КР т2.pdf", [_sheet("Реле")])
+    make_pdf_cyr(raw / "100-ПД-ООС т6.pdf", [lambda c, font: None])
+
+    build_inventory(raw, work_dir("t"), "t")
+
+    found = {r.path: r for r in load_inventory(work_dir("t") / "inventory.json").documents}
+    assert found["100-ПД-КР т2.pdf"].spec_pages == [1]
+    assert found["100-ПД-КР т2.pdf"].relevant
+    assert not found["100-ПД-ООС т6.pdf"].relevant
+
+
 def _forget_types(records, heads) -> None:
     """Оставить документы неузнанными: проверяется поиск спецификаций внутри."""

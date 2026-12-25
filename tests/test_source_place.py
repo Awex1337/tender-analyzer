@@ -24,7 +24,7 @@ def test_source_place_describes_table_row() -> None:
         ([], ""),
         (["Том 1/ВОР.xlsx"], "ВОР.xlsx"),
         (["ВОР.xlsx", "ВОР.xlsx"], "ВОР.xlsx"),
-        (["ВОР.xlsx", "ТЗ.docx", "Том 2/ТЗ.docx"], "ВОР.xlsx и ещё 2"),
+        (["ВОР.xlsx", "ТЗ.docx", "Том 2/ТЗ.docx"], "ВОР.xlsx (+2)"),
     ],
 )
 def test_source_files(files: list[str], text: str) -> None:

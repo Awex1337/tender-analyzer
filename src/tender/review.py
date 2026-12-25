@@ -121,7 +121,7 @@ def source_files(position: Position) -> str:
     if not files:
         return ""
     name = PurePosixPath(files[0]).name
-    return name if len(files) == 1 else f"{name} и ещё {len(files) - 1}"
+    return name if len(files) == 1 else f"{name} (+{len(files) - 1})"
 
 
 def source_place(source: SourceRef | None) -> str:

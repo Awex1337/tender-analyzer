@@ -44,6 +44,9 @@ COLUMNS: dict[str, int] = {
     "Место": 420,
 }
 
+#: Со столбцом «Объект» соседние уже: иначе причина уходит за край экрана.
+_WITH_SITE = COLUMNS | {"Наименование": 230, "Файл": 120, "Что со строкой": 110}
+
 _ALL = "Все"
 _ROW_HEIGHT = 38
 _VISIBLE_ROWS = 14
@@ -134,7 +137,7 @@ def _table(slug: str, rows: list[FullRow], sites: bool) -> FullRow | None:
         height=_ROW_HEIGHT * (min(len(rows), _VISIBLE_ROWS) + 1) + 3,
         column_config={
             name: st.column_config.TextColumn(width=width, alignment="right" if name == "Кол-во" else None)
-            for name, width in COLUMNS.items()
+            for name, width in (_WITH_SITE if sites else COLUMNS).items()
         }
         | {_OPEN: open_column(slug, f"{key}-open", places)},
     )

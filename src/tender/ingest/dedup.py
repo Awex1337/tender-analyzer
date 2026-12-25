@@ -8,14 +8,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Set
+from collections.abc import Callable, Mapping, Set
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 from rapidfuzz.fuzz import ratio, token_set_ratio
 
 from tender.ingest.inventory import DocType, DocumentRecord
 from tender.ingest.textinfo import is_answer_book
 from tender.ingest.unpack import ARCHIVE_EXTS
+from tender.sites import differ
 
 __all__ = [
     "USE_FULL",
@@ -173,8 +175,14 @@ def _sort_key(
     )
 
 
-def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[str]) -> None:
-    """Пометить записи с одинаковым хешем: выживает разбираемая, выбранная, первая по пути."""
+def _mark_same_hash(
+    records: list[DocumentRecord], useful: _Useful, chosen: Set[str], sites: Mapping[str, str]
+) -> None:
+    """Пометить записи с одинаковым хешем: выживает разбираемая, выбранная, первая по пути.
+
+    Одинаковая спецификация в папках двух объектов нужна дважды, поэтому выживает по
+    записи на каждый объект.
+    """
     by_hash: dict[str, list[DocumentRecord]] = {}
     for record in records:
         by_hash.setdefault(record.sha256, []).append(record)
@@ -182,9 +190,21 @@ def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[
     for group in by_hash.values():
         if len(group) < 2:
             continue
-        group.sort(key=lambda record: (-useful(record), record.path not in chosen, record.path))
-        keeper = group[0]
-        for record in group[1:]:
+        group.sort(
+            key=lambda record: (
+                -useful(record),
+                record.path not in chosen,
+                record.path not in sites,
+                record.path,
+            )
+        )
+        keepers: list[DocumentRecord] = []
+        for record in group:
+            site = sites.get(record.path)
+            keeper = next((other for other in keepers if not differ(site, sites.get(other.path))), None)
+            if keeper is None:
+                keepers.append(record)
+                continue
             record.duplicate_of = keeper.path
             record.duplicate_reason = "same_hash"
             record.relevant = False
@@ -205,7 +225,7 @@ def _candidates(records: list[DocumentRecord]) -> list[DocumentRecord]:
 
 
 def _mark_same_doc_other_format(
-    records: list[DocumentRecord], useful: _Useful, chosen: Set[str]
+    records: list[DocumentRecord], useful: _Useful, chosen: Set[str], sites: Mapping[str, str]
 ) -> None:
     """Пометить один документ в двух форматах: выживает разбираемый, выбранный, лучший формат."""
     pending = _candidates(records)
@@ -222,7 +242,9 @@ def _mark_same_doc_other_format(
                 continue
             if not _names_similar(first_stem, dup_stem(second.path)):
                 continue
-            if _different_documents(first.path, second.path):
+            if _different_documents(first.path, second.path) or differ(
+                sites.get(first.path), sites.get(second.path)
+            ):
                 continue
 
             keeper, loser = sorted((first, second), key=lambda record: _sort_key(record, useful, chosen))
@@ -243,6 +265,7 @@ def mark_duplicates(
     records: list[DocumentRecord],
     useful: _Useful | None = None,
     chosen: Set[str] = frozenset(),
+    sites: Mapping[str, str] = MappingProxyType({}),
 ) -> None:
     """Пометить дубли в ``records`` на месте: сначала по хешу, затем по формату.
 
@@ -262,10 +285,11 @@ def mark_duplicates(
             Типы записей к этому времени должны быть определены.
         chosen: Пути файлов, которые человек сам велел читать: они важнее своих
             копий, если программа разберёт и те и другие.
+        sites: Объекты, названные в путях файлов: документы разных объектов не копии.
     """
     check: _Useful = useful if useful is not None else (lambda _record: True)
-    _mark_same_hash(records, check, chosen)
-    _mark_same_doc_other_format(records, check, chosen)
+    _mark_same_hash(records, check, chosen, sites)
+    _mark_same_doc_other_format(records, check, chosen, sites)
 
 
 def mark_answer_books(records: list[DocumentRecord], files_dir: Path) -> bool:

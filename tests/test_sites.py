@@ -14,6 +14,7 @@ from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.pdf_spec import TableContext, table_positions
 from tender.full_list import State, load_full_rows
 from tender.ingest.inventory import DocumentRecord
+from tender.ingest.pipeline import build_inventory
 from tender.pdf.table import RawTable
 from tender.schema import Category, Position, PositionList, SourceRef, load_positions, save_positions
 from tender.sites import assign_sites, differ, names_site
@@ -292,3 +293,20 @@ def test_works_and_machines_have_sites(tmp_path: Path, monkeypatch: pytest.Monke
     found = [p for p in result if p.category is Category.WORK]
     assert [(p.site, "maybe_repeat" in p.flags) for p in found] == [(_A, False), (_B, False), (_A, True)]
     assert [p.site for p in result if p.category is Category.MACHINE] == [_A, _B]
+
+
+def test_same_file_for_two_sites_is_read_twice(tmp_path: Path) -> None:
+    """Одинаковый файл в папках двух объектов — не копия, а рядом в одной папке — копия."""
+    raw = tmp_path / "raw"
+    document = Document()
+    document.add_paragraph("Спецификация оборудования")
+    _fill(document, [_HEADER, _CABLE])
+    for name in (_A, _B):
+        (raw / name).mkdir(parents=True)
+        document.save(raw / name / "Спецификация.docx")
+    first = (raw / _A / "Спецификация.docx").read_bytes()
+    for copy in (raw / _B / "Спецификация.docx", raw / _A / "Спецификация копия.docx"):
+        copy.write_bytes(first)
+    documents = build_inventory(raw, tmp_path / "work", "t").documents
+    kept = [Path(record.path).parent.name for record in documents if record.duplicate_of is None]
+    assert sorted(kept) == sorted([_A, _B])

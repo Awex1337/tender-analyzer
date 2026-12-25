@@ -21,7 +21,7 @@ from typing import Protocol
 
 from tender.schema import Position, SourceRef
 
-__all__ = ["Row", "assign_sites", "differ", "names_site"]
+__all__ = ["Row", "assign_sites", "differ", "names_site", "path_sites"]
 
 
 class Row(Protocol):
@@ -299,7 +299,7 @@ class _Reader:
     def __init__(self, rows: Sequence[Row], heads: Mapping[str, str]) -> None:
         self._heads = heads
         self.registry = _Registry()
-        files: set[str] = set()
+        files = set(heads)
         for row in rows:
             for text in self._own_texts(row):
                 self.registry.add(_mentions(text))
@@ -313,6 +313,11 @@ class _Reader:
                 self.registry.add(_mentions(part))
             self.registry.add(_mentions(heads.get(file, ""), title=True))
         self._files = {file: self._of_file(file) for file in files}
+
+    def path_site(self, file: str) -> str | None:
+        """Объект, названный в имени файла или папки."""
+        keys = self._single(self._of_path(file)).values()
+        return ", ".join(sorted(self.registry.label(key) for key in keys)) or None
 
     @staticmethod
     def _own_texts(row: Row) -> list[str]:
@@ -333,10 +338,10 @@ class _Reader:
 
     def _of_file(self, file: str) -> dict[str, _Key]:
         """Объект файла: по имени, затем по папкам, затем по первым страницам."""
-        parts = PurePosixPath(file).parts
-        levels = [self._found(part, bare=True) for part in reversed(parts)]
-        levels.append(self._found(self._heads.get(file, ""), title=True))
-        return self._single(levels)
+        return self._single([*self._of_path(file), self._found(self._heads.get(file, ""), title=True)])
+
+    def _of_path(self, file: str) -> list[dict[str, set[_Key]]]:
+        return [self._found(part, bare=True) for part in reversed(PurePosixPath(file).parts)]
 
     @staticmethod
     def _single(levels: list[dict[str, set[_Key]]]) -> dict[str, _Key]:
@@ -390,3 +395,13 @@ def assign_sites(rows: Sequence[Row], heads: Mapping[str, str]) -> None:
     labels = {key: reader.registry.label(key) for kind in several for key in by_kind[kind]}
     for row, keys in zip(rows, found):
         row.site = ", ".join(labels[keys[kind]] for kind in order if kind in keys) or None
+
+
+def path_sites(heads: Mapping[str, str]) -> dict[str, str]:
+    """Объекты, которые названы в путях файлов; файлы без объекта пропущены.
+
+    Args:
+        heads: Начало текста каждого файла по его пути: из них известны названия объектов.
+    """
+    reader = _Reader((), heads)
+    return {path: site for path in heads if (site := reader.path_site(path))}

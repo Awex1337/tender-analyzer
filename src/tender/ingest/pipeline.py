@@ -39,6 +39,7 @@ from tender.ingest.pdf_features import analyze_pdf
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
+from tender.sites import path_sites
 from tender.ingest.unpack import (
     ARCHIVE_EXTS,
     is_office_temp,
@@ -345,7 +346,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         by_section = manual is None and record.doc_type_reason.startswith(SECTION_RULE)
         return USE_SECTION if by_section else USE_FULL
 
-    mark_duplicates(records, useful, chosen)
+    mark_duplicates(records, useful, chosen, path_sites(heads))
     _mark_relevant(records)
 
     inv = Inventory(

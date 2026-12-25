@@ -27,6 +27,7 @@ from tender.ingest.overrides import (
 )
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
 from tender.jobs.queue import JobStatus, latest_status, submit
+from tender.review import source_place
 from tender.tender_files import (
     add_documents,
     raw_files,
@@ -35,8 +36,11 @@ from tender.tender_files import (
     replace_book,
     restore_document,
 )
-from tender.ui.file_view import file_button
+from tender.ui.file_view import file_button, view_place
+from tender.ui.places import Place, close_place, current_place, go_back, take_new
 from tender.ui.progress import start_button, worker_warning
+from tender.ui.rows import matches
+from tender.ui.search import search_box
 from tender.ui.state import DOCUMENTS, go, is_draft, set_error
 from tender.ui.style import muted, note_box, page_title
 from tender.used_documents import is_outdated, remember_used
@@ -318,17 +322,17 @@ def _file_name(item: FileCheck, note: str = "") -> str:
     )
 
 
-def _doubtful(slug: str, no: int, found: Composition, active: bool) -> None:
+def _doubtful(slug: str, no: int, items: list[FileCheck], active: bool) -> None:
     """Файлы, из которых оборудование не взято: человек проверяет, не ошиблась ли программа."""
-    if not found.doubtful:
+    if not items:
         return
     note_box(
-        f"Проверьте файлы: {len(found.doubtful)}",
+        f"Проверьте файлы: {len(items)}",
         "Оборудование и материалы из них не взяты. Откройте файл: если он нужен, выберите, что это, "
         "или нажмите «Прочитать целиком». Если не нужен, нажмите «Проверен».",
     )
     with st.container(border=True, key="table-doubtful"):
-        for number, item in enumerate(found.doubtful):
+        for number, item in enumerate(items):
             with st.container(key=f"row-doubtful-{number}"):
                 columns = st.columns(_DOUBT_WIDTHS, vertical_alignment="center")
                 columns[0].html(_file_name(item, item.doubt))
@@ -397,17 +401,61 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
         )
 
 
-def _files_table(slug: str, no: int, found: Composition, active: bool) -> None:
+def _find(items: list[FileCheck], text: str) -> list[FileCheck]:
+    """Файлы, подходящие под запрос: по имени, папке, виду документа и замечанию."""
+    return [
+        item
+        for item in items
+        if matches(text, item.title, _kind_label(item.section or item.doc_type.value), item.note)
+    ]
+
+
+def _place_box(slug: str, place: Place, title: str | None) -> None:
+    """Откуда пришли: строка, её место в файле и дорога обратно.
+
+    Args:
+        slug: Имя тендера.
+        place: Место строки.
+        title: Путь файла для показа; ``None``, если файла в тендере нет.
+    """
+    with st.container(border=True, key="table-place"):
+        st.html(
+            f'<div class="ta-name">{html.escape(place.title)}</div>'
+            f'<div class="ta-muted ta-file">{html.escape(source_place(place.source))}</div>'
+        )
+        if title is None:
+            st.warning("Этого файла в тендере уже нет.")
+        with st.container(horizontal=True):
+            if title is not None and st.button("Показать место", key="place-show", type="primary"):
+                view_place(slug, place)
+            if place.screen:
+                st.button(f"Назад: {place.screen}", key="place-back", on_click=go_back)
+            st.button("Все файлы", key="place-close", type="tertiary", on_click=_all_files, args=(slug,))
+
+
+def _all_files(slug: str) -> None:
+    """Забыть место и снова показать все файлы."""
+    close_place()
+    st.session_state[f"search-files-{slug}"] = ""
+
+
+def _files_table(
+    slug: str, no: int, found: Composition, shown: list[FileCheck], active: bool
+) -> None:
     """Файлы пакета и итог: сколько всего и сколько будет прочитано."""
     will_read = sum(item.will_read for item in found.files)
     muted(
         f"Файлов: {len(found.files)}. Будет прочитано: {will_read}. "
         f"Не читается: {len(found.unread)}."
+        + (f" Показано: {len(shown)}." if len(shown) < len(found.files) else "")
     )
+    if found.files and not shown:
+        st.info("Таких файлов нет.")
+        return
     with st.container(border=True, key="table-files"):
         for column, title in zip(st.columns(_WIDTHS), ("Файл", "", "Что это", "Учитывать", "Замечание")):
             column.html(f'<div class="ta-muted">{title}</div>')
-        for number, item in enumerate(found.files):
+        for number, item in enumerate(shown):
             _file_row(slug, no, number, item, active)
 
 
@@ -454,6 +502,24 @@ def _book(slug: str, no: int, active: bool) -> None:
                 on_click=_on_book,
                 args=(slug, key),
             )
+
+
+def _files(slug: str, no: int, found: Composition, active: bool) -> None:
+    """Место, к которому перешли с другого экрана, поиск и файлы."""
+    search_key = f"search-files-{slug}"
+    place = current_place(slug)
+    if place is not None:
+        titles = {item.path: item.title for item in found.files}
+        title = titles.get(place.source.file)
+        if take_new():
+            # Остаётся один нужный файл, чтобы его не искать в длинном списке.
+            st.session_state[search_key] = title or ""
+            if title is not None:
+                view_place(slug, place)
+        _place_box(slug, place, title)
+    text = search_box("Поиск файла по имени, папке или виду документа", search_key)
+    _doubtful(slug, no, _find(found.doubtful, text), active)
+    _files_table(slug, no, found, _find(found.files, text), active)
 
 
 @st.fragment(run_every=2)
@@ -530,7 +596,6 @@ def render(slug: str | None) -> None:
         found = check_composition(inv)
         if not found.has_tech_part:
             note_box("Не найдена техническая часть", "Перечень может получиться неполным.")
-        _doubtful(slug, no, found, active)
-        _files_table(slug, no, found, active)
+        _files(slug, no, found, active)
     _removed(slug, active)
     _book(slug, no, active)

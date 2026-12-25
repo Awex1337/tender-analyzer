@@ -133,8 +133,8 @@ def test_run_shows_metrics(data_dir: Path) -> None:
     assert [tab.label for tab in at.tabs] == [
         "Пропущено: 1", "Лишнее: 1", "Не совпало количество: 0",
     ]
-    assert at.dataframe[0].value.iloc[0].tolist() == ["Лампа 100Вт", "шт", "10", "—"]
-    assert at.dataframe[1].value.iloc[0].tolist() == ["Автомат 32А", "шт", "—", "4"]
+    assert at.dataframe[0].value.iloc[0].tolist() == ["Лампа 100Вт", "10", "шт", ""]
+    assert at.dataframe[1].value.iloc[0].tolist() == ["Автомат 32А", "4", "шт", "", "", ""]
 
 
 def test_report_is_not_recalculated(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:

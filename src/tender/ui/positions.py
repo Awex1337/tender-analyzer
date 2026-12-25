@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
@@ -20,14 +21,17 @@ from tender.edited_export import build_edited_xlsx
 from tender.edits import Edits, open_edits, transfer_saved
 from tender.ingest.inventory import load_inventory
 from tender.leftovers import view_leftovers
+from tender.origin import Origin, TechFiles, load_tech_files, position_origin
 from tender.problems import Problems, find_problems
-from tender.review import check_reasons, first_source, needs_check, note_text, source_files, source_place, unit_or_dash
+from tender.review import check_reasons, first_source, name_with_mark, needs_check, note_text, source_files, source_place, unit_or_dash
 from tender.safe_store import check_ready
 from tender.schema import SUPPLY_CATEGORIES, Position
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
 from tender.ui.edit_store import bump, update_journal
 from tender.ui.extra import rejected_rows
+from tender.ui.places import Place, first_place, open_column, open_labels
 from tender.ui.rows import (
+    NEEDS_CHECK_COLOR,
     Part,
     Row,
     build_rows,
@@ -38,19 +42,23 @@ from tender.ui.rows import (
     row_group,
     row_mark,
 )
+from tender.ui.search import file_box, search_box
 from tender.ui.source_view import render_source
 from tender.ui.state import DOCUMENTS, REJECTED, go, set_error
-from tender.ui.style import page_title
+from tender.ui.style import muted, page_title
 
 __all__ = ["render", "styled", "table_frame"]
 
-# Порядок и названия столбцов таблицы перечня; после «Проверить» — сведения, видные при прокрутке.
+# Порядок и названия столбцов таблицы перечня. Всё до «Проверить» помещается на экране
+# ноутбука без прокрутки вправо, после него — сведения, видные при прокрутке.
 COLUMNS: tuple[str, ...] = (
     "Наименование",
     "Марка",
-    "Ед.",
     "Кол-во",
+    "Ед.",
     "Файл",
+    "Документ",
+    "Откуда",
     "Проверить",
     "Правка",
     "Категория",
@@ -61,12 +69,14 @@ COLUMNS: tuple[str, ...] = (
 
 # Ширина столбцов в точках.
 _WIDTHS: dict[str, int] = {
-    "Наименование": 300,
-    "Марка": 150,
-    "Ед.": 60,
-    "Кол-во": 80,
-    "Файл": 270,
-    "Проверить": 260,
+    "Наименование": 270,
+    "Марка": 110,
+    "Кол-во": 75,
+    "Ед.": 55,
+    "Файл": 180,
+    "Документ": 105,
+    "Откуда": 125,
+    "Проверить": 190,
     "Правка": 100,
     "Категория": 120,
 }
@@ -81,6 +91,9 @@ _HIDDEN: dict[Part, tuple[str, ...]] = {
 # Как называется столбец «Группа» в части перечня.
 _GROUP_LABELS = {Part.SUPPLY: "Группа", Part.WORKS: "Вид работ", Part.MACHINES: "Группа"}
 
+# То же в отборе, когда группа не выбрана.
+_ANY_GROUP = {Part.SUPPLY: "Все группы", Part.WORKS: "Все виды работ", Part.MACHINES: ""}
+
 # Что считает строка над таблицей.
 _COUNT_LABELS = {Part.SUPPLY: "Позиций", Part.WORKS: "Работ", Part.MACHINES: "Машин"}
 
@@ -91,9 +104,26 @@ _EMPTY_TEXTS = {
     Part.MACHINES: "Машин в перечне нет. Если тендер обработан прежней версией программы, обработайте его заново.",
 }
 
-# Высота строки таблицы и сколько строк видно без прокрутки.
-_ROW_HEIGHT = 38
-_VISIBLE_ROWS = 14
+# Поля отбора, которые сбрасываются, когда открыт другой тендер.
+_FILTER_KEYS = ("filter-check", "filter-category", "filter-text", "filter-origin")
+
+# Отбор по источнику: происхождение строки и подпись.
+_ORIGIN_LABELS = {
+    Origin.TECH: Origin.TECH.value,
+    Origin.OTHER: "Из других документов, проверьте",
+}
+_ANY_ORIGIN = "Любой источник"
+
+# Почему строки не делятся по источнику.
+_NO_TECH_TEXT = (
+    "Технического задания среди документов тендера нет, поэтому все строки взяты из других "
+    "документов. Если оно есть, укажите его тип на экране «Документы»."
+)
+_EMPTY_TECH_TEXT = "Техническое задание в тендере есть, но ни одной строки этой части в нём не нашлось."
+
+# Высота строки таблицы, на две строки текста, и сколько строк видно без прокрутки.
+_ROW_HEIGHT = 66
+_VISIBLE_ROWS = 10
 
 # Фон строки, на ячейку которой нажали: галочкой её Streamlit не отмечает.
 _OPENED_COLOR = "#263a5e"
@@ -116,16 +146,23 @@ def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def table_frame(rows: list[Row]) -> pd.DataFrame:
+def _places(rows: list[Row]) -> list[Place | None]:
+    """Места строк в документах; у добавленной вручную места нет."""
+    return [first_place(row.position, name_with_mark(row.position)) for row in rows]
+
+
+def table_frame(rows: list[Row], tech: TechFiles = TechFiles()) -> pd.DataFrame:
     """Таблица перечня из строк главного экрана; пропуски заменяются пустой строкой."""
     return pd.DataFrame(
         [
             (
                 row.position.name,
                 row.position.mark or "",
-                unit_or_dash(row.position),
                 format_quantity(row.position.quantity),
+                unit_or_dash(row.position),
                 source_files(row.position),
+                label,
+                position_origin(row.position, tech).value,
                 _sentence("; ".join(check_reasons(row.position))),
                 _sentence(row_mark(row)),
                 CATEGORY_LABELS.get(row.position.category, ""),
@@ -133,24 +170,32 @@ def table_frame(rows: list[Row]) -> pd.DataFrame:
                 note_text(row.position),
                 source_place(first_source(row.position)),
             )
-            for row in rows
+            for row, label in zip(rows, open_labels(_places(rows)))
         ],
         columns=list(COLUMNS),
     )
 
 
 def styled(frame: pd.DataFrame, rows: list[Row], opened: int | None = None) -> pd.Styler:
-    """Цвет причины проверки; строка Заказчика серая целиком, открытая — на синем фоне."""
+    """Цвет причины проверки и строк не из технического задания.
+
+    Строка Заказчика серая целиком, открытая — на синем фоне.
+    """
 
     def paint(series: pd.Series) -> list[str]:
         row = rows[series.name]
         base = f"background-color: {_OPENED_COLOR};" if series.name == opened else ""
         color = row_color(row)
         whole = not needs_check(row.position)
-        return [
-            f"{base}color: {color}" if color and (whole or column == "Проверить") else base
-            for column in series.index
-        ]
+
+        def style(column: str) -> str:
+            if color and (whole or column == "Проверить"):
+                return f"{base}color: {color}"
+            if column == "Откуда" and series[column] == Origin.OTHER.value:
+                return f"{base}color: {NEEDS_CHECK_COLOR}"
+            return base
+
+        return [style(column) for column in series.index]
 
     return frame.style.apply(paint, axis=1)
 
@@ -167,42 +212,92 @@ def _part(slug: str, rows: list[Row]) -> Part:
         format_func=lambda part: f"{part.value}: {counts[part]}",
         label_visibility="collapsed",
         on_change=bump,
+        persist_state="session",
     )
     return chosen or Part.SUPPLY
 
 
-def _filters(slug: str, rows: list[Row], part: Part) -> list[object]:
-    """Поля отбора: только спорные, категория, группа, текст.
+def _origin_note(rows: list[Row], tech: TechFiles) -> None:
+    """Сказать, если из технического задания нет ни одной строки: иначе неясно, почему."""
+    if not rows or not tech.known:
+        return
+    if not tech.found:
+        muted(_NO_TECH_TEXT)
+    elif not any(position_origin(row.position, tech) is Origin.TECH for row in rows):
+        muted(_EMPTY_TECH_TEXT)
+
+
+def _filters(slug: str, rows: list[Row], part: Part, tech: TechFiles) -> list[Row]:
+    """Поля отбора и строки, которые под них подходят.
 
     Каждое поле сбрасывает номер таблицы через ``bump``, поэтому выбор
     строки не остаётся от прошлых условий отбора.
     """
-    text, category, group, check = st.columns([3, 2, 2, 2.4], vertical_alignment="bottom")
+    text, file = st.columns([3, 2])
+    with text:
+        query = search_box("Поиск по названию и марке", "filter-text", bump)
+    with file:
+        by_file = file_box(
+            (source.file for row in rows for source in row.position.sources),
+            f"filter-file-{slug}-{part.name}",
+            bump,
+        )
+    # Место занимают только нужные поля, иначе между ними остаются дыры.
+    widths = {
+        "category": 2 if part is Part.SUPPLY else 0,
+        "group": 2 if "Группа" not in _HIDDEN[part] else 0,
+        "origin": 3 if tech.found else 0,
+        "check": 2.2,
+    }
+    shown = [name for name, width in widths.items() if width]
+    fields = dict(
+        zip(shown, st.columns([widths[name] for name in shown], vertical_alignment="center"))
+    )
     groups = sorted({row_group(row.position) for row in rows} - {""})
-    only_check = check.checkbox("Только требующие проверки", key="filter-check", on_change=bump)
+    only_check = fields["check"].checkbox(
+        "Только требующие проверки", key="filter-check", on_change=bump, persist_state="session"
+    )
     chosen_category = chosen_group = None
-    if part is Part.SUPPLY:
-        chosen_category = category.selectbox(
+    if "category" in fields:
+        chosen_category = fields["category"].selectbox(
             "Категория",
             ["", *SUPPLY_CATEGORIES],
             key="filter-category",
-            format_func=lambda value: CATEGORY_LABELS.get(value, "Все"),
+            format_func=lambda value: CATEGORY_LABELS.get(value, "Все категории"),
+            label_visibility="collapsed",
             on_change=bump,
+            persist_state="session",
         )
-    if "Группа" not in _HIDDEN[part]:
-        chosen_group = group.selectbox(
+    if "group" in fields:
+        chosen_group = fields["group"].selectbox(
             _GROUP_LABELS[part],
             ["", *groups],
             key=f"filter-group-{slug}-{part.name}",
-            format_func=lambda value: value or "Все",
+            format_func=lambda value: value or _ANY_GROUP[part],
+            label_visibility="collapsed",
             on_change=bump,
+            persist_state="session",
         )
-    return [
-        only_check,
-        chosen_category or None,
-        chosen_group or None,
-        text.text_input("Поиск по названию и марке", key="filter-text", on_change=bump),
-    ]
+    chosen_origin = ""
+    if "origin" in fields:
+        counts = Counter(position_origin(row.position, tech) for row in rows)
+        chosen_origin = fields["origin"].selectbox(
+            "Откуда",
+            ["", *_ORIGIN_LABELS],
+            key="filter-origin",
+            format_func=lambda value: f"{_ORIGIN_LABELS[value]}: {counts[value]}"
+            if value
+            else _ANY_ORIGIN,
+            label_visibility="collapsed",
+            on_change=bump,
+            persist_state="session",
+        )
+    found = filter_rows(
+        rows, only_check, chosen_category or None, chosen_group or None, query, by_file
+    )
+    if not chosen_origin:
+        return found
+    return [row for row in found if position_origin(row.position, tech) is chosen_origin]
 
 
 def _transfer(slug: str) -> None:
@@ -342,16 +437,33 @@ def _default_selection(visible: list[Row], table_no: int) -> dict:
     return {"rows": [], "columns": [], "cells": cells}
 
 
-def _table(visible: list[Row], part: Part) -> list[Row]:
+def _remember(row: Row) -> None:
+    """Запомнить открытую строку: на неё вернёмся из документа."""
+    st.session_state["table-last"] = (
+        st.session_state.get("table-no", 0),
+        (row.index, row.added_no),
+    )
+
+
+def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles) -> list[Row]:
     """Таблица отобранных строк; возвращает выбранные."""
     table_no = st.session_state.get("table-no", 0)
+    if f"positions-{table_no}" not in st.session_state:
+        # Таблица создаётся заново: на экран вернулись. Открыть ту же строку, что была.
+        last = st.session_state.pop("table-last", (None, None))
+        if last[0] == table_no:
+            st.session_state["table-select"] = last
     default = _default_selection(visible, table_no)
     # Выбор берётся до таблицы: строку, на которую нажали, красит сама таблица.
     state = st.session_state.get(f"positions-{table_no}", {"selection": default})
     selection = state["selection"]
     clicked = _clicked(selection, table_no)
+    hidden = {*_HIDDEN[part], *(() if tech.found else ("Откуда",))}
+    opener = open_column(
+        slug, f"positions-open-{table_no}", _places(visible), lambda number: _remember(visible[number])
+    )
     st.dataframe(
-        styled(table_frame(visible), visible, clicked),
+        styled(table_frame(visible, tech), visible, clicked),
         key=f"positions-{table_no}",
         hide_index=True,
         on_select="rerun",
@@ -359,9 +471,11 @@ def _table(visible: list[Row], part: Part) -> list[Row]:
         selection_default={"selection": default},
         row_height=_ROW_HEIGHT,
         height=_ROW_HEIGHT * (min(len(visible), _VISIBLE_ROWS) + 1) + 3,
-        column_order=[name for name in COLUMNS if name not in _HIDDEN[part]],
+        column_order=[name for name in COLUMNS if name not in hidden],
         column_config={
-            name: st.column_config.TextColumn(
+            name: opener
+            if name == "Документ"
+            else st.column_config.TextColumn(
                 _GROUP_LABELS[part] if name == "Группа" else name,
                 width=_WIDTHS.get(name), alignment="right" if name == "Кол-во" else None
             )
@@ -369,7 +483,12 @@ def _table(visible: list[Row], part: Part) -> list[Row]:
         },
     )
     numbers = sorted(selection["rows"]) or ([] if clicked is None else [clicked])
-    return [visible[number] for number in numbers if number < len(visible)]
+    chosen = [visible[number] for number in numbers if number < len(visible)]
+    if len(chosen) == 1:
+        _remember(chosen[0])
+    else:
+        st.session_state.pop("table-last", None)
+    return chosen
 
 
 def _details(slug: str, row: Row, stale: bool) -> None:
@@ -392,6 +511,8 @@ def render(slug: str | None) -> None:
         return
 
     if st.session_state.get("table-slug") not in (None, slug):
+        for key in _FILTER_KEYS:
+            st.session_state.pop(key, None)
         bump()
     st.session_state["table-slug"] = slug
 
@@ -427,12 +548,16 @@ def render(slug: str | None) -> None:
     _lost_warning(slug)
     _problems(find_problems(slug))
 
-    visible = filter_rows(rows, *_filters(slug, rows, part))
+    tech = load_tech_files(work_dir(slug))
+    _origin_note(rows, tech)
+    visible = _filters(slug, rows, part, tech)
+    if rows and len(visible) < len(rows):
+        muted(f"Показано строк: {len(visible)} из {len(rows)}.")
     # Действия стоят над таблицей, а выбранные строки известны только после неё.
     toolbar = st.container()
     chosen: list[Row] = []
     if visible:
-        chosen = _table(visible, part)
+        chosen = _table(slug, visible, part, tech)
     else:
         st.info("Нет строк по этим условиям." if rows else _EMPTY_TEXTS[part])
     with toolbar:

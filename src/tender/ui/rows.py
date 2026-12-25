@@ -20,6 +20,9 @@ __all__ = [
     "Row",
     "build_rows",
     "filter_rows",
+    "in_file",
+    "matches",
+    "matches_position",
     "part_rows",
     "row_group",
     "row_color",
@@ -117,13 +120,24 @@ def row_group(position: Position) -> str:
     return position.group or "" if is_supply(position) else job_kind(position)
 
 
-def _matches_text(position: Position, text: str) -> bool:
-    """Поиск без учёта регистра и лишних пробелов по наименованию и примечанию."""
-    needle = norm_text(text)
-    if not needle:
-        return True
-    haystack = norm_text(f"{name_with_mark(position)} {position.note or ''}")
-    return needle in haystack
+def matches(text: str, *fields: str | None) -> bool:
+    """Все слова запроса есть в полях; регистр, порядок слов и лишние пробелы не важны."""
+    haystack = norm_text(" ".join(field for field in fields if field))
+    return all(word in haystack for word in norm_text(text).split())
+
+
+def matches_position(position: Position, text: str) -> bool:
+    """Поиск по наименованию, марке и примечанию.
+
+    Имя файла не ищется: запрос «кабель» нашёл бы все строки файла «Кабельный журнал».
+    Для файла есть свой отбор.
+    """
+    return matches(text, name_with_mark(position), position.note)
+
+
+def in_file(position: Position, file: str | None) -> bool:
+    """Есть ли строка в файле ``file``; ``None`` — подходит любой."""
+    return file is None or any(source.file == file for source in position.sources)
 
 
 def filter_rows(
@@ -132,10 +146,11 @@ def filter_rows(
     category: object | None = None,
     group: object | None = None,
     text: str = "",
+    file: str | None = None,
 ) -> list[Row]:
-    """Отбор строк: только спорные, по категории, по группе и по тексту поиска.
+    """Отбор строк: только спорные, по категории, группе, тексту поиска и файлу.
 
-    ``None`` в ``category`` и ``group`` означает «любая», пустой ``text`` —
+    ``None`` в ``category``, ``group`` и ``file`` означает «любая», пустой ``text`` —
     «искать не надо». Порядок строк сохраняется, исходный список не меняется.
     """
     result: list[Row] = []
@@ -146,7 +161,7 @@ def filter_rows(
             continue
         if group is not None and row_group(row.position) != group:
             continue
-        if not _matches_text(row.position, text):
+        if not in_file(row.position, file) or not matches_position(row.position, text):
             continue
         result.append(row)
     return result

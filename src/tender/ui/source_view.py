@@ -10,11 +10,12 @@ import streamlit as st
 
 from tender.config import work_dir
 from tender.preview import document_path, docx_table, pdf_page, xlsx_rows
-from tender.review import source_place
+from tender.review import name_with_mark, source_place
 from tender.schema import Position, SourceRef
+from tender.ui.places import Place, open_place
 from tender.ui.style import muted
 
-__all__ = ["render_source"]
+__all__ = ["render_source", "show_fragment"]
 
 # Цвет подсветки нужной строки таблицы и цвет текста на ней.
 HIGHLIGHT_COLOR = "#fff3bf"
@@ -49,9 +50,31 @@ def _show_table(preview: object) -> None:
     st.dataframe(frame.style.apply(paint, axis=1), hide_index=True)
 
 
-def _show_source(wd: Path, source: object, scanned: bool) -> None:
+def show_fragment(path: Path, source: SourceRef) -> bool:
+    """Строки таблицы Word или Excel вокруг нужной; ``False``, если показать нечего."""
+    suffix = path.suffix.lower()
+    preview = None
+    if suffix == ".docx" and source.table is not None and source.row is not None:
+        preview = docx_table(path, source.table, source.row)
+    elif suffix in (".xlsx", ".xlsm") and source.sheet is not None and source.row is not None:
+        preview = xlsx_rows(path, source.sheet, source.row)
+    if preview is None:
+        return False
+    _show_table(preview)
+    return True
+
+
+def _show_source(slug: str, source: SourceRef, scanned: bool, title: str, key: str) -> None:
     """Место в документе, исходный текст и сам лист для одного источника."""
+    wd = work_dir(slug)
     st.html(f'<div class="ta-file">{html.escape(source_place(source))}</div>')
+    st.button(
+        "Открыть в документах",
+        key=key,
+        icon=":material/open_in_new:",
+        on_click=open_place,
+        args=(slug, Place(source, title)),
+    )
     if source.snippet:
         st.html(f'<div class="ta-snippet">{html.escape(source.snippet)}</div>')
     if scanned:
@@ -60,18 +83,11 @@ def _show_source(wd: Path, source: object, scanned: bool) -> None:
     if path is None:
         st.warning("Файл не найден, показан только исходный текст")
     else:
-        suffix = path.suffix.lower()
         try:
-            if suffix == ".pdf" and source.page is not None:
+            if path.suffix.lower() == ".pdf" and source.page is not None:
                 st.image(_page(str(path), path.stat().st_mtime, source.page))
-            elif suffix == ".docx" and source.table is not None and source.row is not None:
-                preview = docx_table(path, source.table, source.row)
-                if preview is not None:
-                    _show_table(preview)
-            elif suffix in (".xlsx", ".xlsm") and source.sheet is not None and source.row is not None:
-                preview = xlsx_rows(path, source.sheet, source.row)
-                if preview is not None:
-                    _show_table(preview)
+            else:
+                show_fragment(path, source)
         except Exception as error:
             st.warning(f"Не удалось открыть документ: {error}")
 
@@ -93,14 +109,14 @@ def render_source(slug: str, position: Position) -> None:
     if not position.sources:
         st.info("Источника нет: строка добавлена вручную.")
         return
-    wd = work_dir(slug)
     scanned = "ocr" in position.flags
+    title = name_with_mark(position)
     if len(position.sources) == 1:
-        _show_source(wd, position.sources[0], scanned)
+        _show_source(slug, position.sources[0], scanned, title, "source-open-1")
     else:
         tabs = st.tabs(
             [_tab_label(i, src) for i, src in enumerate(position.sources, 1)]
         )
-        for tab, src in zip(tabs, position.sources):
+        for number, (tab, src) in enumerate(zip(tabs, position.sources), 1):
             with tab:
-                _show_source(wd, src, scanned)
+                _show_source(slug, src, scanned, title, f"source-open-{number}")

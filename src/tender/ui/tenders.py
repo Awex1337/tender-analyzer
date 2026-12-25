@@ -8,6 +8,8 @@ import streamlit as st
 
 from tender.tender_files import raw_files
 from tender.trash import delete_tender, edit_count, list_trash, restore_tender
+from tender.ui.rows import matches
+from tender.ui.search import search_box
 from tender.ui.state import DOCUMENTS, POSITIONS, PROCESSING, go, open_draft, set_error
 from tender.ui.style import count_text, muted, page_title
 from tender.used_documents import is_outdated
@@ -161,7 +163,12 @@ def render(slug: str | None) -> None:
 
     infos = list_tenders()
     if infos:
-        _table(infos)
+        text = search_box("Поиск тендера по названию", "search-tenders")
+        found = [info for info in infos if matches(text, info.title, info.slug)]
+        if found:
+            _table(found)
+        else:
+            st.info("Таких тендеров нет.")
     else:
         st.info("Тендеров пока нет.")
     _trash()

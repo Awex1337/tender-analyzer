@@ -20,10 +20,13 @@ from tender.bench import CSV_HEADER, BenchRow, read_bench_rows
 from tender.config import gold_dir, work_dir
 from tender.edited_export import FEEDBACK_NAME, feedback_text, write_feedback
 from tender.edits import final_positions, open_edits
-from tender.evaluate import EvalReport, evaluate
-from tender.review import name_with_mark, unit_or_dash
+from tender.evaluate import EvalReport, QuantityMismatch, evaluate
+from tender.origin import TechFiles, load_tech_files, position_origin
+from tender.review import first_source, name_with_mark, source_files, source_place, unit_or_dash
 from tender.schema import Position, PositionList, load_positions
-from tender.ui.rows import format_quantity
+from tender.ui.places import first_place, open_column, open_labels
+from tender.ui.rows import format_quantity, in_file, matches, matches_position
+from tender.ui.search import file_box, search_box
 from tender.ui.state import set_error
 from tender.ui.style import muted, page_title
 
@@ -41,40 +44,79 @@ _HISTORY_ROWS = 10
 # Прочерк вместо значения, которого нет.
 _BLANK = "—"
 
+# Столбец с кнопкой перехода к документу.
+_OPEN = "Документ"
+
+# Высота строки: длинное название видно в две строки.
+_ROW_HEIGHT = 66
+
+# Номер открытой вкладки расхождений.
+_OPENED_TAB = "quality-tab"
+
 
 def _percent(value: float) -> str:
     """Доля в виде процента: ``0.833`` -> ``83,3 %``, ``0.8`` -> ``80 %``."""
     return f"{format_quantity(round(value * 100, 1))} %"
 
 
-def _positions_table(
-    positions: list[Position], *, in_book: bool
-) -> list[dict[str, str]]:
-    """Строки таблицы пропущенных (есть только в книге) или лишних (только в перечне)."""
-    rows = []
-    for position in positions:
-        quantity = format_quantity(position.quantity) or _BLANK
-        rows.append(
-            {
-                "Наименование": name_with_mark(position),
-                "Ед.": unit_or_dash(position),
-                "В книге": quantity if in_book else _BLANK,
-                "В перечне": _BLANK if in_book else quantity,
-            }
-        )
-    return rows
+def _book_place(position: Position) -> str:
+    """Лист и строка книги сметчика."""
+    source = first_source(position)
+    if source is None:
+        return ""
+    parts = [f"лист «{source.sheet}»" if source.sheet else ""]
+    parts.append(f"строка {source.row}" if source.row is not None else "")
+    return ", ".join(part for part in parts if part)
 
 
-def _mismatch_table(report: EvalReport) -> list[dict[str, str]]:
+def _missed_table(positions: list[Position]) -> list[dict[str, str]]:
+    """Строки, которые есть только в книге: файла у них нет, видно место в книге."""
+    return [
+        {
+            "Наименование": name_with_mark(position),
+            "В книге": format_quantity(position.quantity) or _BLANK,
+            "Ед.": unit_or_dash(position),
+            "Место в книге": _book_place(position),
+        }
+        for position in positions
+    ]
+
+
+def _document_cells(position: Position, tech: TechFiles) -> dict[str, str]:
+    """Файл строки перечня, кнопка перехода к нему и место; «Откуда» — если есть с чем сравнить."""
+    cells = {
+        "Файл": source_files(position),
+        _OPEN: open_labels([first_place(position, "")])[0],
+    }
+    if tech.found:
+        cells["Откуда"] = position_origin(position, tech).value
+    return cells | {"Место": source_place(first_source(position))}
+
+
+def _extras_table(positions: list[Position], tech: TechFiles) -> list[dict[str, str]]:
+    """Строки, которые есть только в перечне."""
+    return [
+        {
+            "Наименование": name_with_mark(position),
+            "В перечне": format_quantity(position.quantity) or _BLANK,
+            "Ед.": unit_or_dash(position),
+            **_document_cells(position, tech),
+        }
+        for position in positions
+    ]
+
+
+def _mismatch_table(items: list[QuantityMismatch], tech: TechFiles) -> list[dict[str, str]]:
     """Строки таблицы расхождений количеств: книга против перечня."""
     return [
         {
             "Наименование": name_with_mark(item.gold),
-            "Ед.": unit_or_dash(item.gold),
             "В книге": format_quantity(item.gold.quantity) or _BLANK,
             "В перечне": format_quantity(item.pred.quantity) or _BLANK,
+            "Ед.": unit_or_dash(item.gold),
+            **_document_cells(item.pred, tech),
         }
-        for item in report.quantity_mismatches
+        for item in items
     ]
 
 
@@ -215,36 +257,99 @@ def _rows_table(rows: list[dict[str, str]], right: tuple[str, ...]) -> None:
     )
 
 
-def _report(before: EvalReport, after: EvalReport) -> None:
+def _places_table(
+    slug: str, key: str, rows: list[dict[str, str]], positions: list[Position]
+) -> None:
+    """Таблица, из строк которой открывается документ; ``positions`` — строки перечня."""
+    places = [first_place(position, name_with_mark(position)) for position in positions]
+    widths = {"Наименование": 290, "Ед.": 55, "Файл": 190, "Откуда": 130}
+    st.dataframe(
+        rows,
+        hide_index=True,
+        key=key,
+        row_height=_ROW_HEIGHT,
+        column_config={
+            **{name: st.column_config.TextColumn(width=width) for name, width in widths.items()},
+            **{
+                name: st.column_config.TextColumn(width=85, alignment="right")
+                for name in ("В книге", "В перечне")
+            },
+            _OPEN: open_column(slug, f"{key}-open", places),
+        },
+    )
+
+
+def _report(slug: str, before: EvalReport, after: EvalReport) -> None:
     """Показатели и таблицы расхождений."""
     _cards(before, after)
     muted(
         f"Единица измерения совпала у {_percent(after.unit_accuracy)} найденных позиций, "
         f"категория у {_percent(after.category_accuracy)}."
     )
-    tables = (
-        (
-            "Пропущено",
-            "Есть в книге, но программа их не нашла.",
-            _positions_table(after.missed, in_book=True),
-        ),
-        (
-            "Лишнее",
-            "Есть в перечне, но в книге таких нет.",
-            _positions_table(after.extras, in_book=False),
-        ),
-        (
-            "Не совпало количество",
+    search, by_file = st.columns([3, 2])
+    pred = [*after.extras, *(item.pred for item in after.quantity_mismatches)]
+    with search:
+        text = search_box("Поиск по названию и марке", f"search-quality-{slug}")
+    with by_file:
+        file = file_box(
+            (source.file for position in pred for source in position.sources),
+            f"file-quality-{slug}",
+        )
+    missed = [p for p in after.missed if matches_position(p, text)]
+    extras = [p for p in after.extras if in_file(p, file) and matches_position(p, text)]
+    mismatches = [
+        item
+        for item in after.quantity_mismatches
+        if in_file(item.pred, file)
+        and matches(text, name_with_mark(item.gold), name_with_mark(item.pred))
+    ]
+
+    tech = load_tech_files(work_dir(slug))
+    tab_missed, tab_extras, tab_mismatches = _tabs(after)
+    with tab_missed:
+        _tab_text("Есть в книге, но программа их не нашла.", len(missed), len(after.missed))
+        if missed:
+            _rows_table(_missed_table(missed), ("В книге",))
+    with tab_extras:
+        _tab_text("Есть в перечне, но в книге таких нет.", len(extras), len(after.extras))
+        if extras:
+            _places_table(slug, "quality-extras", _extras_table(extras, tech), extras)
+    with tab_mismatches:
+        _tab_text(
             "Позиция найдена, но количество в книге другое.",
-            _mismatch_table(after),
-        ),
-    )
-    tabs = st.tabs([f"{title}: {len(rows)}" for title, _, rows in tables])
-    for tab, (_, text, rows) in zip(tabs, tables):
-        with tab:
-            muted(text if rows else "Таких позиций нет.")
-            if rows:
-                _rows_table(rows, ("В книге", "В перечне"))
+            len(mismatches),
+            len(after.quantity_mismatches),
+        )
+        if mismatches:
+            _places_table(
+                slug,
+                "quality-mismatches",
+                _mismatch_table(mismatches, tech),
+                [item.pred for item in mismatches],
+            )
+
+
+def _tabs(report: EvalReport) -> list[st.delta_generator.DeltaGenerator]:
+    """Вкладки расхождений; открытая запоминается, чтобы вернуться на неё из документа."""
+    labels = [
+        f"Пропущено: {len(report.missed)}",
+        f"Лишнее: {len(report.extras)}",
+        f"Не совпало количество: {len(report.quantity_mismatches)}",
+    ]
+    number = st.session_state.get(_OPENED_TAB, 0)
+    tabs = st.tabs(labels, default=labels[number], key="quality-tabs", on_change="rerun")
+    st.session_state[_OPENED_TAB] = next((i for i, tab in enumerate(tabs) if tab.open), 0)
+    return tabs
+
+
+def _tab_text(text: str, shown: int, total: int) -> None:
+    """Что на вкладке и сколько строк видно при поиске."""
+    if not total:
+        muted("Таких позиций нет.")
+    elif not shown:
+        muted("По этим условиям здесь ничего нет.")
+    else:
+        muted(text + (f" Показано строк: {shown} из {total}." if shown < total else ""))
 
 
 def _history(slug: str) -> None:
@@ -311,7 +416,7 @@ def _comparison(slug: str, place: st.delta_generator.DeltaGenerator) -> None:
     if stored[0] != signature:
         st.info("Перечень изменился. Нажмите «Сравнить заново».")
         return
-    _report(stored[1], stored[2])
+    _report(slug, stored[1], stored[2])
 
 
 def render(slug: str | None) -> None:

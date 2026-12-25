@@ -28,7 +28,7 @@ from tender.ingest.inventory import (
     sha256_file,
 )
 from tender.ingest.names import is_service_path
-from tender.ingest.overrides import apply_overrides, load_overrides
+from tender.ingest.overrides import OVERRIDES_NAME, apply_overrides, chosen_paths, load_overrides
 from tender.ingest.pdf_features import analyze_pdf
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
@@ -50,6 +50,9 @@ _LOGS_DIRNAME = "logs"
 
 # Расширения, для которых читается начало текста документа.
 _TEXT_EXTS = frozenset({".docx", ".xlsx", ".xlsm"})
+
+# Типы PDF, внутри которых ищутся спецификации: сам по себе такой документ не читается.
+_SEARCHED_TYPES = frozenset({DocType.UNKNOWN, DocType.PROJECT_SECTION})
 
 # Ширина столбцов текстовой таблицы: файл, тип, relevant, дубль, скан, кодировка.
 _COLUMNS = (36, 14, 8, 24, 12, 12)
@@ -193,14 +196,14 @@ def _classify_records(records: list[DocumentRecord], heads: dict[str, str]) -> N
 def _find_hidden_specs(
     records: list[DocumentRecord], files: Path, table_pages: dict[str, list[int]]
 ) -> None:
-    """Найти спецификации внутри PDF, тип которых по имени и началу не определился.
+    """Найти спецификации внутри PDF с неизвестным типом и внутри томов проекта.
 
     Такой документ становится нужным, но разбираются в нём только найденные страницы.
     Одинаковые файлы проверяются один раз. Ошибка чтения уходит в предупреждения записи.
     """
     known: dict[str, list[int]] = {}
     for record in records:
-        if record.doc_type is not DocType.UNKNOWN or not table_pages.get(record.path):
+        if record.doc_type not in _SEARCHED_TYPES or not table_pages.get(record.path):
             continue
         if record.sha256 not in known:
             try:
@@ -282,9 +285,11 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     found = mark_answer_books(records, files)
     _classify_records(records, heads)
     _find_hidden_specs(records, files, table_pages)
+    overrides = load_overrides(work / OVERRIDES_NAME)
     mark_duplicates(
         records,
         lambda record: is_relevant(record.doc_type) and is_supported(record.doc_type, record.ext),
+        chosen_paths(overrides),
     )
     _mark_relevant(records)
 
@@ -297,7 +302,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     if found:
         inv.warnings.append("в raw лежит книга расчёта — ей место рядом с raw")
 
-    inv = apply_overrides(inv, load_overrides(work / "inventory.overrides.json"))
+    inv = apply_overrides(inv, overrides)
     # Импорт внутри функции: проверка состава сама зависит от описи.
     from tender.composition import check_composition
 

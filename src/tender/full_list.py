@@ -19,7 +19,7 @@ from pydantic import TypeAdapter
 from rapidfuzz import fuzz
 
 from tender.edits import Edits, RowEdit, applied, open_edits
-from tender.extract.base import LeftRow, job_unit
+from tender.extract.base import _SNIPPET_LIMIT, LeftRow, job_unit
 from tender.leftovers import LeftItem, LeftView, row_place, view_leftovers
 from tender.normalize import norm_text
 from tender.pdf.quantity_rows import is_amount, is_unit
@@ -50,7 +50,8 @@ class FullRow:
     Attributes:
         position: Строка с её количеством и местом в документах.
         state: Что с ней стало.
-        reason: Почему она не стоит в перечне отдельной строкой; у строк перечня пусто.
+        reason: Почему она не стоит в перечне отдельной строкой. У строк перечня пусто,
+            кроме работы, в которой учтены соседние строки: там текст её собственной строки.
         places: Все места, где встретилась неразобранная строка.
     """
 
@@ -101,14 +102,19 @@ class _Pool:
                     self._first[_place(source)].append(number)
                 self._any[_place(source)].append(number)
 
-    def take(self, read: Position, *, exact: bool) -> int | None:
+    def take(self, read: Position, *, exact: bool, likeness: float = 0) -> int | None:
         """Занять строку, которая начинается с того же места документа.
 
         Args:
             read: Прочитанная строка.
             exact: Название должно совпасть целиком: из одной ячейки бывает несколько позиций.
+            likeness: Наименьшее сходство названий, от 0 до 100.
         """
-        found = [number for number in self._around(read, self._first) if number in self.free]
+        found = [
+            number
+            for number in self._around(read, self._first)
+            if number in self.free and self._likeness(read, number) >= likeness
+        ]
         if exact:
             name = _name_key(read)
             found = [number for number in found if _name_key(self.positions[number]) == name]
@@ -123,10 +129,10 @@ class _Pool:
         found = self._around(read, self._any)
         return self._closest(read, found) if found else None
 
-    def names(self, read: Position) -> bool:
-        """True, если с этого же места взята строка с тем же названием, возможно дополненным."""
+    def namesake(self, read: Position) -> int | None:
+        """Строка с тем же названием, возможно дополненным, среди источников которой есть это место."""
         number = self.holder(read)
-        return number is not None and self._likeness(read, number) >= _SAME_NAME
+        return number if number is not None and self._likeness(read, number) >= _SAME_NAME else None
 
     def _around(self, read: Position, index: dict[_Place, list[int]]) -> list[int]:
         found = [number for source in read.sources for number in index.get(_place(source), ())]
@@ -150,10 +156,56 @@ def _joined_reason(read: Position, holder: FullRow) -> str:
     text = f"Учтена в строке «{name_with_mark(main)}»"
     if holder.state is State.DROPPED:
         return f"{text}, которую удалили вы"
+    if read.quantity is None and read.sources and _name_key(read) == _name_key(main):
+        # Название бывает общим на всю таблицу, тогда строку отличает только её текст.
+        cells = (read.sources[0].snippet or "").split(" | ")
+        own = _own_text(read.sources[0], read.name)
+        common = any(norm_text(cell) == norm_text(read.name) for cell in cells)
+        return f"{text}. Текст этой: {own}" if common and own else text
     ours, theirs = _amount(read), _amount(main)
     if theirs and ours != theirs:
         text += f", там {theirs}"
     return text
+
+
+def _own_text(source: SourceRef, name: str) -> str:
+    """Текст строки документа без ячеек, которые повторяют общее название."""
+    common = norm_text(name)
+    cells = [cell.strip() for cell in (source.snippet or "").split(" | ")]
+    return " | ".join(cell for cell in cells if cell and norm_text(cell) != common)
+
+
+def _folded_rows(listed: list[FullRow]) -> list[FullRow]:
+    """Строки, которые сборка сложила в одну работу или машину из-за одинакового названия.
+
+    Название бывает общим на всю таблицу, а сами строки разные, поэтому каждая
+    показана своим текстом. Их места стоят в источниках работы после первого.
+    """
+    rows: list[FullRow] = []
+    for holder in listed:
+        job = holder.position
+        places = {_place(source): source for source in job.sources}
+        if is_supply(job) or len(places) < 2:
+            continue
+        name = name_with_mark(job)
+        first, *others = places.values()
+        for source in others:
+            text = _own_text(source, job.name) or name
+            position = Position(name=text)
+            if len(source.snippet or "") < _SNIPPET_LIMIT:
+                # У обрезанного текста последнее число могло потерять цифры, его не разбираем.
+                position = left_position(LeftRow(text=text, reason="", file=source.file))
+            position.sources = [source]
+            reason = f"Сложена с другими строками, у них одно общее название «{name}»"
+            if holder.state is State.DROPPED:
+                reason += ", эту работу удалили вы"
+            rows.append(FullRow(position, State.JOINED, reason))
+        if holder.state is State.JOB:
+            own = _own_text(first, job.name)
+            holder.reason = f"Строк с этим названием: {len(places)}, остальные стоят отдельно" + (
+                f". Текст этой: {own}" if own else ""
+            )
+    return rows
 
 
 def left_position(row: LeftRow) -> Position:
@@ -242,15 +294,19 @@ def full_rows(
         edits: Правки пользователя к ``result``.
     """
     by_index = {row.index: row for row in edits.rows} if edits else {}
-    added = [item for item in edits.added if not item.deleted] if edits else []
+    added = edits.added if edits else []
     returned = [(item.origin or item.plain()).model_dump_json() for item in added]
 
     listed = [_listed(position, by_index.get(number)) for number, position in enumerate(result)]
     supply = [number for number, position in enumerate(result) if is_supply(position)]
     in_supply = _Pool(result[number] for number in supply)
-    in_jobs = _Pool(position for position in result if not is_supply(position))
+    jobs = [number for number, position in enumerate(result) if not is_supply(position)]
+    in_jobs = _Pool(result[number] for number in jobs)
     in_nodes = _Pool(detail.position for detail in details)
     dropped = _Pool(item.position for item in rejected)
+
+    folded = _folded_rows(listed)
+    shown = {_place(source) for row in folded for source in row.position.sources}
 
     # Сначала точные пары: иначе похожая строка заняла бы чужое место.
     rest: list[Position] = []
@@ -267,7 +323,12 @@ def full_rows(
         elif (number := in_supply.holder(position)) is not None:
             reason = _joined_reason(position, listed[supply[number]])
             rows.append(FullRow(position, State.JOINED, reason))
-        elif not in_jobs.names(position):
+        elif in_jobs.take(position, exact=False, likeness=_SAME_NAME) is not None:
+            continue
+        elif (number := in_jobs.namesake(position)) is not None:
+            if not any(_place(source) in shown for source in position.sources):
+                rows.append(FullRow(position, State.JOINED, _joined_reason(position, listed[jobs[number]])))
+        else:
             rows.append(FullRow(position, State.DROPPED, "Пропала при сборке, причина не записана"))
 
     for item in rejected:
@@ -278,7 +339,10 @@ def full_rows(
             continue
         rows.append(FullRow(item.position, State.DROPPED, item.reason[:1].upper() + item.reason[1:]))
     rows += listed
-    rows += [_listed(item.plain(), None) for item in added]
+    rows += folded
+    for item in added:
+        position = item.plain()
+        rows.append(FullRow(position, State.DROPPED, "Удалена вами") if item.deleted else _listed(position, None))
     if left is not None:
         rows += _left_rows(left)
     return _in_order(rows, read)

@@ -8,7 +8,7 @@ import pytest
 
 from tender.assemble.pipeline import run_assemble
 from tender.config import work_dir
-from tender.edits import AddedPosition, delete_rows, open_edits, save_edits, set_row
+from tender.edits import AddedPosition, Edits, delete_rows, open_edits, save_edits, set_row
 from tender.extract.base import LeftRow, Leftovers
 from tender.full_list import FullRow, State, full_positions, full_rows, left_position, load_full_rows
 from tender.leftovers import LEFTOVERS_NAME, sort_leftovers
@@ -80,6 +80,52 @@ def test_job_is_shown_once() -> None:
     assert _states(rows)["Прокладка кабеля"] == (State.JOB, "")
     assert _states(rows)["Лента сигнальная"][0] is State.DROPPED
     assert len(rows) == 2
+
+
+COMMON = "Ремонт линии на объекте"
+
+
+def _common(text: str, row: int, **fields) -> Position:
+    """Строка таблицы, где первая ячейка общая на все строки и попала в название."""
+    position = _row(COMMON, None, row=row, unit=None, **fields)
+    position.sources[0].snippet = f"{COMMON} | {text}"
+    return position
+
+
+@pytest.mark.parametrize("category", [Category.WORK, Category.MACHINE])
+def test_rows_folded_under_common_name_are_shown_with_their_text(category: Category) -> None:
+    """Разные работы или машины с общим названием видны все, своим текстом и с причиной."""
+    first, dig, tidy = _common("Подготовка", 1), _common("Траншея | м3 | 21", 2), _common("Уборка", 3)
+    job = first.model_copy(
+        update={"category": category, "sources": [p.sources[0] for p in (first, dig, tidy)]}
+    )
+    for read in ([first, dig, tidy], []):
+        rows = full_rows(read, [job], [], [])
+        assert [row.position.name for row in rows] == [COMMON, "Траншея", "Уборка"]
+        assert (rows[1].position.quantity, rows[1].position.unit) == (21, "м3")
+        assert [row.state for row in rows] == [State.JOB, State.JOINED, State.JOINED]
+        assert "Подготовка" in rows[0].reason and all(COMMON in row.reason for row in rows[1:])
+        assert [row.position.sources[0].row for row in rows] == [1, 2, 3]
+
+
+def test_cut_text_gives_no_quantity() -> None:
+    """Текст строки хранится обрезанным: число на обрыве не выдаётся за количество."""
+    first, cut = _common("Подготовка", 1), _common("Траншея", 2)
+    cut.sources[0].snippet = f"{COMMON} | {'Траншея ' * 40}"[:293] + "| м3 | 75"[:7]
+    assert len(cut.sources[0].snippet) == 300
+    job = first.model_copy(update={"category": Category.WORK, "sources": [*first.sources, *cut.sources]})
+    assert full_rows([first, cut], [job], [], [])[1].position.quantity is None
+
+
+def test_supplies_with_common_name_keep_their_text() -> None:
+    """Материал, объединённый по общему названию, показан с текстом своей строки."""
+    first, second = _common("Муфта", 1), _common("Лента", 2)
+    merged = first.model_copy(
+        update={"category": Category.MATERIAL, "sources": [*first.sources, *second.sources]}
+    )
+    rows = full_rows([first, second], [merged], [], [])
+    assert [row.state for row in rows] == [State.LISTED, State.JOINED]
+    assert rows[1].reason.endswith("Текст этой: Лента")
 
 
 def test_every_result_row_is_kept() -> None:
@@ -167,3 +213,31 @@ def test_edits_are_seen(work: Path) -> None:
     states = [(row.position.name, row.reason) for row in load_full_rows(work)]
     assert ("Насос дренажный", "Удалена вами") in states
     assert any("удалили вы" in reason for _, reason in states)
+
+
+def test_deleted_added_rows_stay_visible() -> None:
+    """Дописанная или возвращённая и снова удалённая строка видна один раз как удалённая."""
+    total = _row("Итого")
+    edits = Edits(
+        base="", added=[AddedPosition.of(total, origin=total), AddedPosition(name="Люк", quantity=1)]
+    )
+    for item in edits.added:
+        item.deleted = True
+    rows = full_rows([total], [], [RejectedPosition(position=total, reason="итоговая строка")], [], None, edits)
+    assert _states(rows) == dict.fromkeys(["Итого", "Люк"], (State.DROPPED, "Удалена вами"))
+    assert len(rows) == 2
+
+
+def test_folded_works_after_real_assembly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Настоящая сборка складывает такие работы в одну, а на странице стоят все."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    folder = work_dir("t")
+    folder.mkdir(parents=True)
+    read = [_common(text, row) for row, text in enumerate(("Подготовка", "Траншея", "Уборка"), start=1)]
+    for position in read:
+        position.section = "Ведомость ремонтных работ"
+    save_positions(folder / "positions.json", PositionList(tender="t", origin="pipeline", positions=read))
+    run_assemble("t")
+    assert len(open_edits(folder)[0]) == 1
+    rows = load_full_rows(folder)
+    assert [row.position.sources[0].row for row in rows] == [1, 2, 3]

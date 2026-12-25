@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,8 +111,22 @@ def _score_twins(
     return step
 
 
-def _score_parts(tender: ProbeTender, answers: list[PartAnswer], hidden: set[int]) -> Step:
-    rows = tender.rows
+def _truths(rows: list[Row], replaced: dict[int, int]) -> list[Truth]:
+    """Верные ответы после склейки: копия, оставшаяся вместо нужной строки, сама стала нужной."""
+    truths = [row.truth for row in rows]
+    needed = (Truth.MATCHED, *_VALID)
+    for index, kept in replaced.items():
+        if rows[index].item != rows[kept].item or rows[index].truth not in needed:
+            continue
+        if truths[kept] not in needed or rows[index].truth is Truth.MATCHED:
+            truths[kept] = rows[index].truth
+    return truths
+
+
+def _score_parts(
+    rows: list[Row], answers: list[PartAnswer], hidden: set[int], replaced: dict[int, int]
+) -> Step:
+    truths = _truths(rows, replaced)
     said = {a.row for a in answers if a.is_part}
     products = {a.product_row for a in answers if a.row in hidden and a.product_row is not None}
     real = {index for index, row in enumerate(rows) if row.truth is Truth.PART}
@@ -122,10 +137,10 @@ def _score_parts(tender: ProbeTender, answers: list[PartAnswer], hidden: set[int
         blocked=len(real & {a.row for a in answers if a.is_part and a.blocked}),
         removed=len(real & hidden),
         products=len((real & products) - hidden),
-        lost=sum(rows[i].truth is Truth.MATCHED for i in hidden),
-        lost_valid=sum(rows[i].truth in _VALID for i in hidden),
+        lost=sum(truths[i] is Truth.MATCHED for i in hidden),
+        lost_valid=sum(truths[i] in _VALID for i in hidden),
         other=sum(
-            rows[i].truth in (Truth.TWIN, Truth.SAME_VOLUME, Truth.NOT_SUPPLY) for i in hidden
+            truths[i] in (Truth.TWIN, Truth.SAME_VOLUME, Truth.NOT_SUPPLY) for i in hidden
         ),
     )
 
@@ -145,7 +160,7 @@ def score_tender(tender: ProbeTender, answers: TenderAnswers) -> TenderScore:
     return TenderScore(
         name=tender.name,
         twins=_score_twins(tender, answers.twins, replaced),
-        parts=_score_parts(tender, answers.parts, hidden),
+        parts=_score_parts(tender.rows, answers.parts, hidden, replaced),
         reports={
             "было": report(set()),
             "без повторов": report(set(replaced)),
@@ -156,13 +171,37 @@ def score_tender(tender: ProbeTender, answers: TenderAnswers) -> TenderScore:
     )
 
 
-def _step_lines(title: str, step: Step) -> list[str]:
+def lost_pairs(score: TenderScore) -> list[tuple[str, Position]]:
+    """Строки книги, которые сходились с перечнем, а после ответов модели не сходятся."""
+    before = {id(position) for position in score.reports["было"].missed}
+    found = []
+    for name in ("без повторов", "укрупнённый"):
+        missed = score.reports[name].missed
+        found += [(name, position) for position in missed if id(position) not in before]
+        before |= {id(position) for position in missed}
+    return found
+
+
+def write_lost(path: Path, scores: list[TenderScore]) -> None:
+    """Потерянные пары с книгой поимённо: каждую надо объяснить."""
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream, delimiter=";")
+        writer.writerow(["тендер", "в каком перечне пропала", "строка книги", "кол-во", "ед."])
+        for score in scores:
+            for name, position in lost_pairs(score):
+                writer.writerow(
+                    [score.name, name, _full(position), position.quantity, position.unit or ""]
+                )
+
+
+def _step_lines(title: str, step: Step, unpaired: int) -> list[str]:
     lines = [
         title,
         f"  таких строк в разборе: {step.total}, из них попали в вопросы: {step.asked}",
         f"  модель узнала: {step.recognised}, код не дал убрать: {step.blocked}",
         f"  УБРАНО ВЕРНО: {step.removed}",
         f"  ПОТЕРЯНО НУЖНЫХ (есть в книге): {step.lost}",
+        f"  строк книги перестало сходиться с перечнем: {unpaired}",
         f"  убрано верных строк, которых нет в книге: {step.lost_valid}",
         f"  убрано другого лишнего: {step.other}",
     ]
@@ -186,10 +225,14 @@ def summary(probe: Probe, answers: Answers) -> tuple[str, list[TenderScore]]:
         )
     total = sum(found.seconds for found in answers.tenders)
     lines += [f"всего минут: {total / 60:.1f}", ""]
+    lost = Counter(name for score in scores for name, _ in lost_pairs(score))
     lines += _step_lines(
-        "ПОВТОРЫ ИЗ ДРУГОГО ДОКУМЕНТА", sum((s.twins for s in scores), Step())
+        "ПОВТОРЫ ИЗ ДРУГОГО ДОКУМЕНТА",
+        sum((s.twins for s in scores), Step()),
+        lost["без повторов"],
     )
-    lines += ["", *_step_lines("СОСТАВ ИЗДЕЛИЯ", sum((s.parts for s in scores), Step())), ""]
+    parts = sum((s.parts for s in scores), Step())
+    lines += ["", *_step_lines("СОСТАВ ИЗДЕЛИЯ", parts, lost["укрупнённый"]), ""]
     lines += ["СВЕРКА С КНИГОЙ", "тендер | перечень | строк | пар | полнота | точность | лишних"]
     for score in scores:
         for name, report in score.reports.items():

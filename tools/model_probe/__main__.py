@@ -12,7 +12,7 @@ from tender.llm.client import LLMClient, LLMError
 from .ask import ask_all
 from .data import Answers, Probe, load_probe, save
 from .prepare import prepare_tender
-from .score import summary, write_details
+from .score import summary, write_details, write_lost
 
 
 def _prepare(args: argparse.Namespace) -> None:
@@ -33,8 +33,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.tenders:
         wanted = args.tenders.split(",")
         probe.tenders = [tender for tender in probe.tenders if tender.name in wanted]
-    mode = "без-паспорта" if args.no_passport else "с-паспортом"
-    folder = args.probe.with_name(f"{args.probe.stem}-{mode}")
+    folder = _folder(args)
     client = LLMClient.from_settings(llm_settings(), cache_dir=folder / "кэш")
     try:
         answers = ask_all(client, probe, folder / "журнал", with_passport=not args.no_passport)
@@ -44,12 +43,26 @@ def _run(args: argparse.Namespace) -> None:
     _show(probe, answers, folder)
 
 
+def _folder(args: argparse.Namespace) -> Path:
+    """Папка с ответами рядом с файлом пробы."""
+    mode = "без-паспорта" if args.no_passport else "с-паспортом"
+    return args.probe.with_name(f"{args.probe.stem}-{mode}")
+
+
+def _report(args: argparse.Namespace) -> None:
+    """Пересчитать итог по сохранённым ответам, модель не нужна."""
+    folder = _folder(args)
+    text = (folder / "ответы.json").read_text(encoding="utf-8")
+    _show(load_probe(args.probe), Answers.model_validate_json(text), folder)
+
+
 def _show(probe: Probe, answers: Answers, folder: Path) -> None:
     """Напечатать итог и записать его рядом с подробностями."""
     print("Сверяю с книгой, это около минуты.", flush=True)
     text, scores = summary(probe, answers)
     (folder / "итог.txt").write_text(text + "\n", encoding="utf-8")
     write_details(folder / "подробно.csv", probe, answers, scores)
+    write_lost(folder / "потерянные-пары.csv", scores)
     print(f"\n{text}\n\nИтог и все ответы: {folder}")
 
 
@@ -69,6 +82,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--tenders", help="Только эти тендеры, через запятую.")
     run.add_argument("--no-passport", action="store_true", help="Не давать модели паспорт объекта.")
     run.set_defaults(call=_run)
+
+    report = commands.add_parser("report", help="Пересчитать итог без модели.")
+    report.add_argument("probe", type=Path)
+    report.add_argument("--no-passport", action="store_true", help="Прогон без паспорта объекта.")
+    report.set_defaults(call=_report)
 
     args = parser.parse_args(argv)
     try:

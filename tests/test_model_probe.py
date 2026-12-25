@@ -13,6 +13,7 @@ from tender.ingest.inventory import DocType, DocumentRecord, Inventory
 from tender.llm.client import LLMClient, LLMUnavailable
 from tender.schema import Position, SourceRef
 from tools.model_probe import passport
+from tools.model_probe.__main__ import main
 from tools.model_probe.ask import ask_all
 from tools.model_probe.candidates import part_questions, twin_questions
 from tools.model_probe.data import (
@@ -21,12 +22,15 @@ from tools.model_probe.data import (
     Probe,
     ProbeTender,
     Row,
+    TenderAnswers,
     Truth,
+    TwinAnswer,
     TwinQuestion,
+    save,
 )
 from tools.model_probe.guard import check_parts, join_twins, keeper, why_different
 from tools.model_probe.prepare import label, read_causes
-from tools.model_probe.score import summary, write_details
+from tools.model_probe.score import lost_pairs, score_tender, summary, write_details
 
 
 def _position(name, quantity=None, unit="шт", file="а.pdf", page=1, row=1, **extra) -> Position:
@@ -225,6 +229,39 @@ def test_wrong_answers_are_counted_and_marks_guarded(tmp_path):
     assert "Насос" not in text
     write_details(tmp_path / "п.csv", probe, answers, [score])
     assert len((tmp_path / "п.csv").read_text(encoding="utf-8-sig").splitlines()) == 7
+
+
+def test_copy_left_instead_of_needed_row_is_counted_as_needed():
+    """Нужную строку сменила копия, а копию модель сочла частью: позиция потеряна."""
+    rows = [
+        _row("Насос", 2, item=0),
+        _row("Насос дренажный погружной", 2, file="б.pdf", truth=Truth.TWIN, item=0),
+        _row("Рама", 1, item=2),
+    ]
+    book = [rows[0].position.model_copy(), rows[2].position.model_copy()]
+    tender = ProbeTender(name="т", about="", rows=rows, book=book)
+    found = TenderAnswers(
+        name="т",
+        twins=[TwinAnswer(row=0, other=1, answer="same")],
+        parts=[PartAnswer(row=1, product_row=2)],
+    )
+    score = score_tender(tender, found)
+    assert score.replaced == {0: 1}
+    assert (score.twins.removed, score.twins.lost) == (1, 0)
+    assert (score.parts.lost, score.parts.other) == (1, 0)
+    assert [(name, p.name) for name, p in lost_pairs(score)] == [("укрупнённый", "Насос")]
+
+
+def test_report_recounts_saved_answers_without_model(tmp_path, capsys):
+    client = _client(tmp_path, {"Б1": "same", "Б2": "different"}, {"С3": "С2"})
+    answers = ask_all(client, _probe(), tmp_path / "журнал", say=lambda _: None)
+    save(tmp_path / "п.json", _probe())
+    folder = tmp_path / "п-с-паспортом"
+    folder.mkdir()
+    save(folder / "ответы.json", answers)
+    assert main(["report", str(tmp_path / "п.json")]) == 0
+    assert "УБРАНО ВЕРНО: 1" in capsys.readouterr().out
+    assert (folder / "потерянные-пары.csv").is_file()
 
 
 def test_second_run_takes_answers_from_cache(tmp_path):

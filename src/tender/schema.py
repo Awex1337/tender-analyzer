@@ -31,6 +31,7 @@ Flag: TypeAlias = Literal[
     "product_parts",
     "requirements_only",
     "maybe_repeat",
+    "estimate_supply",
     "kind_llm",
 ]
 
@@ -44,6 +45,8 @@ EXISTING_SCHEME: Flag = "existing_scheme"
 PRODUCT_PARTS: Flag = "product_parts"
 #: A product from a requirements table that has no quantity column.
 REQUIREMENTS_ONLY: Flag = "requirements_only"
+#: Оборудование или материал из сметы: в перечень берётся из спецификаций, а не отсюда.
+ESTIMATE_SUPPLY: Flag = "estimate_supply"
 #: Работа, похожая на работу из другого документа: цену нельзя посчитать дважды.
 MAYBE_REPEAT: Flag = "maybe_repeat"
 #: Вид строки (работа, машина или поставка) определила модель.

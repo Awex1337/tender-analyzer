@@ -21,6 +21,7 @@ from tender.extract.base import ExtractResult, LeftRow, Leftovers, MachineItem, 
 from tender.extract.left_rows import (
     LOST_ROW,
     UNREAD_TABLE,
+    WITH_WORK,
     distinct_cells,
     left_row,
     lost_in_table,
@@ -150,6 +151,12 @@ class _Table(BaseModel):
     is_requirement: bool = False
     #: Графа изделия в таблице с параметрами, где каждая строка — своё изделие.
     product_index: int | None = None
+    #: Графы работ, когда таблица начинается с объекта: «Объект | Перечень работ | Ед. | Кол-во».
+    job_roles: dict[str, int] = Field(default_factory=dict)
+    #: Графы материалов в такой таблице.
+    supply_roles: dict[str, int] = Field(default_factory=dict)
+    #: Строки, в которых ячейка работы объединена с ячейкой выше.
+    merged_jobs: set[int] = Field(default_factory=set)
     #: 1-based номер первой строки данных внутри ``table.rows`` документа.
     first_row_index: int = 1
 
@@ -279,6 +286,60 @@ def _is_purpose_header(header: str) -> bool:
     return _match_role(header, ("област",)) and _match_role(header, ("применен",))
 
 
+#: Графа с названиями работ и графа с материалами для них.
+_JOB_COLUMN_RE = re.compile(r"(?:перечень|наименование|вид|виды|состав|описание)\s+(?:[а-я-]+\s+){0,2}работ(?![а-я])")
+_SUPPLY_COLUMN_RE = re.compile(r"(?:материал|оборудовани)[а-я]*")
+
+
+def _own_amount(header: list[str], column: int) -> dict[str, int]:
+    """Графы единицы и количества сразу справа от названия; без количества — пусто."""
+    roles = {"name": column}
+    for index in range(column + 1, len(header)):
+        if header[index] == header[column]:  # объединённая ячейка шапки
+            continue
+        if _is_unit_header(header[index]) and "unit" not in roles:
+            roles["unit"] = index
+        elif _is_qty_header(header[index]):
+            return {**roles, "qty": index}
+        else:
+            break
+    return {}
+
+
+def _job_columns(header: list[str], roles: dict[str, int]) -> tuple[dict[str, int], dict[str, int]]:
+    """Графы работ и материалов таблицы, первая графа которой называет объект.
+
+    В таблице «Наименование объекта | Перечень работ | Ед. | Кол-во | Материалы | Ед. | Кол-во»
+    название объекта общее на все строки, а сами работы стоят в своей графе.
+    """
+    if "name" not in roles:
+        return {}, {}
+    texts = [norm_text(cell) for cell in header]
+    named = texts[roles["name"]]
+    if _JOB_COLUMN_RE.search(named) or _SUPPLY_COLUMN_RE.search(named):
+        return {}, {}
+    jobs: dict[str, int] = {}
+    supply: dict[str, int] = {}
+    for index, text in enumerate(texts):
+        if index <= roles["name"] or text == named:
+            continue
+        if not jobs and _JOB_COLUMN_RE.search(text):
+            jobs = _own_amount(header, index)
+        elif jobs and not supply and _SUPPLY_COLUMN_RE.search(text):
+            supply = _own_amount(header, index)
+    return jobs, supply
+
+
+def _merged_above(table: Table, column: int, start: int) -> set[int]:
+    """Номера строк данных, где ячейка графы — продолжение ячейки предыдущей строки."""
+    cells = [row.cells[column]._tc if column < len(row.cells) else None for row in table.rows]
+    return {
+        index - start
+        for index in range(start + 1, len(cells))
+        if cells[index] is not None and cells[index] is cells[index - 1]
+    }
+
+
 def _is_requirement_header(header: list[str]) -> bool:
     """Таблица требований: в заголовке есть «требуемое значение» или «наименование параметра»."""
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
@@ -406,6 +467,7 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     roles = _REQUIREMENT_ROLES if is_requirement else _assign_roles(header)
     if product_index is not None and not is_requirement:
         roles["name"] = product_index
+    jobs, supply = ({}, {}) if is_requirement else _job_columns(header, roles)
     return _Table(
         number=number,
         heading=heading,
@@ -413,6 +475,9 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
         roles=roles,
         is_requirement=is_requirement,
         product_index=product_index,
+        job_roles=jobs,
+        supply_roles=supply,
+        merged_jobs=_merged_above(table, jobs["name"], data_start) if jobs else set(),
         first_row_index=data_start + 1,
     )
 
@@ -1132,6 +1197,10 @@ def extract(
             machines.extend(table_machines)
             continue
 
+        if table.job_roles:
+            works.extend(_object_works(doc, table))
+            continue
+
         if "qty" not in table.roles:
             continue
 
@@ -1187,6 +1256,45 @@ def extract(
     )
 
 
+def _object_works(doc: DocumentRecord, table: _Table) -> list[WorkItem]:
+    """Работы таблицы, которая начинается с объекта: у каждой своё название и объём."""
+    jobs = table.model_copy(update={"roles": table.job_roles})
+    works: list[WorkItem] = []
+    objects = {_flatten(_cell_at(cells, table.roles["name"])) for cells in table.rows}
+    for offset, cells in enumerate(table.rows):
+        name = _flatten(_cell_at(cells, table.job_roles["name"]))
+        whole = _flatten(_cell_at(cells, table.roles["name"]))
+        if offset in table.merged_jobs or not any(char.isalpha() for char in name):
+            continue
+        if len(set(filter(None, cells))) == 1:  # заголовок на всю ширину
+            continue
+        found = _works_from_row(doc, jobs, table.first_row_index + offset, cells, name)
+        for work in found:
+            # Объект, общий на всю таблицу, ничего не уточняет.
+            work.note = f"объект: {snippet(whole)}" if whole and len(objects) > 1 else None
+        works.extend(found)
+    return works
+
+
+def _object_supply(doc: DocumentRecord, table: _Table) -> list[LeftRow]:
+    """Материалы, записанные рядом с работами: в перечень не идут, но и не пропадают."""
+    rows: list[LeftRow] = []
+    for offset, cells in enumerate(table.rows):
+        parts = [_flatten(_cell_at(cells, table.supply_roles.get(role))) for role in ("name", "unit", "qty")]
+        if any(char.isalpha() for char in parts[0]) and len(set(filter(None, cells))) > 1:
+            row = left_row(
+                [part for part in parts if part],
+                WITH_WORK,
+                file=doc.path,
+                table=table.number,
+                row=table.first_row_index + offset,
+            )
+            # Подпись называет работы, поэтому на вид строки она не влияет.
+            row.table_title = (table.heading or "")[:_SECTION_LIMIT]
+            rows.append(row)
+    return rows
+
+
 def _left_rows(
     doc: DocumentRecord, tables: list[_Table], done: set[tuple[int | None, int | None]]
 ) -> list[LeftRow]:
@@ -1197,6 +1305,9 @@ def _left_rows(
     rows: list[LeftRow] = []
     for table in tables:
         if table.is_requirement:
+            continue
+        if table.job_roles:
+            rows.extend(_object_supply(doc, table) if table.supply_roles else [])
             continue
         read = {"name", "qty"} <= table.roles.keys()
         for offset, cells in enumerate(table.rows):

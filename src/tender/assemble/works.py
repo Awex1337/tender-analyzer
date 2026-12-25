@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from math import isclose
 
 from tender.assemble.cleanup import (
     REASON_HEADING,
@@ -65,6 +66,17 @@ _STEM = 5
 #: Доля общих слов, с которой названия работ считаются одинаковыми.
 _SAME_SHARE = 0.8
 _MIN_COMMON = 2
+
+#: Сравнение сметы с ведомостью: основа слова, доля общих слов при обычном объёме и объём,
+#: который случайно не совпадает.
+_ROOT = 4
+_SHORT_SHARE = 0.5
+_RARE_AMOUNT = 20
+#: Начала слов, которые о самой работе ничего не говорят: «Монтаж …», «Установка …».
+_ANY_WORK = frozenset({"монт", "смон", "демо", "разб", "уста", "устр", "прок", "укла"})
+_LETTERS_RE = re.compile(r"[а-я]{4,}")
+_TIMES_RE = re.compile(r"(\d+)\s+(.+)")
+_MEASURES = frozenset({"м", "м2", "м3", "т", "кг", "л", "км", "га"})
 
 
 _ALSO_SUPPLY = "строка осталась и в материалах"
@@ -208,6 +220,9 @@ def _work_position(work: WorkItem) -> Position:
     own = name_kind(work.name)
     if kind in (None, JobKind.BUILD, JobKind.MACHINE):
         kind = own or JobKind.BUILD
+    if work.code:
+        # Вид работы из сметы определён по шифру расценки, название бывает названием изделия.
+        kind = next((kind for kind in JobKind if kind.value == work.kind), kind)
     source = SourceRef(
         file=work.file,
         sheet=work.sheet,
@@ -221,7 +236,7 @@ def _work_position(work: WorkItem) -> Position:
         unit=work.unit,
         quantity=work.quantity,
         section=work.section,
-        note=f"количества в ячейке: {work.mixed}" if work.mixed else None,
+        note=_add_note(work.note, f"количества в ячейке: {work.mixed}") if work.mixed else work.note,
         flags=[QTY_MIXED] if work.mixed else [],
         sources=[source] if work.file else [],
     )
@@ -231,11 +246,12 @@ def _work_position(work: WorkItem) -> Position:
 def _machine_position(machine: MachineItem) -> Position:
     """Строка таблицы машин как позиция перечня."""
     source = SourceRef(
-        file=machine.file, page=machine.page, table=machine.table, row=machine.row, snippet=machine.snippet
+        file=machine.file, sheet=machine.sheet, page=machine.page, table=machine.table, row=machine.row, snippet=machine.snippet
     )
     position = Position(
         name=machine.name,
         mark=machine.mark,
+        unit=machine.unit,
         quantity=machine.quantity,
         note=machine.purpose,
         sources=[source] if machine.file else [],
@@ -263,8 +279,12 @@ def _fold_plain(jobs: list[Position]) -> list[Position]:
     return result
 
 
-def _mark_repeats(jobs: list[Position]) -> None:
-    """Пометить работы, похожие на работу другого документа, и написать, где она стоит."""
+def _mark_repeats(jobs: list[Position], estimates: set[str]) -> None:
+    """Пометить работы, похожие на работу другого документа, и написать, где она стоит.
+
+    Пары «смета и другой документ» здесь пропускаются: см. :func:`_mark_estimate_repeats`.
+    """
+    priced = [bool(job.sources) and job.sources[0].file in estimates for job in jobs]
     by_word: dict[str, list[int]] = defaultdict(list)
     words = [_words(job) for job in jobs]
     for number, job in enumerate(jobs):
@@ -273,7 +293,11 @@ def _mark_repeats(jobs: list[Position]) -> None:
             for other in by_word[word]:
                 common[other] += 1
         twin = next(
-            (jobs[other] for other in sorted(common) if _is_repeat(job, jobs[other], words[number], words[other])),
+            (
+                jobs[other]
+                for other in sorted(common)
+                if priced[number] == priced[other] and _is_repeat(job, jobs[other], words[number], words[other])
+            ),
             None,
         )
         if twin is not None:
@@ -282,6 +306,73 @@ def _mark_repeats(jobs: list[Position]) -> None:
             job.note = _add_note(job.note, f"похожая строка: {place}")
         for word in words[number]:
             by_word[word].append(number)
+
+
+def _base_amount(job: Position) -> tuple[float, str] | None:
+    """Количество в простых единицах: «3,5 × 100 м» — это 350 м.
+
+    Штучные единицы («шт», «кабель», «испытание») считаются одной: в ведомости и в смете
+    одну и ту же работу меряют разными словами.
+    """
+    if not job.quantity:
+        return None
+    match = _TIMES_RE.fullmatch(job.unit or "")
+    times, unit = (int(match[1]), match[2]) if match else (1, job.unit or "")
+    return job.quantity * times, unit if unit in _MEASURES else ""
+
+
+def _in_estimate_too(job: Position, other: Position) -> bool:
+    """Похожа ли работа сметы на работу из другого документа.
+
+    Название расценки в смете своё, поэтому сходства слов мало: должен совпасть и объём.
+    """
+    if job.group != other.group or not other.sources:
+        return False
+    ours, theirs = _base_amount(job), _base_amount(other)
+    if ours is None or theirs is None or ours[1] != theirs[1] or not isclose(ours[0], theirs[0], rel_tol=0.01):
+        return False
+    first = _first_root(job)
+    if first == _first_root(other) and first not in _ANY_WORK and name_kind(job.name) is not None:
+        return True  # «Фазировка линии» и «Фазировка кабеля»: первое слово и есть работа
+    words, others = _roots(job), _roots(other)
+    common = len(words & others)
+    if common < _MIN_COMMON:
+        return False
+    # Объём вроде 62,4 м3 случайно не совпадает, а «2 шт» встречается на каждом шагу.
+    rare = ours[0] >= _RARE_AMOUNT or ours[0] != int(ours[0])
+    return rare or common >= _SHORT_SHARE * min(len(words), len(others))
+
+
+def _roots(position: Position) -> frozenset[str]:
+    return frozenset(word[:_ROOT] for word in _LETTERS_RE.findall(norm_text(position.name)))
+
+
+def _first_root(position: Position) -> str:
+    match = _LETTERS_RE.search(norm_text(position.name))
+    return match[0][:_ROOT] if match else ""
+
+
+def _likeness(job: Position, other: Position) -> tuple[bool, float]:
+    """Насколько похожи названия: совпало ли первое слово и какая доля слов общая."""
+    words, others = _roots(job), _roots(other)
+    share = len(words & others) / max(len(words | others), 1)
+    return _first_root(job) == _first_root(other), share
+
+
+def _mark_estimate_repeats(jobs: list[Position], estimates: set[str]) -> None:
+    """Пометить работы сметы, которые уже стоят в ведомости или другом документе."""
+    rest = [job for job in jobs if job.sources and job.sources[0].file not in estimates]
+    for job in jobs:
+        if not job.sources or job.sources[0].file not in estimates or MAYBE_REPEAT in job.flags:
+            continue
+        words = _words(job)
+        twins = [
+            other for other in rest if _in_estimate_too(job, other) or _is_repeat(job, other, words, _words(other))
+        ]
+        if twins:
+            twin = max(twins, key=lambda other: _likeness(job, other))
+            job.flags.append(MAYBE_REPEAT)
+            job.note = _add_note(job.note, f"похожая строка: {twin.name}, {source_place(twin.sources[0])}")
 
 
 def _is_repeat(job: Position, other: Position, words: frozenset[str], others: frozenset[str]) -> bool:
@@ -329,5 +420,7 @@ def job_list(
     jobs = _fold_plain(jobs)
     order = {kind.value: number for number, kind in enumerate(_ORDER)}
     jobs.sort(key=lambda job: order[job.group])
-    _mark_repeats(jobs)
+    estimates = {work.file for work in works if work.code}
+    _mark_repeats(jobs, estimates)
+    _mark_estimate_repeats(jobs, estimates)
     return jobs

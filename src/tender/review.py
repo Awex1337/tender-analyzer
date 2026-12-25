@@ -61,6 +61,7 @@ FLAG_TEXTS: dict[str, str] = {
     "product_parts": "входит в состав шкафа или терминала",
     "requirements_only": "из таблицы требований, количества в ней нет",
     "maybe_repeat": "возможно, повтор",
+    "estimate_supply": "из сметы",
     "kind_llm": "вид строки от модели",
 }
 QTY_CONFLICT_TEXT = "количества в документах расходятся"

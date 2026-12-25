@@ -51,6 +51,7 @@ class WorkItem(BaseModel):
 
     ``kind`` — вид работы по подписи таблицы: значение :class:`~tender.work_words.JobKind`.
     ``mixed`` — текст ячейки с несколькими количествами, которые не удалось разделить.
+    ``code`` — шифр расценки; он есть только у работ из сметы, и вид такой работы уже определён.
     """
 
     name: str
@@ -65,6 +66,8 @@ class WorkItem(BaseModel):
     kind: str | None = None
     snippet: str | None = None
     mixed: str | None = None
+    code: str | None = None
+    note: str | None = None
     materials_ref: list[int] = Field(default_factory=list)
 
 
@@ -74,8 +77,10 @@ class MachineItem(BaseModel):
     name: str
     mark: str | None = None
     quantity: float | None = None
+    unit: str | None = None
     purpose: str | None = None
     file: str = ""
+    sheet: str | None = None
     page: int | None = None
     table: int | None = None
     row: int | None = None

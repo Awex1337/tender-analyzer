@@ -120,7 +120,8 @@ def test_doubtful_files() -> None:
         record("з.pdf", checked=True),
         record("и.pdf", duplicate_of="а.pdf", duplicate_reason="same_hash"),
         record("к.dwg"),
-        record("л.pdf", DocType.ESTIMATE),
+        record("л.pdf", DocType.ESTIMATE, jobs_only=True, relevant=True),
+        record("н.xlsx", DocType.ESTIMATE, section="estimate", jobs_only=True, relevant=True),
         record("м.pdf", section, section="access", other_table_pages=[7, 8]),
     )
     doubts = {path: item.doubt for path, item in files.items() if item.doubt}
@@ -128,6 +129,6 @@ def test_doubtful_files() -> None:
     assert doubts["м.pdf"].endswith("стр. 7–8")
     assert "не найдено" in doubts["в.pdf"] and "не читается" in doubts["г.pdf"]
     assert files["е.pdf"].search == "Ищем только работы и машины"
-    assert "сметы пока не читаются" in files["л.pdf"].search
+    assert files["л.pdf"].search == files["н.xlsx"].search == "Ищем только работы и машины"
     assert files["ж.pdf"].label == "Инженерные сети: отопление, вентиляция, тепловые сети"
     assert files["и.pdf"].search == ""

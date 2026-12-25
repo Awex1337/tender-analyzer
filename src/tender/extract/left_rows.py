@@ -27,6 +27,7 @@ __all__ = [
     "NOT_SPEC",
     "OUTSIDE",
     "UNREAD_TABLE",
+    "WITH_WORK",
     "SheetAccount",
     "TableUse",
     "distinct_cells",
@@ -39,6 +40,7 @@ LOST_ROW = "в строке не нашлось названия"
 OUTSIDE = "таблица прочитана, а эта строка в неё не попала"
 UNREAD_TABLE = "таблица не прочитана"
 NOT_SPEC = "таблица не похожа на спецификацию"
+WITH_WORK = "материал записан рядом с работой, в перечень он не взят"
 
 #: Почему лист попал в список непрочитанных.
 _NO_PAGE = "лист не прочитан"
@@ -113,7 +115,7 @@ def left_row(cells: list[str], reason: str, title: str = "", **place: Any) -> Le
         text=snippet(_SEP.join(cell for cell in cells if cell.strip())),
         reason=reason,
         table_title=title,
-        table_read=reason in (LOST_ROW, OUTSIDE),
+        table_read=reason in (LOST_ROW, OUTSIDE, WITH_WORK),
         supply=not (is_foreign_title(title) or _WORK_NAME_RE.match(_name(cells))),
         **place,
     )

@@ -130,11 +130,12 @@ def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Invent
             # Тип задан человеком: документ читается целиком, а не по найденным страницам.
             record.spec_pages = []
             record.other_table_pages = []
-            record.jobs_only = False
+            # В смете ищутся только работы, даже если смету указал человек.
+            record.jobs_only = override.doc_type is DocType.ESTIMATE
             record.section = override.section
             record.doc_type = override.doc_type
             record.doc_type_reason = "исправлено вручную"
-            record.relevant = is_relevant(record.doc_type) and (
+            record.relevant = (is_relevant(record.doc_type) or record.jobs_only) and (
                 record.duplicate_of is None and usable
             )
 

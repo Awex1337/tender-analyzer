@@ -62,6 +62,12 @@ __all__ = [
     "table_positions",
 ]
 
+# Лист не больше А4 — текстовая часть, в пунктах с запасом на поля сканера.
+_TEXT_SHEET_MAX = 900.0
+
+# Шифр текстовой части, спецификации или ведомости: «….ТЧ», «….СО2», «….ВОР».
+_TEXT_CODE_RE = re.compile(r"[.\-/](?:ТЧ|СО|С|ВОР|ВР|ВМ)\d*$")
+
 #: Уверенность позиции в разобранной таблице с ролями name и qty.
 _CONFIDENCE_CLEAN = 0.6
 
@@ -290,6 +296,7 @@ class TableContext:
         sheet_code: Шифр листа или ``''``.
         sheet_title: Название листа или ``''``.
         ocr: True, когда лист получен распознаванием.
+        drawing: True, когда лист — чертёж.
     """
 
     doc_path: str
@@ -298,6 +305,7 @@ class TableContext:
     sheet_code: str = ""
     sheet_title: str = ""
     ocr: bool = False
+    drawing: bool = False
 
 
 @dataclass(slots=True)
@@ -622,6 +630,7 @@ def _source_ref(
         sheet_code=ctx.sheet_code or None,
         sheet_title=ctx.sheet_title or None,
         ocr=ocr,
+        drawing=ctx.drawing,
     )
 
 
@@ -1273,6 +1282,13 @@ def page_text(page: PageData) -> str:
     return page.markdown or ""
 
 
+def _is_drawing(layout: PageLayout | None) -> bool:
+    """True, когда лист — чертёж: он больше А4, а шифр не относит его к тексту или спецификации."""
+    if layout is None or max(layout.width, layout.height) <= _TEXT_SHEET_MAX:
+        return False
+    return not _TEXT_CODE_RE.search(layout.sheet_code or "")
+
+
 def page_context(doc_path: str, page: PageData, table_no: int) -> TableContext:
     """Контекст таблицы страницы: документ, лист, номер таблицы, шифр и OCR."""
     layout = page.layout
@@ -1283,6 +1299,7 @@ def page_context(doc_path: str, page: PageData, table_no: int) -> TableContext:
         sheet_code=layout.sheet_code if layout is not None else None,
         sheet_title=layout.sheet_title if layout is not None else None,
         ocr=page.ocr,
+        drawing=_is_drawing(layout),
     )
 
 

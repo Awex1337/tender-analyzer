@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from tender.assemble.classify import classify_positions
 from tender.assemble.cleanup import clean_positions
+from tender.assemble.drawing_repeats import fold_drawing_repeats
 from tender.assemble.merge import build_positions, link_by_code, merge_documents, sum_within
 from tender.assemble.nodes import apply_nodes
 from tender.assemble.report import assemble_report
@@ -31,6 +32,7 @@ class AssembleSummary(BaseModel):
     raw: int = 0
     cleaned: int = 0
     after_nodes: int = 0
+    drawing_repeats: int = 0
     summed: int = 0
     items: int = 0
     positions: int = 0
@@ -63,7 +65,8 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
     after_nodes, rejected_nodes, details = apply_nodes(cleaned)
     rejected = [*rejected_cleanup, *rejected_nodes]
 
-    summed = sum_within(after_nodes, link_by_code(after_nodes))
+    unique, drawing_repeats = fold_drawing_repeats(after_nodes)
+    summed = sum_within(unique, link_by_code(unique))
     items = merge_documents(summed)
     result = [pos for item in items for pos in build_positions(item)]
     result = finish_units(result)
@@ -88,6 +91,7 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
         ("Прочитано", len(source)),
         ("После чистки", len(cleaned)),
         ("После узлов", len(after_nodes)),
+        ("После повторов на чертежах", len(unique)),
         ("После сложения", len(summed)),
         ("После объединения документов", len(items)),
         ("Позиций в результате", len(result)),
@@ -103,6 +107,7 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
         raw=len(source),
         cleaned=len(cleaned),
         after_nodes=len(after_nodes),
+        drawing_repeats=drawing_repeats,
         summed=len(summed),
         items=len(items),
         positions=len(result),

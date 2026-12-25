@@ -63,6 +63,8 @@ class SourceRef(BaseModel):
     sheet_code: str | None = None
     sheet_title: str | None = None
     ocr: bool = False
+    #: Лист чертежа, а не текстовой части или спецификации.
+    drawing: bool = False
 
 
 class Position(BaseModel):

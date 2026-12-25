@@ -54,7 +54,12 @@ def _run_ui(args: argparse.Namespace) -> int:
         print("Изменили настройки TENDER_* — создайте ярлык заново")
         return 0
 
-    return run_ui(port=args.port, open_browser=not args.no_browser)
+    return run_ui(
+        port=args.port,
+        open_browser=not args.no_browser,
+        network=args.network or args.new_password,
+        change_password=args.new_password,
+    )
 
 
 def add_commands(subcommands: _SubParsersAction) -> None:
@@ -83,6 +88,16 @@ def add_commands(subcommands: _SubParsersAction) -> None:
         "--no-browser",
         action="store_true",
         help="Не открывать страницу браузера.",
+    )
+    ui.add_argument(
+        "--network",
+        action="store_true",
+        help="Пускать с других компьютеров; вход по паролю, его покажет терминал.",
+    )
+    ui.add_argument(
+        "--new-password",
+        action="store_true",
+        help="То же, что --network, но с новым паролем; прежний перестанет действовать.",
     )
     ui.add_argument(
         "--install-shortcut",

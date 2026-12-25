@@ -1,7 +1,8 @@
 """Запуск Streamlit-приложения и воркера очереди одной командой.
 
-Сервер слушает только 127.0.0.1: с других компьютеров приложение недоступно,
-статистика использования не отправляется. При остановке убиваются оба
+Обычно сервер слушает только 127.0.0.1, и с других компьютеров приложение
+недоступно. Доступ из сети включается отдельно и всегда закрыт паролем.
+Статистика использования не отправляется. При остановке убиваются оба
 процесса, поэтому обработчики сигналов сначала запрещают сигналы, а затем
 выходят — второй сигнал не должен прервать блок ``finally``.
 """
@@ -22,9 +23,13 @@ from typing import Any
 import httpx
 
 from tender.jobs.queue import worker_alive
+from tender.ui.access import ensure_password, new_password
 
 #: Приложение, которое запускает Streamlit.
 APP_PATH = Path(__file__).with_name("app.py")
+
+#: Оно же, закрытое паролем, для доступа с других компьютеров.
+NETWORK_APP_PATH = Path(__file__).with_name("network_app.py")
 
 #: Порт Streamlit по умолчанию.
 DEFAULT_PORT = 8501
@@ -53,15 +58,21 @@ SHORTCUT_NAME = "tender-analyzer.desktop"
 TENDER_ENV_PREFIX = "TENDER_"
 
 
-def streamlit_command(port: int, headless: bool) -> list[str]:
-    """Команда запуска Streamlit: только локальный адрес, без статистики."""
+def streamlit_command(port: int, headless: bool, network: bool = False) -> list[str]:
+    """Команда запуска Streamlit без статистики.
+
+    Обычно сервер доступен только с этого компьютера. При ``network`` он
+    принимает подключения из сети, но запускается приложение с паролем.
+    """
     return [
         sys.executable,
         "-m",
         "streamlit",
         "run",
-        str(APP_PATH),
+        str(NETWORK_APP_PATH if network else APP_PATH),
         "--server.address",
+        "0.0.0.0" if network else "127.0.0.1",
+        "--browser.serverAddress",
         "127.0.0.1",
         "--server.port",
         str(port),
@@ -195,9 +206,19 @@ def _stop(signum: int, frame: FrameType | None) -> None:
     raise SystemExit(0)
 
 
+def _announce(password: str, port: int) -> None:
+    """Напечатать пароль и порт для настройки роутера."""
+    print("Программа открыта для других компьютеров.")
+    print(f"Пароль для входа: {password}")
+    print(f"Порт для роутера: {port}")
+    print("Чтобы закрыть доступ, нажмите Ctrl+C.", flush=True)
+
+
 def run_ui(
     port: int = DEFAULT_PORT,
     open_browser: bool = True,
+    network: bool = False,
+    change_password: bool = False,
     popen: Any = subprocess.Popen,
 ) -> int:
     """Запустить воркер и сервер; вернуть код завершения сервера.
@@ -205,21 +226,32 @@ def run_ui(
     Args:
         port: Локальный порт сервера.
         open_browser: Открывать ли страницу браузера.
+        network: Пускать ли с других компьютеров; вход тогда по паролю.
+        change_password: Заменить пароль новым; прежние входы закроются.
         popen: Фабрика процессов; в тестах подменяется на записывающую заглушку.
 
     Returns:
         Код завершения сервера Streamlit.
 
     Raises:
-        ValueError: Порт занят чужим процессом.
+        ValueError: Порт занят чужим процессом, программа уже запущена без
+            доступа из сети или файл пароля испорчен.
     """
     if port_busy(port):
+        if network:
+            raise ValueError(
+                f"порт {port} занят. Если программа уже открыта, закройте её окно "
+                "терминала и повторите команду"
+            )
         if already_running(port):
             print("Программа уже запущена, открываю страницу")
             if open_browser:
                 webbrowser.open(f"http://127.0.0.1:{port}")
             return 0
         raise ValueError(f"порт {port} занят, укажите другой: --port")
+
+    if network:
+        _announce(new_password() if change_password else ensure_password(), port)
 
     previous: dict[int, Any] = {}
     worker: subprocess.Popen[Any] | None = None
@@ -229,7 +261,7 @@ def run_ui(
             previous[sig] = signal.signal(sig, _stop)
         if not worker_alive():
             worker = popen(worker_command())
-        server = popen(streamlit_command(port, headless=not open_browser))
+        server = popen(streamlit_command(port, headless=not open_browser, network=network))
         return int(server.wait())
     finally:
         # Выход из finally без печати: терминал может быть уже закрыт.

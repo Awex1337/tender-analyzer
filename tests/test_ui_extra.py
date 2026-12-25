@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import tender
 import tender.edits as edits_mod
 import tender.ui.extra as extra_mod
 from tender.assemble import cleanup, nodes
+from tender.ingest.inventory import DocumentRecord, Inventory, save_inventory
 from tender.edits import (
     DELETED_REASON,
     AddedPosition,
@@ -370,3 +372,23 @@ def test_positions_link_opens_left_tab(data_dir: Path) -> None:
 
     assert not at.exception
     assert "**Проверить: 1**" in [item.value for item in at.markdown]
+
+
+def test_positions_remind_about_unchecked_files(data_dir: Path) -> None:
+    """Над перечнем стоит число непроверенных файлов; нажатие ведёт на «Документы»."""
+    work = _make_tender(data_dir)
+    _write_result(work, [_position("Кабель ВВГ")])
+    unknown = DocumentRecord(path="а.pdf", ext=".pdf", size=1, sha256="a")
+    save_inventory(
+        Inventory(tender=_SLUG, created_at=datetime.now(), documents=[unknown]), work / "inventory.json"
+    )
+    at = AppTest.from_file(_APP_FILE, default_timeout=30).run()
+    at.selectbox(key="slug").set_value(_SLUG).run()
+    at.button(key="screen-Перечень").click().run()
+
+    link = at.button(key="link-doubtful")
+    assert link.label.endswith(": 1")
+    link.click().run()
+
+    assert not at.exception
+    assert at.button(key="doubt-checked-0")

@@ -736,3 +736,49 @@ def test_merged_header_cells_give_one_role(tmp_path: Path) -> None:
     assert position.name == "Шкаф ШЭ"
     assert position.unit == norm_unit("шт")
     assert position.quantity == 2
+
+
+def _works(tmp_path: Path, name: str, unit: str, quantity: str):
+    document = Document()
+    table = document.add_table(rows=2, cols=4)
+    for cell, text in zip(table.rows[0].cells, ("№", "Наименование", "Ед. изм.", "Кол-во")):
+        cell.text = text
+    for cell, text in zip(table.rows[1].cells, ("1", name, unit, quantity)):
+        cell.text = text
+    path = tmp_path / "works.docx"
+    document.save(path)
+    result = extract(make_doc("files/works.docx"), path)
+    assert result.positions == []
+    return [(work.name, work.quantity, work.unit, work.mixed) for work in result.works]
+
+
+def test_each_quantity_gives_its_own_work(tmp_path: Path) -> None:
+    """Несколько количеств в ячейке — несколько работ с общим началом названия."""
+    works = _works(tmp_path, "Прокладка шнура в т.ч.:\n- в лотке\n- в трубе", "м\n\nм", "80\n\n632")
+    assert works == [
+        ("Прокладка шнура в т.ч. в лотке", 80, "м", None),
+        ("Прокладка шнура в т.ч. в трубе", 632, "м", None),
+    ]
+    assert _works(tmp_path, "Монтаж полки\nМонтаж рейки", "шт", "2\n5") == [
+        ("Монтаж полки", 2, "шт", None),
+        ("Монтаж рейки", 5, "шт", None),
+    ]
+
+
+@pytest.mark.parametrize("name", ["Прокладка шнура", "Прокладка шнура в лотке\nи в трубе"])
+def test_unmatched_quantities_are_kept_as_text(tmp_path: Path, name: str) -> None:
+    """Числа, которым не нашлось названий, не угадываются и не пропадают."""
+    assert _works(tmp_path, name, "м", "80\n632") == [(" ".join(name.split()), None, "м", "80 / 632")]
+
+
+@pytest.mark.parametrize("name", ["Прокладка резиновая", "Монтажная пена"])
+def test_goods_like_work_stay_positions(tmp_path: Path, name: str) -> None:
+    """Прокладка-изделие и монтажная пена — материалы."""
+    document = Document()
+    table = document.add_table(rows=2, cols=3)
+    for row, texts in zip(table.rows, (("Наименование", "Ед. изм.", "Кол-во"), (name, "шт", "4"))):
+        for cell, text in zip(row.cells, texts):
+            cell.text = text
+    document.save(tmp_path / "goods.docx")
+    result = extract(make_doc("files/goods.docx"), tmp_path / "goods.docx")
+    assert [position.name for position in result.positions] == [name]

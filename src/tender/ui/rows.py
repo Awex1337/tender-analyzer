@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import Enum
 
 from tender.edits import Edits, RowEdit, applied, row_order
 from tender.normalize import norm_text
-from tender.review import name_with_mark, needs_check
-from tender.schema import Position
+from tender.review import job_kind, name_with_mark, needs_check
+from tender.schema import Category, Position, is_supply
 
 __all__ = [
+    "Part",
     "Row",
     "build_rows",
     "filter_rows",
+    "part_rows",
+    "row_group",
     "row_color",
     "row_mark",
     "parse_quantity",
@@ -38,6 +42,20 @@ BAD_QUANTITY = "Количество должно быть числом"
 
 # Допустимое написание числа: цифры и необязательная дробная часть через точку.
 QUANTITY_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+class Part(str, Enum):
+    """Часть перечня: поставка, работы и машины правятся и считаются отдельно."""
+
+    SUPPLY = "Оборудование и материалы"
+    WORKS = "Работы"
+    MACHINES = "Машины"
+
+    def holds(self, position: Position) -> bool:
+        """True, если строка относится к этой части."""
+        if self is Part.SUPPLY:
+            return is_supply(position)
+        return position.category is (Category.WORK if self is Part.WORKS else Category.MACHINE)
 
 
 @dataclass(slots=True)
@@ -89,6 +107,16 @@ def build_rows(positions: list[Position], edits: Edits) -> list[Row]:
     return rows
 
 
+def part_rows(rows: list[Row], part: Part) -> list[Row]:
+    """Строки одной части перечня в прежнем порядке."""
+    return [row for row in rows if part.holds(row.position)]
+
+
+def row_group(position: Position) -> str:
+    """Группа строки: раздел документа у поставки, вид у работы и машины."""
+    return position.group or "" if is_supply(position) else job_kind(position)
+
+
 def _matches_text(position: Position, text: str) -> bool:
     """Поиск без учёта регистра и лишних пробелов по наименованию и примечанию."""
     needle = norm_text(text)
@@ -116,7 +144,7 @@ def filter_rows(
             continue
         if category is not None and row.position.category != category:
             continue
-        if group is not None and row.position.group != group:
+        if group is not None and row_group(row.position) != group:
             continue
         if not _matches_text(row.position, text):
             continue

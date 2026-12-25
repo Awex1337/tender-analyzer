@@ -123,7 +123,8 @@ def test_work_without_formula_gives_no_position(tmp_path: Path) -> None:
     assert result.hard_cells == []
     assert len(result.works) == 1
     assert result.works[0].name == "Установка клемм"
-    assert result.works[0].unit == "шт"
+    # Множитель единицы остаётся: 4,55 здесь — это сотни.
+    assert result.works[0].unit == "100 шт"
     assert result.works[0].quantity == 4.55
     assert result.works[0].sheet == "ОПУ"
     assert result.works[0].section == SECTION

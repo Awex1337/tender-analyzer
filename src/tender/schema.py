@@ -30,6 +30,8 @@ Flag: TypeAlias = Literal[
     "existing_scheme",
     "product_parts",
     "requirements_only",
+    "maybe_repeat",
+    "kind_llm",
 ]
 
 #: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.
@@ -42,6 +44,10 @@ EXISTING_SCHEME: Flag = "existing_scheme"
 PRODUCT_PARTS: Flag = "product_parts"
 #: A product from a requirements table that has no quantity column.
 REQUIREMENTS_ONLY: Flag = "requirements_only"
+#: Работа, похожая на работу из другого документа: цену нельзя посчитать дважды.
+MAYBE_REPEAT: Flag = "maybe_repeat"
+#: Вид строки (работа, машина или поставка) определила модель.
+KIND_LLM: Flag = "kind_llm"
 
 
 class Category(str, Enum):
@@ -49,6 +55,16 @@ class Category(str, Enum):
 
     EQUIPMENT = "equipment"
     MATERIAL = "material"
+    # Не поставка: отдельные части того же перечня.
+    WORK = "work"
+    MACHINE = "machine"
+
+
+#: Категории, которые оборудованием и материалами не являются.
+JOB_CATEGORIES = frozenset({Category.WORK, Category.MACHINE})
+
+#: Категории поставки в порядке показа.
+SUPPLY_CATEGORIES = (Category.EQUIPMENT, Category.MATERIAL)
 
 
 class SourceRef(BaseModel):
@@ -97,6 +113,11 @@ class Position(BaseModel):
         if unknown:
             raise ValueError(f"unknown flags: {', '.join(unknown)}")
         return value
+
+
+def is_supply(position: Position) -> bool:
+    """True для оборудования и материалов, False для работ и машин."""
+    return position.category not in JOB_CATEGORIES
 
 
 class PositionList(BaseModel):

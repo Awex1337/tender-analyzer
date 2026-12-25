@@ -29,6 +29,7 @@ from tender.ui.rows import format_quantity, in_file, matches, matches_position
 from tender.ui.search import file_box, search_box
 from tender.ui.state import set_error
 from tender.ui.style import muted, page_title
+from tender.ui.tabs import remembered_tabs
 
 __all__ = ["compare", "render"]
 
@@ -49,9 +50,6 @@ _OPEN = "Документ"
 
 # Высота строки: длинное название видно в две строки.
 _ROW_HEIGHT = 66
-
-# Номер открытой вкладки расхождений.
-_OPENED_TAB = "quality-tab"
 
 
 def _percent(value: float) -> str:
@@ -336,10 +334,7 @@ def _tabs(report: EvalReport) -> list[st.delta_generator.DeltaGenerator]:
         f"Лишнее: {len(report.extras)}",
         f"Не совпало количество: {len(report.quantity_mismatches)}",
     ]
-    number = st.session_state.get(_OPENED_TAB, 0)
-    tabs = st.tabs(labels, default=labels[number], key="quality-tabs", on_change="rerun")
-    st.session_state[_OPENED_TAB] = next((i for i, tab in enumerate(tabs) if tab.open), 0)
-    return tabs
+    return remembered_tabs(labels, "quality-tabs")
 
 
 def _tab_text(text: str, shown: int, total: int) -> None:

@@ -15,6 +15,7 @@ from .data import (
     PartAnswer,
     Probe,
     ProbeTender,
+    Row,
     TenderAnswers,
     Truth,
     TwinAnswer,

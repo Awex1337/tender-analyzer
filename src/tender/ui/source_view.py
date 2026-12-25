@@ -11,7 +11,7 @@ import streamlit as st
 from tender.config import work_dir
 from tender.preview import document_path, docx_table, pdf_page, xlsx_rows
 from tender.review import source_place
-from tender.schema import Position
+from tender.schema import Position, SourceRef
 from tender.ui.style import muted
 
 __all__ = ["render_source"]
@@ -76,6 +76,12 @@ def _show_source(wd: Path, source: object, scanned: bool) -> None:
             st.warning(f"Не удалось открыть документ: {error}")
 
 
+def _tab_label(number: int, source: SourceRef) -> str:
+    """Подпись источника: в одном файле позиция бывает на нескольких листах."""
+    page = f", с. {source.page}" if source.page is not None else ""
+    return f"{number}. {Path(source.file).name}{page}"
+
+
 def render_source(slug: str, position: Position) -> None:
     """Показать место в документе, откуда взята позиция ``position``.
 
@@ -93,7 +99,7 @@ def render_source(slug: str, position: Position) -> None:
         _show_source(wd, position.sources[0], scanned)
     else:
         tabs = st.tabs(
-            [f"{i}. {Path(src.file).name}" for i, src in enumerate(position.sources, 1)]
+            [_tab_label(i, src) for i, src in enumerate(position.sources, 1)]
         )
         for tab, src in zip(tabs, position.sources):
             with tab:

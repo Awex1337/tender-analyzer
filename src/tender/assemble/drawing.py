@@ -17,7 +17,9 @@ def _noted_rows(result, check, src, other):
     Раньше чертёж читался по-другому, и номер строки мог измениться. Тогда строка узнаётся
     по листу, количеству, единице и названию: оно записано в начале ссылки на книгу.
     """
-    exact = [p for p in result if src in p.sources]
+    # В старых замечаниях нет пометки «лист чертежа», поэтому она не сравнивается.
+    same = [src.model_copy(update={"drawing": value}) for value in (False, True)]
+    exact = [p for p in result if any(source in p.sources for source in same)]
     if exact or "original" not in check:
         return exact
     return [

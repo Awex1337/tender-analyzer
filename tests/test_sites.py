@@ -310,3 +310,16 @@ def test_same_file_for_two_sites_is_read_twice(tmp_path: Path) -> None:
     documents = build_inventory(raw, tmp_path / "work", "t").documents
     kept = [Path(record.path).parent.name for record in documents if record.duplicate_of is None]
     assert sorted(kept) == sorted([_A, _B])
+
+
+def test_estimate_of_another_site_is_not_a_repeat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Смета одного объекта повторяет ведомость своего объекта, а не чужого."""
+    name = "Прокладка кабеля в траншее"
+    works = [
+        WorkItem(name=name, unit="м", quantity=50, file="1.pdf", table=1, row=1, section=_A),
+        WorkItem(name=name, unit="м", quantity=50, file="2.xlsx", row=1, section=_B, code="01-1", kind="монтаж"),
+        WorkItem(name=name, unit="м", quantity=50, file="3.xlsx", row=1, section=_A, code="01-1", kind="монтаж"),
+    ]
+    _, result = _assemble(tmp_path, monkeypatch, [_row(name="Насос")], works)
+    found = {p.sources[0].file: "maybe_repeat" in p.flags for p in result if p.category is Category.WORK}
+    assert found == {"1.pdf": False, "2.xlsx": False, "3.xlsx": True}

@@ -329,7 +329,7 @@ def _in_estimate_too(job: Position, other: Position) -> bool:
 
     Название расценки в смете своё, поэтому сходства слов мало: должен совпасть и объём.
     """
-    if job.group != other.group or not other.sources:
+    if job.group != other.group or not other.sources or differ(job.site, other.site):
         return False
     ours, theirs = _base_amount(job), _base_amount(other)
     if ours is None or theirs is None or ours[1] != theirs[1] or not isclose(ours[0], theirs[0], rel_tol=0.01):

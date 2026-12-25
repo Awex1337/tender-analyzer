@@ -221,3 +221,101 @@ def test_inventory_reads_estimates_for_jobs(tmp_path: Path) -> None:
     assert estimate.doc_type is DocType.ESTIMATE and estimate.jobs_only and estimate.relevant
     assert not found["Письмо.docx"].relevant
     assert all(is_supported(DocType.ESTIMATE, ext) for ext in (".pdf", ".docx", ".xlsx"))
+
+
+def _reasons(result: ExtractResult) -> list[tuple[str, str]]:
+    """Что попало в «Не разобрано»: текст строки и причина."""
+    return [(row.text, row.reason) for row in result.leftovers.rows]
+
+
+@pytest.mark.parametrize("cost", ["ОТ", "ЭМ", "М", "в т.ч. ОТм", "Затраты труда рабочих", "ОТ (ЗП)"])
+@pytest.mark.parametrize("number", ["1", ""])
+def test_cost_on_next_page_is_not_a_name(tmp_path: Path, cost: str, number: str) -> None:
+    """Страница кончилась позицией: строка затрат со следующей не портит ни шифр, ни название."""
+    widths = [35.0, 110.0, 200.0, 50.0, 50.0, 50.0]
+
+    def first(c, font: str) -> None:
+        draw_table(c, font, 40, 800, widths, [_HEADER, ["1", "2", "3", "4", "5", "6"], _SHELF])
+
+    def second(c, font: str) -> None:
+        draw_table(c, font, 40, 800, widths, [["", number, cost, "", "", "7"], ["", "", "Всего по позиции", "", "", "9"]])
+
+    result = _read(make_pdf_cyr(tmp_path / "а.pdf", [first, second]))
+    assert _works(result) == [("Полка настенная на готовом основании", "100 шт", 0.2)]
+    assert result.works[0].code == _SHELF[1]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ["2", "ФСБЦ-02.1.01.01-0001", "Полка стальная", "шт", "2,5 (расчёт)", "9"],
+        ["", "01.7.01.01-0001", "Полка стальная", "кг", "по факту", "9"],
+        ["", "", "Полка стальная", "шт", "2", "9"],
+        ["п.7", "", "Полка стальная", "шт", "2", "9"],
+        ["2", "", "Полка стальная", "шт", "по факту", "9"],
+        ["", "91.01.01-001", "Полка стальная", "маш.-ч", "по факту", "9"],
+    ],
+)
+@pytest.mark.parametrize("place", [1, 2])
+def test_unclear_row_is_shown(tmp_path: Path, row: list[str], place: int) -> None:
+    """Строка без шифра или без числа видна в «Не разобрано», где бы она ни стояла."""
+    rows = [_HEADER, _SHELF]
+    rows.insert(place, row)
+    result = _read(_book(tmp_path / "а.xlsx", rows))
+    assert len(result.works) == 1 and not result.positions and not result.machines
+    assert [("Полка стальная" in text, bool(reason)) for text, reason in _reasons(result)] == [(True, True)]
+    assert result.leftovers.rows[0].table_read
+
+
+def test_work_with_written_amount_keeps_it(tmp_path: Path) -> None:
+    """Расценка с количеством «по факту» остаётся работой, а запись видна в примечании."""
+    row = [*_SHELF[:4], "по факту", "10"]
+    work = _read(_book(tmp_path / "а.xlsx", [_HEADER, row])).works[0]
+    assert work.quantity is None and work.note.endswith("количество в смете: по факту")
+
+
+def test_costs_and_totals_are_not_shown(tmp_path: Path) -> None:
+    """Затраты труда, проценты и итоги строками перечня не бывают."""
+    rows = [
+        _HEADER,
+        _SHELF,
+        ["", "1", "ОТ", "", "", "10"],
+        ["", "", "Затраты труда рабочих", "чел.-ч", "3", ""],
+        ["", "Пр/1", "НР Полки", "%", "90", "5"],
+        ["", "", "Итого по разделу", "", "3", "5"],
+    ]
+    assert not _read(_book(tmp_path / "а.xlsx", rows)).leftovers.rows
+
+
+def test_small_number_from_excel(tmp_path: Path) -> None:
+    rows = [_HEADER, _SHELF, ["", "01.7.01.01-0001", "Лак", "т", 0.0000051, "9"]]
+    assert _read(_book(tmp_path / "а.xlsx", rows)).positions[0].quantity == 0.0000051
+
+
+def test_plain_name_column(tmp_path: Path) -> None:
+    """Графа «Наименование»: смету узнают по шифрам расценок, строки до них не теряются."""
+    header = ["№", "Шифр", "Наименование", "Ед. изм.", "Кол-во", "Цена"]
+    result = _read(_book(tmp_path / "а.xlsx", [header, ["1", "", "Дюбель", "кг", "3", "9"], ["2", *_SHELF[1:]]]))
+    assert _works(result) == [("Полка настенная на готовом основании", "100 шт", 0.2)]
+    assert ["Дюбель" in text for text, _ in _reasons(result)] == [True]
+
+
+def test_file_without_estimate_rows_is_shown(tmp_path: Path) -> None:
+    """Из файла не прочитано ничего: он виден, даже если заголовка сметы нет."""
+    header = ["№", "Шифр", "Наименование", "Ед. изм.", "Кол-во", "Цена"]
+    result = _read(_book(tmp_path / "а.xlsx", [header, ["1", "П-1", "Полка", "шт", "3", "9"]]))
+    assert not result.works and not result.positions
+    assert len(result.leftovers.sheets) == 1
+
+
+def test_unknown_header_with_codes_is_shown(tmp_path: Path) -> None:
+    """Графы не узнаны, но в строках стоят расценки: лист виден, даже если другой прочитан."""
+    path = _book(tmp_path / "а.xlsx", [_HEADER, _SHELF])
+    book = openpyxl.load_workbook(path)
+    sheet = book.create_sheet("Вторая")
+    sheet.append(["Поз.", "Норма", "Работа", "Объём"])
+    sheet.append(["1", "ГЭСН01-01-001-01", "Окраска стен", "4"])
+    book.save(path)
+    result = _read(path)
+    assert len(result.works) == 1
+    assert [item.sheet for item in result.leftovers.sheets] == ["Вторая"]

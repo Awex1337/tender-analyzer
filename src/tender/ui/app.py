@@ -48,7 +48,7 @@ def _menu(current: str) -> None:
 
 def main() -> None:
     """Собрать боковую панель и показать выбранный экран."""
-    st.set_page_config(page_title="Анализ тендеров", layout="wide")
+    st.set_page_config(page_title="Анализ тендеров", layout="wide", initial_sidebar_state=260)
     apply_style()
 
     titles = {info.slug: info.title for info in list_tenders()}

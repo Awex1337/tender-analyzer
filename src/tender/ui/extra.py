@@ -16,8 +16,10 @@ from tender.leftovers import view_leftovers
 from tender.review import first_source, name_with_mark, source_place, unit_or_dash
 from tender.schema import NodeDetail, Position, RejectedPosition
 from tender.ui.edit_store import change_edits
-from tender.ui.left_tab import TAB_LEFT, render_left
-from tender.ui.rows import format_quantity
+from tender.ui.left_tab import TAB_LEFT, left_files, render_left
+from tender.ui.places import OPEN_LABEL, first_place, open_column, open_labels, open_place
+from tender.ui.rows import format_quantity, in_file, matches, matches_position
+from tender.ui.search import file_box, search_box
 from tender.ui.style import count_text, muted, page_title
 from tender.workspace import work_dir
 
@@ -25,8 +27,11 @@ _REJECTED_FILE = "rejected.json"
 _NODE_DETAILS_FILE = "node_details.json"
 _RESULT_FILE = "result.json"
 
+# Какая вкладка открыта.
+_OPENED_TAB = "rejected-tab"
+
 # Заголовки колонок вкладок экрана.
-_NODE_COLUMNS = ["Узел", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
+_NODE_COLUMNS = ["Узел", "Документ", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
 
 
 _INTRO = (
@@ -37,8 +42,11 @@ _INTRO = (
 # Сколько строк группы показывать сразу и добавлять по кнопке «Показать ещё».
 _PAGE = 20
 
-# Ширина столбцов группы: наименование, количество, источник, «Вернуть».
-_WIDTHS = [4, 1.2, 3, 1]
+# Ширина столбцов группы: наименование, количество, источник, «Открыть», «Вернуть».
+_WIDTHS = [4, 1.2, 3, 0.95, 1]
+
+_TAB_REJECTED = "Отброшено"
+_TAB_NODES = "Состав узлов"
 
 # Откуда строка: из rejected.json, удалённая из перечня, удалённая добавленная.
 RejectedRow = tuple[str, int, RejectedPosition]
@@ -208,18 +216,19 @@ def restore(slug: str, rows: list[RejectedRow]) -> None:
         )
 
 
-def _node_table(details: list[NodeDetail]) -> list[tuple[str, str, str, str, str, str]]:
-    """Строки таблицы состава узлов."""
+def _node_table(details: list[NodeDetail], labels: list[str]) -> list[tuple[str, ...]]:
+    """Строки таблицы состава узлов; ``labels`` — надписи кнопок перехода к документу."""
     return [
         (
             detail.node,
+            label,
             format_quantity(detail.count),
             name_with_mark(detail.position),
             unit_or_dash(detail.position),
             format_quantity(detail.position.quantity),
             source_place(first_source(detail.position)),
         )
-        for detail in details
+        for detail, label in zip(details, labels)
     ]
 
 
@@ -235,8 +244,13 @@ def _show_more(key: str) -> None:
     st.session_state[key] = st.session_state.get(key, _PAGE) + _PAGE
 
 
-def _group(slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow]) -> None:
-    """Карточка причины: число строк, объяснение и строки с кнопкой возврата."""
+def _group(
+    slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow], partial: bool
+) -> None:
+    """Карточка причины: число строк, объяснение и строки с кнопкой возврата.
+
+    ``partial`` — видна только часть группы, подходящая под поиск.
+    """
     limit_key = f"rejected-limit-{slug}-{group.title}"
     limit = st.session_state.get(limit_key, _PAGE)
     with st.container(border=True, key=f"table-group-{number}"):
@@ -252,7 +266,7 @@ def _group(slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow]) 
                 width="content",
             )
             st.button(
-                "Вернуть все",
+                "Вернуть найденные" if partial else "Вернуть все",
                 key=f"restore-group-{number}",
                 on_click=restore,
                 args=(slug, rows),
@@ -261,11 +275,20 @@ def _group(slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow]) 
             kind, item_no, item = row
             position = item.position
             with st.container(key=f"row-rejected-{kind}-{item_no}"):
-                name, amount, place, button = st.columns(_WIDTHS, vertical_alignment="center")
+                name, amount, place, opener, button = st.columns(_WIDTHS, vertical_alignment="center")
                 name.html(f'<div class="ta-file">{html.escape(name_with_mark(position))}</div>')
                 amount.html(f'<div class="ta-amount">{html.escape(_amount(position))}</div>')
                 source = html.escape(source_place(first_source(position)))
                 place.html(f'<div class="ta-muted ta-file">{source}</div>')
+                found = first_place(position, name_with_mark(position))
+                if found is not None:
+                    opener.button(
+                        OPEN_LABEL,
+                        key=f"link-open-{kind}-{item_no}",
+                        type="tertiary",
+                        on_click=open_place,
+                        args=(slug, found),
+                    )
                 button.button(
                     "Вернуть",
                     key=f"link-restore-{kind}-{item_no}",
@@ -283,16 +306,62 @@ def _group(slug: str, number: int, group: ReasonGroup, rows: list[RejectedRow]) 
             )
 
 
-def _rejected_tab(slug: str, rows: list[RejectedRow]) -> None:
+def _rejected_tab(slug: str, rows: list[RejectedRow], text: str, file: str | None) -> None:
     """Вкладка «Отброшено»: строки по причинам, возврат одной или всей группы."""
-    text = st.session_state.pop("restored-text", None)
-    if text:
-        st.success(text)
+    done = st.session_state.pop("restored-text", None)
+    if done:
+        st.success(done)
     if not rows:
         st.info("Отброшенных строк нет.")
         return
-    for number, (group, items) in enumerate(group_rows(rows)):
-        _group(slug, number, group, items)
+    found = [row for row in rows if _fits(row[2].position, text, file)]
+    if not found:
+        st.info("По этим условиям здесь ничего нет.")
+        return
+    if len(found) < len(rows):
+        muted(f"Показано строк: {len(found)} из {len(rows)}.")
+    for number, (group, items) in enumerate(group_rows(found)):
+        _group(slug, number, group, items, partial=len(found) < len(rows))
+
+
+def _nodes_tab(slug: str, details: list[NodeDetail], text: str, file: str | None) -> None:
+    """Вкладка «Состав узлов»."""
+    if not details:
+        st.info("Узлов нет.")
+        return
+    shown = [
+        detail
+        for detail in details
+        if in_file(detail.position, file)
+        and matches(text, detail.node, name_with_mark(detail.position))
+    ]
+    if not shown:
+        st.info("По этим условиям здесь ничего нет.")
+        return
+    places = [first_place(detail.position, name_with_mark(detail.position)) for detail in shown]
+    st.dataframe(
+        pd.DataFrame(_node_table(shown, open_labels(places)), columns=_NODE_COLUMNS),
+        hide_index=True,
+        key="nodes",
+        column_config={"Документ": open_column(slug, "nodes-open", places)},
+    )
+
+
+def _fits(position: Position, text: str, file: str | None) -> bool:
+    return in_file(position, file) and matches_position(position, text)
+
+
+def _tabs(labels: list[str]) -> list[st.delta_generator.DeltaGenerator]:
+    """Вкладки экрана; открытая запоминается, чтобы вернуться на неё из документа."""
+    if st.session_state.pop("open-left", False):
+        st.session_state[_OPENED_TAB] = TAB_LEFT
+    tabs = st.tabs(
+        labels, default=st.session_state.get(_OPENED_TAB), key="rejected-tabs", on_change="rerun"
+    )
+    st.session_state[_OPENED_TAB] = next(
+        (label for label, tab in zip(labels, tabs) if tab.open), labels[0]
+    )
+    return tabs
 
 
 def render(slug: str | None) -> None:
@@ -307,23 +376,22 @@ def render(slug: str | None) -> None:
     _, edits, stale = open_edits(work)
     if stale and (edits.rows or edits.added):
         muted("Правки ещё не перенесены на новую сборку. Сделайте это на экране «Перечень».")
-    tab_rejected, tab_left, tab_nodes = st.tabs(
-        ["Отброшено", TAB_LEFT, "Состав узлов"],
-        default=TAB_LEFT if st.session_state.pop("open-left", False) else None,
-    )
+    rows = rejected_rows(work)
+    left = view_leftovers(work)
+    details = read_json_list(work / _NODE_DETAILS_FILE, NodeDetail)
+    positions = [*(row[2].position for row in rows), *(detail.position for detail in details)]
+    files = {source.file for position in positions for source in position.sources}
 
+    search, by_file = st.columns([3, 2])
+    with search:
+        text = search_box("Поиск по названию и марке", f"search-rejected-{slug}")
+    with by_file:
+        file = file_box(files | left_files(left), f"file-rejected-{slug}")
+
+    tab_rejected, tab_left, tab_nodes = _tabs([_TAB_REJECTED, TAB_LEFT, _TAB_NODES])
     with tab_rejected:
-        _rejected_tab(slug, rejected_rows(work))
-
+        _rejected_tab(slug, rows, text, file)
     with tab_left:
-        render_left(view_leftovers(work))
-
+        render_left(slug, left, text, file)
     with tab_nodes:
-        details = read_json_list(work / _NODE_DETAILS_FILE, NodeDetail)
-        if not details:
-            st.info("Узлов нет.")
-        else:
-            st.dataframe(
-                pd.DataFrame(_node_table(details), columns=_NODE_COLUMNS),
-                hide_index=True,
-            )
+        _nodes_tab(slug, details, text, file)

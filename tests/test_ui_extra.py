@@ -315,8 +315,8 @@ def test_quantity_formatting(data_dir: Path) -> None:
     assert extra_mod._amount(_position("Кабель", quantity=1.5, unit="м")) == "1,5 м"
     assert extra_mod._amount(_position("Кабель", quantity=None)) == ""
     assert extra_mod._node_table(
-        [NodeDetail(node="Узел 1", count=2.0, position=_position("Балка", quantity=None))]
-    )[0][4] == ""
+        [NodeDetail(node="Узел 1", count=2.0, position=_position("Балка", quantity=None))], [""]
+    )[0][5] == ""
 
 
 def _left_file(work: Path) -> None:

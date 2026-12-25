@@ -12,6 +12,9 @@ POSITIONS = "Перечень"
 REJECTED = "Не вошло в перечень"
 QUALITY = "Качество"
 
+# Место в документе, к которому перешли от строки (см. ``ui/places.py``).
+PLACE_KEY = "place"
+
 # Признак того, что на экране «Документы» собирают новый тендер.
 _DRAFT_KEY = "draft"
 
@@ -23,9 +26,16 @@ def go(screen: str, slug: str | None = None) -> None:
     виджета после того, как виджет создан.
     """
     st.session_state["screen"] = screen
+    # Место строки показывают только сразу после перехода к нему.
+    st.session_state.pop(PLACE_KEY, None)
     close_draft()
     if slug is not None:
         st.session_state["slug"] = slug
+
+
+def current_screen() -> str:
+    """Открытый экран."""
+    return st.session_state.get("screen") or TENDERS
 
 
 def open_draft() -> None:

@@ -19,7 +19,7 @@ from tender.extract.base import LeftGap, LeftRow, Leftovers
 from tender.normalize import norm_text, numeric_tokens
 from tender.pdf.row_split import has_quantity
 from tender.review import name_with_mark
-from tender.schema import Position, RejectedPosition
+from tender.schema import Position, RejectedPosition, SourceRef
 
 __all__ = [
     "LEFTOVERS_NAME",
@@ -30,6 +30,7 @@ __all__ = [
     "load_leftovers",
     "plain_text",
     "row_place",
+    "row_source",
     "sort_leftovers",
     "view_leftovers",
 ]
@@ -63,6 +64,7 @@ class LeftItem:
 
     row: LeftRow
     places: list[str] = field(default_factory=list)
+    sources: list[SourceRef] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -73,6 +75,7 @@ class LeftSheetView:
     title: str
     reason: str
     rows: int
+    source: SourceRef | None = None
 
 
 @dataclass(slots=True)
@@ -120,6 +123,18 @@ def row_place(row: LeftRow) -> str:
     """Место строки: файл, лист, страница и таблица."""
     place = _place(row.file, row.page, row.sheet)
     return f"{place}, таблица {row.table}" if row.table is not None else place
+
+
+def row_source(row: LeftRow) -> SourceRef:
+    """Ссылка на место строки, по которой открывается документ."""
+    return SourceRef(
+        file=row.file,
+        sheet=row.sheet,
+        page=row.page,
+        table=row.table,
+        row=row.row,
+        snippet=row.text,
+    )
 
 
 def gap_place(gap: LeftGap) -> str:
@@ -201,7 +216,15 @@ def _merged(rows: list[LeftRow]) -> list[LeftItem]:
         place = row_place(row)
         if place not in item.places:
             item.places.append(place)
+            item.sources.append(row_source(row))
     return list(items.values())
+
+
+def _sheet_view(
+    file: str, page: int | None, sheet: str | None, title: str, reason: str, rows: int
+) -> LeftSheetView:
+    source = SourceRef(file=file, page=page, sheet=sheet)
+    return LeftSheetView(_place(file, page, sheet), title, reason, rows, source)
 
 
 def sort_leftovers(left: Leftovers, positions: list[Position]) -> LeftView:
@@ -217,12 +240,15 @@ def sort_leftovers(left: Leftovers, positions: list[Position]) -> LeftView:
 
     # Таблица работ или демонтажа листом для проверки не считается: её строки в «не поставке».
     counts = Counter(
-        (_place(row.file, row.page, row.sheet), row.table_title, row.reason)
+        (row.file, row.page, row.sheet, row.table_title, row.reason)
         for row in supply
         if not row.table_read
     )
-    sheets = [LeftSheetView(*key, rows=number) for key, number in counts.items()]
-    sheets += [LeftSheetView(_place(s.file, s.page, s.sheet), "", s.reason, 0) for s in left.sheets]
+    sheets = [
+        _sheet_view(file, page, sheet, title, reason, number)
+        for (file, page, sheet, title, reason), number in counts.items()
+    ]
+    sheets += [_sheet_view(s.file, s.page, s.sheet, "", s.reason, 0) for s in left.sheets]
 
     return LeftView(
         check=_merged([row for row, found in zip(supply, in_list) if not found]),

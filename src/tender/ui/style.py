@@ -15,7 +15,7 @@ __all__ = ["apply_style", "count_text", "muted", "note_box", "page_title"]
 
 _CSS = """
 <style>
-[data-testid="stMainBlockContainer"] {padding: 3rem 2.5rem 4rem; max-width: 1400px;}
+[data-testid="stMainBlockContainer"] {padding: 3rem 1.5rem 4rem 2rem; max-width: 1700px;}
 [data-testid="stSidebarUserContent"] .st-key-menu {gap: .25rem;}
 .st-key-menu button {justify-content: flex-start; min-height: 3rem; padding: 0 1rem;
   border: 0; font-size: 1rem;}

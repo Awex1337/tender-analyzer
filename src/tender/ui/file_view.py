@@ -13,8 +13,12 @@ import streamlit as st
 
 from tender.config import work_dir
 from tender.preview import document_path, pdf_page_count, pdf_sheet
+from tender.review import source_place
+from tender.ui.places import Place
+from tender.ui.source_view import show_fragment
+from tender.ui.style import muted
 
-__all__ = ["file_button"]
+__all__ = ["file_button", "view_place"]
 
 # Ширина картинки страницы: на листе А1 ещё читается основная надпись.
 _SHEET_WIDTH = 2400
@@ -46,17 +50,17 @@ def _turn(step: int, total: int) -> None:
     st.session_state[_PAGE_KEY] = min(max(st.session_state[_PAGE_KEY] + step, 1), total)
 
 
-@st.dialog("Просмотр файла", width="large")
-def _view(path: Path) -> None:
+def _pages(path: Path) -> None:
     """Страницы PDF по одной и кнопка скачивания."""
-    st.html(f'<div class="ta-file">{html.escape(path.name)}</div>')
     try:
         total = pdf_page_count(path)
     except Exception as error:
         st.warning(f"Не удалось показать файл, скачайте его: {error}")
         _download(path, "file-download", link=False)
         return
-    page = st.session_state.setdefault(_PAGE_KEY, 1)
+    # Файл могли заменить более коротким: такой страницы в нём уже нет.
+    page = min(st.session_state.get(_PAGE_KEY, 1), total)
+    st.session_state[_PAGE_KEY] = page
     with st.container(horizontal=True, vertical_alignment="bottom"):
         st.button("Назад", key="file-prev", disabled=page <= 1, on_click=_turn, args=(-1, total))
         st.number_input(
@@ -68,6 +72,45 @@ def _view(path: Path) -> None:
         st.image(_sheet(str(path), path.stat().st_mtime, page), width=_SHEET_WIDTH)
     except Exception as error:
         st.warning(f"Не удалось показать страницу, скачайте файл: {error}")
+
+
+@st.dialog("Просмотр файла", width="large")
+def _view(path: Path) -> None:
+    """Просмотр PDF с первой страницы."""
+    st.html(f'<div class="ta-file">{html.escape(path.name)}</div>')
+    _pages(path)
+
+
+@st.dialog("Место в документе", width="large")
+def _view_place(path: Path, place: Place) -> None:
+    """Что искать и сам документ: PDF на нужной странице, у Word и Excel строки таблицы."""
+    source = place.source
+    st.html(
+        f'<div class="ta-name">{html.escape(place.title)}</div>'
+        f'<div class="ta-muted ta-file">{html.escape(source_place(source))}</div>'
+    )
+    if source.snippet and source.snippet != place.title:
+        st.html(f'<div class="ta-snippet">{html.escape(source.snippet)}</div>')
+    if path.suffix.lower() == ".pdf":
+        _pages(path)
+        return
+    try:
+        shown = show_fragment(path, source)
+    except Exception as error:
+        st.warning(f"Не удалось показать место, скачайте файл: {error}")
+    else:
+        if not shown:
+            muted("Здесь виден только текст строки. Чтобы посмотреть вокруг, скачайте файл.")
+    _download(path, "file-download", link=False)
+
+
+def view_place(slug: str, place: Place) -> None:
+    """Открыть окно с местом строки в документе."""
+    path = document_path(work_dir(slug), place.source.file)
+    if path is None:
+        return
+    st.session_state[_PAGE_KEY] = max(place.source.page or 1, 1)
+    _view_place(path, place)
 
 
 def file_button(slug: str, file: str, ident: str) -> None:

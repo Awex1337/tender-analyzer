@@ -21,6 +21,7 @@ from tender.schema import EXISTING_SCHEME, LOAD_TABLE, PRODUCT_PARTS, WORK_VOLUM
 __all__ = [
     "ForeignTables",
     "find_spec_pages",
+    "is_continued",
     "is_foreign_title",
     "is_spec_table",
     "may_have_spec",
@@ -205,6 +206,19 @@ def _is_operating_scheme(layout: PageLayout | None) -> bool:
     )
 
 
+def is_continued(table: RawTable, header: list[str], page: int) -> bool:
+    """True, когда это продолжение таблицы с предыдущей страницы: шапка та же, подписи нет.
+
+    Args:
+        table: Таблица листа.
+        header: Шапка предыдущей таблицы документа в компактной форме.
+        page: Страница предыдущей таблицы.
+    """
+    caption = table.caption.lower()
+    titled = any(char.isalpha() for char in caption) and not _CONTINUED_RE.search(caption)
+    return not titled and table.page == page + 1 and [compact(cell) for cell in table.header] == header
+
+
 class ForeignTables:
     """Узнаёт таблицы документа, которые поставкой не являются, хотя шапка у них похожая.
 
@@ -227,7 +241,7 @@ class ForeignTables:
         """
         header = [compact(cell) for cell in table.header]
         flag = self._own_flag(table, layout)
-        if flag is None and self._continues(table, header):
+        if flag is None and is_continued(table, self._header, self._page):
             flag = self._flag
         self._header, self._page, self._flag = header, table.page, flag
         return flag
@@ -242,12 +256,6 @@ class ForeignTables:
         if _LOAD_NAME_STEM in _header(table, "name"):
             return LOAD_TABLE
         return EXISTING_SCHEME if _is_operating_scheme(layout) else None
-
-    def _continues(self, table: RawTable, header: list[str]) -> bool:
-        """True, когда это продолжение таблицы с предыдущей страницы: шапка та же, подписи нет."""
-        caption = table.caption.lower()
-        titled = any(char.isalpha() for char in caption) and not _CONTINUED_RE.search(caption)
-        return not titled and table.page == self._page + 1 and header == self._header
 
 
 def find_spec_pages(

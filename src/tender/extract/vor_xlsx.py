@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING
 
 import openpyxl
 
-from tender.extract.base import ExtractResult, HardCell, WorkItem, snippet
+from tender.extract.base import ExtractResult, HardCell, WorkItem, job_unit, snippet
 from tender.extract.left_rows import LOST_ROW, UNREAD_TABLE, distinct_cells, left_row
-from tender.extract.vor_formula import fix_unit, parse_formula
+from tender.extract.vor_formula import parse_formula
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.quantity_rows import is_quantity_row
@@ -193,7 +193,7 @@ def _read_sheet(
         unit_text = _cell_text(row, unit_col)
         work = WorkItem(
             name=name,
-            unit=fix_unit(unit_text) or unit_text or None,
+            unit=job_unit(unit_text),
             quantity=_to_float(qty_text),
             file=doc.path,
             sheet=ws.title,

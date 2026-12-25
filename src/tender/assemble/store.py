@@ -42,9 +42,6 @@ def write_outputs(
     positions: list[Position],
     rejected: list[RejectedPosition],
     details: list[NodeDetail],
-    works: list,
-    machines: list,
-    dismantled: list[Position],
     report: str,
     *, expected: dict[str, bytes | None] | None = None,
 ) -> list[str]:
@@ -57,7 +54,7 @@ def write_outputs(
     with TemporaryDirectory(dir=folder) as stage:
         tmp = {name: Path(stage) / name for name in ASSEMBLY}
         export_result_xlsx(
-            positions, rejected, details, works, machines, dismantled, tmp[RESULT_XLSX], view
+            positions, rejected, details, tmp[RESULT_XLSX], view
         )
 
         result_list = PositionList(

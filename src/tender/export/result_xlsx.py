@@ -2,8 +2,8 @@
 
 Книга повторяет форму исходного сметного листа («Мат»), поэтому её можно
 загрузить обратно через :func:`tender.gold.load_gold`, и добавляет рабочие
-листы: «Проверка» (спорные позиции), «Отброшено», «Состав узлов»,
-«Работы и демонтаж» и «Не разобрано».
+листы: «Проверка» (спорные позиции), «Работы», «Машины», «Отброшено»,
+«Состав узлов» и «Не разобрано».
 """
 
 from __future__ import annotations
@@ -13,12 +13,11 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font
 
-from tender.extract.base import MachineItem, WorkItem
 from tender.leftovers import LeftItem, LeftView, gap_place, plain_text
 from tender.review import (
-    NO_UNIT,
     check_reasons,
     first_source,
+    job_kind,
     name_with_mark,
     needs_check,
     note_text,
@@ -27,7 +26,7 @@ from tender.review import (
     sheet_page,
     unit_or_dash,
 )
-from tender.schema import Category, NodeDetail, Position, RejectedPosition
+from tender.schema import Category, NodeDetail, Position, RejectedPosition, is_supply
 
 __all__ = ["export_result_xlsx"]
 
@@ -36,7 +35,8 @@ SHEET_MAT = "Мат"
 SHEET_CHECK = "Проверка"
 SHEET_REJECTED = "Отброшено"
 SHEET_NODES = "Состав узлов"
-SHEET_WORKS = "Работы и демонтаж"
+SHEET_WORKS = "Работы"
+SHEET_MACHINES = "Машины"
 SHEET_LEFT = "Не разобрано"
 
 # Заголовки листа «Мат»: колонка A остаётся пустой, данные идут с B.
@@ -57,16 +57,12 @@ _CHECK_HEADERS: tuple[str, ...] = (
 )
 _REJECTED_HEADERS: tuple[str, ...] = ("Наименование", "Количество", "Единица", "Причина", "Источник")
 _NODES_HEADERS: tuple[str, ...] = ("Узел", "Число узлов", "Элемент", "Количество на узел", "Единица", "Источник")
+_PLACE_HEADERS: tuple[str, ...] = ("Файл", "Лист / страница", "Таблица", "Строка")
 _WORKS_HEADERS: tuple[str, ...] = (
-    "Вид",
-    "Наименование",
-    "Единица",
-    "Количество",
-    "Файл",
-    "Лист / страница",
-    "Таблица",
-    "Строка",
-    "Примечание",
+    "Вид", "Наименование", "Единица", "Количество", "Раздел", "Примечание", "Что проверить", *_PLACE_HEADERS
+)
+_MACHINES_HEADERS: tuple[str, ...] = (
+    "Наименование", "Марка", "Количество", "Для чего", "Что проверить", *_PLACE_HEADERS
 )
 
 _LEFT_HEADERS: tuple[str, ...] = ("Что это", "Строка документа", "Почему не разобрана", "Где")
@@ -78,11 +74,6 @@ _GROUPS: tuple[tuple[Category | None, str], ...] = (
 )
 
 _TOTAL_LABEL = "ИТОГО"
-
-# Вид строки на листе «Работы и демонтаж».
-_WORK_KIND = "работа"
-_MACHINE_KIND = "машина"
-_DEMOUNT_KIND = "демонтаж"
 
 
 def _write_headers(sheet: openpyxl.worksheet.worksheet.Worksheet, headers: tuple[str, ...]) -> None:
@@ -187,53 +178,24 @@ def _write_nodes_sheet(book: openpyxl.Workbook, details: list[NodeDetail]) -> No
         row += 1
 
 
-def _write_works_sheet(
-    book: openpyxl.Workbook,
-    works: list[WorkItem],
-    machines: list[MachineItem],
-    dismantled: list[Position],
+def _write_jobs_sheet(
+    book: openpyxl.Workbook, title: str, headers: tuple[str, ...], jobs: list[Position]
 ) -> None:
-    """Лист «Работы и демонтаж»: работы, техника и демонтируемое оборудование."""
-    sheet = book.create_sheet(SHEET_WORKS)
-    _write_headers(sheet, _WORKS_HEADERS)
-
-    row = 2
-    for work in works:
-        sheet.cell(row=row, column=1, value=_WORK_KIND)
-        sheet.cell(row=row, column=2, value=work.name)
-        sheet.cell(row=row, column=3, value=work.unit or NO_UNIT)
-        sheet.cell(row=row, column=4, value=work.quantity)
-        sheet.cell(row=row, column=5, value=work.file or None)
-        sheet.cell(row=row, column=6, value=work.sheet or None)
-        sheet.cell(row=row, column=7, value=None)
-        sheet.cell(row=row, column=8, value=work.row)
-        sheet.cell(row=row, column=9, value=work.section or None)
-        row += 1
-
-    for machine in machines:
-        sheet.cell(row=row, column=1, value=_MACHINE_KIND)
-        sheet.cell(row=row, column=2, value=name_with_mark(machine))
-        sheet.cell(row=row, column=3, value=NO_UNIT)
-        sheet.cell(row=row, column=4, value=machine.quantity)
-        sheet.cell(row=row, column=5, value=machine.file or None)
-        sheet.cell(row=row, column=6, value=None)
-        sheet.cell(row=row, column=7, value=machine.table)
-        sheet.cell(row=row, column=8, value=machine.row)
-        sheet.cell(row=row, column=9, value=machine.purpose or None)
-        row += 1
-
-    for position in dismantled:
-        source = first_source(position)
-        sheet.cell(row=row, column=1, value=_DEMOUNT_KIND)
-        sheet.cell(row=row, column=2, value=name_with_mark(position))
-        sheet.cell(row=row, column=3, value=unit_or_dash(position))
-        sheet.cell(row=row, column=4, value=position.quantity)
-        sheet.cell(row=row, column=5, value=source.file if source else None)
-        sheet.cell(row=row, column=6, value=sheet_page(source) or None)
-        sheet.cell(row=row, column=7, value=source.table if source else None)
-        sheet.cell(row=row, column=8, value=source.row if source else None)
-        sheet.cell(row=row, column=9, value=note_text(position) or None)
-        row += 1
+    """Лист работ или машин: одна строка на работу или машину и место в документе."""
+    sheet = book.create_sheet(title)
+    _write_headers(sheet, headers)
+    for job in jobs:
+        source = first_source(job)
+        name = plain_text(job.name)
+        check = "; ".join(check_reasons(job)) or None
+        note = plain_text(note_text(job)) or None
+        if job.category is Category.MACHINE:
+            cells = [name, job.mark, job.quantity, note, check]
+        else:
+            section = plain_text(job.section or "") or None
+            cells = [job_kind(job), plain_text(name_with_mark(job)), unit_or_dash(job), job.quantity, section, note, check]
+        place = [source.file, sheet_page(source) or None, source.table, source.row] if source else []
+        sheet.append([*cells, *place])
 
 
 def _write_left_sheet(book: openpyxl.Workbook, left: LeftView) -> None:
@@ -258,16 +220,13 @@ def export_result_xlsx(
     positions: list[Position],
     rejected: list[RejectedPosition],
     details: list[NodeDetail],
-    works: list[WorkItem],
-    machines: list[MachineItem],
-    dismantled: list[Position],
     path: str | Path,
     left: LeftView | None = None,
 ) -> Path:
     """Записать результат сверки в книгу ``result.xlsx`` и вернуть её путь.
 
     Лист «Мат» повторяет форму исходного сметного листа, остальные листы —
-    рабочие: спорные позиции, отброшенные позиции, состав узлов и работы.
+    рабочие: работы, машины, спорные позиции, отброшенные позиции и состав узлов.
     Лист «Не разобрано» есть, только когда учёт строк для тендера сделан.
     """
     target = Path(path)
@@ -276,11 +235,17 @@ def export_result_xlsx(
     book = openpyxl.Workbook()
     book.remove(book.active)
     try:
-        _write_mat_sheet(book, positions)
-        _write_check_sheet(book, positions)
+        supply = [position for position in positions if is_supply(position)]
+        _write_mat_sheet(book, supply)
+        _write_jobs_sheet(
+            book, SHEET_WORKS, _WORKS_HEADERS, [p for p in positions if p.category is Category.WORK]
+        )
+        _write_jobs_sheet(
+            book, SHEET_MACHINES, _MACHINES_HEADERS, [p for p in positions if p.category is Category.MACHINE]
+        )
+        _write_check_sheet(book, supply)
         _write_rejected_sheet(book, rejected)
         _write_nodes_sheet(book, details)
-        _write_works_sheet(book, works, machines, dismantled)
         if left is not None:
             _write_left_sheet(book, left)
         book.save(target)

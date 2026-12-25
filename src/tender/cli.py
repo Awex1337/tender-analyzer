@@ -251,6 +251,8 @@ def _run_assemble(args: argparse.Namespace) -> int:
     print(f"Позиций в разобранном перечне: {summary.raw}")
     print(f"Позиций после объединения дубликатов: {summary.cleaned}")
     print(f"Позиций в результате: {summary.positions}")
+    print(f"Работ: {summary.works}")
+    print(f"Машин: {summary.machines}")
     print(f"Отброшено: {summary.rejected}")
     print(f"Конфликтов количеств: {summary.conflicts}")
     print(f"Уточнено моделью: {summary.llm_names}")

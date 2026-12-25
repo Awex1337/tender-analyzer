@@ -257,9 +257,72 @@ def test_check_rows_match_export_sheet(
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     positions = _positions()
     path = tmp_path / "book.xlsx"
-    export_result_xlsx(positions, [], [], [], [], [], path)
+    export_result_xlsx(positions, [], [], path)
 
     sheet = pd.read_excel(path, sheet_name="Проверка")
     assert len(sheet) == sum(
         1 for position in positions if position.qty_conflict or position.flags
     )
+
+
+def _with_jobs(work: Path) -> list[Position]:
+    rows = [
+        *_positions(),
+        Position(name="Монтаж балки", quantity=1.0, unit="шт", category=Category.WORK, group="Демонтаж"),
+        Position(name="Кран", quantity=1.0, category=Category.MACHINE, group="Машины и механизмы"),
+    ]
+    save_positions(work / "result.json", PositionList(tender=_SLUG, origin="pipeline", positions=rows))
+    return rows
+
+
+def _shown(at: AppTest) -> list[str]:
+    return list(at.dataframe[0].value["Наименование"]) if at.dataframe else []
+
+
+def test_parts_are_shown_separately(app: tuple[AppTest, Path]) -> None:
+    """Работы и машины стоят в своих частях, в поставке их нет."""
+    from tender.ui.rows import Part
+
+    at, work = app
+    assert any("обработайте его заново" in text for text in [
+        item.value for item in at.button_group(key=f"part-{_SLUG}").set_value(Part.WORKS).run().info
+    ])
+    _with_jobs(work)
+    at.run()
+    assert _shown(at) == ["Монтаж балки"]
+    at.button_group(key=f"part-{_SLUG}").set_value(Part.MACHINES).run()
+    assert not at.exception
+    assert _shown(at) == ["Кран"]
+    at.button_group(key=f"part-{_SLUG}").set_value(Part.SUPPLY).run()
+    assert _shown(at) == [position.name for position in _positions()]
+
+
+def test_new_row_goes_to_open_part(app: tuple[AppTest, Path]) -> None:
+    """Строка, добавленная в части «Работы», — работа."""
+    from tender.edits import open_edits
+    from tender.ui.rows import Part
+
+    at, work = app
+    _with_jobs(work)
+    at.button_group(key=f"part-{_SLUG}").set_value(Part.WORKS).run()
+    at.button(key="insert-end").click().run()
+    field = next(item for item in at.text_input if item.key.startswith("add-name-"))
+    field.set_value("Окраска балки")
+    at.button(key="add-save").click().run()
+    assert not at.exception
+    assert open_edits(work)[1].added[0].category is Category.WORK
+    assert "Окраска балки" in _shown(at)
+
+
+def test_row_moves_to_other_part_by_category(app: tuple[AppTest, Path]) -> None:
+    """Смена категории переносит строку: программа могла ошибиться частью."""
+    from tender.edits import open_edits, set_row
+    from tender.ui.rows import Part, build_rows, part_rows
+
+    _, work = app
+    rows = _with_jobs(work)
+    positions, edits, _ = open_edits(work)
+    edits = set_row(edits, 4, positions[4], after=rows[4].model_copy(update={"category": Category.MATERIAL}))
+    shown = build_rows(positions, edits)
+    assert [row.index for row in part_rows(shown, Part.WORKS)] == []
+    assert 4 in [row.index for row in part_rows(shown, Part.SUPPLY)]

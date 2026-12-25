@@ -63,7 +63,7 @@ def test_export_result_xlsx_check_sheet_uses_needs_check(tmp_path: Path) -> None
     ]
     path = tmp_path / "result.xlsx"
 
-    export_result_xlsx(positions, [], [], [], [], [], path)
+    export_result_xlsx(positions, [], [], path)
 
     book = openpyxl.load_workbook(path)
     try:

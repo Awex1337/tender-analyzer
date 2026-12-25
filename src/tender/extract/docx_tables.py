@@ -17,7 +17,7 @@ from docx.text.paragraph import Paragraph
 from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
 
-from tender.extract.base import ExtractResult, LeftRow, Leftovers, MachineItem, WorkItem, snippet
+from tender.extract.base import ExtractResult, LeftRow, Leftovers, MachineItem, WorkItem, job_unit, snippet
 from tender.extract.left_rows import (
     LOST_ROW,
     UNREAD_TABLE,
@@ -939,11 +939,13 @@ def _work_from_row(
     unit_text = _flatten(_cell_at(cells, table.roles.get("unit")))
     return WorkItem(
         name=name,
-        unit=fix_unit(unit_text) or unit_text or unit,
+        unit=job_unit(unit_text) or unit,
         quantity=quantity,
         file=doc.path,
         section=table.heading,
+        table=table.number,
         row=row_index,
+        snippet=snippet(" | ".join(_unique_cells(cells))),
     )
 
 

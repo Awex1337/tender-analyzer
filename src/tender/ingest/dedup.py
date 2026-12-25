@@ -157,10 +157,10 @@ def _different_documents(first: str, second: str) -> bool:
 def _sort_key(
     record: DocumentRecord, useful: _Useful, chosen: Set[str]
 ) -> tuple[bool, bool, int, int, str]:
-    """Ключ предпочтительности: выбран ли человеком, разбирается ли, формат, длина пути, путь."""
+    """Ключ предпочтительности: разбирается ли, выбран ли человеком, формат, длина пути, путь."""
     return (
-        record.path not in chosen,
         not useful(record),
+        record.path not in chosen,
         format_rank(record),
         len(record.path),
         record.path,
@@ -168,7 +168,7 @@ def _sort_key(
 
 
 def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[str]) -> None:
-    """Пометить записи с одинаковым хешем: выживает выбранная, разбираемая, первая по пути."""
+    """Пометить записи с одинаковым хешем: выживает разбираемая, выбранная, первая по пути."""
     by_hash: dict[str, list[DocumentRecord]] = {}
     for record in records:
         by_hash.setdefault(record.sha256, []).append(record)
@@ -176,7 +176,7 @@ def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[
     for group in by_hash.values():
         if len(group) < 2:
             continue
-        group.sort(key=lambda record: (record.path not in chosen, not useful(record), record.path))
+        group.sort(key=lambda record: (not useful(record), record.path not in chosen, record.path))
         keeper = group[0]
         for record in group[1:]:
             record.duplicate_of = keeper.path
@@ -201,7 +201,7 @@ def _candidates(records: list[DocumentRecord]) -> list[DocumentRecord]:
 def _mark_same_doc_other_format(
     records: list[DocumentRecord], useful: _Useful, chosen: Set[str]
 ) -> None:
-    """Пометить один документ в двух форматах: выживает выбранный, разбираемый, лучший формат."""
+    """Пометить один документ в двух форматах: выживает разбираемый, выбранный, лучший формат."""
     pending = _candidates(records)
 
     for idx, first in enumerate(pending):
@@ -248,7 +248,8 @@ def mark_duplicates(
         records: Записи описи; меняются на месте.
         useful: Разберёт ли программа документ; ``None`` — считать все равными.
             Типы записей к этому времени должны быть определены.
-        chosen: Пути файлов, которые человек сам велел читать: они важнее своих копий.
+        chosen: Пути файлов, которые человек сам велел читать: они важнее своих
+            копий, если программа разберёт и те и другие.
     """
     check: _Useful = useful if useful is not None else (lambda _record: True)
     _mark_same_hash(records, check, chosen)

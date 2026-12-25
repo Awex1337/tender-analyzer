@@ -286,11 +286,15 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     _classify_records(records, heads)
     _find_hidden_specs(records, files, table_pages)
     overrides = load_overrides(work / OVERRIDES_NAME)
-    mark_duplicates(
-        records,
-        lambda record: is_relevant(record.doc_type) and is_supported(record.doc_type, record.ext),
-        chosen_paths(overrides),
-    )
+    chosen = chosen_paths(overrides)
+
+    def useful(record: DocumentRecord) -> bool:
+        """Разберёт ли программа документ; тип, заданный человеком, важнее своего."""
+        manual = overrides[record.path].doc_type if record.path in chosen else None
+        doc_type = manual or record.doc_type
+        return is_relevant(doc_type) and is_supported(doc_type, record.ext)
+
+    mark_duplicates(records, useful, chosen)
     _mark_relevant(records)
 
     inv = Inventory(

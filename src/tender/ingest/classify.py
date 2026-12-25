@@ -42,18 +42,19 @@ _QUESTIONNAIRE_NAMES = ("опросный лист", "опросные лист�
 _FACTORY_NAME = "задание заводу"
 _TECH_NAMES = ("техническая часть", "техническое задание", "технические требования")
 _TECH_WORDS = frozenset({"тчзд", "тчкд", "кд", "тз"})
-_ESTIMATE_NAMES = ("смет", "нмц", "локальн")
+_PRICE_NAME = "нмц"
+_ESTIMATE_NAMES = ("смет", "локальн")
 _PROCUREMENT_NAMES = (
     "извещение",
     "документация о закупке",
     "проект договора",
     "обоснование нмц",
 )
-# Слово целиком и в именительном падеже: «Спецификация к договору» — не договор.
-_PROCUREMENT_WORDS = frozenset({"договор", "уведомление", "счет", "зд"})
-_REFERENCE_NAMES = (
-    "паспорт", "фотоотчет", "заключение", "расчет", "отчет", "обследован", "протокол",
-)
+_BUILDING_TASK = "зд"
+# Переписка и договорные бумаги. Слово целиком и в именительном падеже:
+# «Спецификация к договору» — не договор.
+_LETTER_WORDS = frozenset({"договор", "уведомление", "счет", "протокол"})
+_REFERENCE_NAMES = ("паспорт", "фотоотчет", "заключение", "расчет", "отчет", "обследован")
 _DRAWING_NAMES = ("схема", "план", "чертеж", "структура")
 # Имя называет предмет, а не вид документа: сначала спрашивается текст.
 _DRAWING_SUBJECT = "шкаф"
@@ -82,16 +83,32 @@ _TEXT_TITLES: tuple[tuple[re.Pattern[str], DocType, str], ...] = (
     ),
 )
 _TECH_REQUIREMENTS = "технические требования"
+# Эти слова часто встречаются и внутри текста, поэтому считаются только в заголовке.
+_TECH_TITLE = (
+    re.compile(r"техническая часть|технические требования"),
+    DocType.TECH_PART,
+    "правило 6: техническая часть",
+)
 
 
 # Заголовок Word-документа со спецификацией и сколько первых строк считаются заголовком.
 _SPEC_TITLE_RE = re.compile(r"(?:\d+[\d.]*\s*)?спецификация\s.*(?:оборудовани|материал|издели)")
 _TITLE_LINES = 5
 
+# Где искать заголовок, который важнее общих слов имени: он бывает ниже грифа
+# утверждения, а в книге Excel каждая ячейка — своя строка. Длинная строка — уже текст.
+_WIDE_TITLE_LINES = 10
+_TITLE_LENGTH = 120
 
-def _title_lines(head: str) -> list[str]:
+# Название самого договора, сметы или протокола: дальше другие документы только упомянуты.
+_OWN_TITLE_RE = re.compile(
+    r"(?<![а-я])(?:договор|уведомление|счет|протокол|паспорт|заключение|отчет|фотоотчет|смета)(?![а-я])"
+)
+
+
+def _title_lines(head: str, count: int = _TITLE_LINES) -> list[str]:
     """Первые непустые строки текста: среди них заголовок документа."""
-    return [line for line in map(norm_name, head.splitlines()) if line][:_TITLE_LINES]
+    return [line for line in map(norm_name, head.splitlines()) if line][:count]
 
 
 def _has_spec_title(head: str) -> bool:
@@ -123,7 +140,10 @@ def _first_hint(text: str, hints: tuple[str, ...]) -> str | None:
 
 
 def _by_name(name: str) -> tuple[DocType, str] | None:
-    """Тип по имени, которое прямо называет вид документа, или ``None``."""
+    """Тип по имени, которое прямо называет вид документа, или ``None``.
+
+    Общие слова («смета», «расчет», «форма») сюда не входят: см. :func:`_by_common_word`.
+    """
     words = set(_WORD_RE.findall(name))
 
     if "вор" in words or _first_hint(name, _VOR_NAMES):
@@ -141,14 +161,22 @@ def _by_name(name: str) -> tuple[DocType, str] | None:
         return DocType.TECH_PART, "правило 6: техническая часть"
 
     # Закупочные документы проверяются до смет: «Обоснование НМЦ» — закупочный документ.
-    if (
-        _first_hint(name, _PROCUREMENT_NAMES)
-        or _PROCUREMENT_WORDS & words
-        or any(word.startswith("форм") for word in words)
-    ):
+    if _first_hint(name, _PROCUREMENT_NAMES) or _BUILDING_TASK in words:
         return DocType.PROCUREMENT, "правило 8: закупочная документация"
 
-    hint = _first_hint(name, _ESTIMATE_NAMES) or ("сср" if "сср" in words else None)
+    if _PRICE_NAME in name or "сср" in words:
+        return DocType.ESTIMATE, "правило 7: смета"
+    return None
+
+
+def _by_common_word(name: str) -> tuple[DocType, str] | None:
+    """Тип по общему слову имени или ``None``; заголовок в тексте важнее (:func:`_by_title`)."""
+    words = set(_WORD_RE.findall(name))
+
+    if any(word.startswith("форм") for word in words):
+        return DocType.PROCUREMENT, "правило 8: закупочная документация"
+
+    hint = _first_hint(name, _ESTIMATE_NAMES)
     if hint is not None:
         return DocType.ESTIMATE, f"правило 7: смета ({hint})"
 
@@ -161,6 +189,31 @@ def _by_name(name: str) -> tuple[DocType, str] | None:
     if (_SECTION_RE.search(name) or "иос" in words) and _VOLUME_RE.search(name):
         return DocType.PROJECT_SECTION, "правило 10: раздел проекта (том)"
     return None
+
+
+def _by_title(head: str, pdf: bool) -> tuple[DocType, str] | None:
+    """Нужный для перечня тип по заголовку документа или ``None``.
+
+    Решает название, которое стоит первым: «Договор подряда», а ниже «Ведомость
+    объемов работ» — это договор. Техническая часть в PDF не разбирается, поэтому
+    ради неё тип по имени не меняется.
+    """
+    lines = _title_lines(head, _WIDE_TITLE_LINES)
+    text = " ".join(line for line in lines if len(line) <= _TITLE_LENGTH)
+    found = [
+        (match.start(), doc_type, reason)
+        for pattern, doc_type, reason in (*_TEXT_TITLES, _TECH_TITLE)
+        if (match := pattern.search(text)) is not None
+    ]
+    if not found:
+        return None
+    start, doc_type, reason = min(found, key=lambda item: item[0])
+    own = _OWN_TITLE_RE.search(text)
+    if own is not None and own.start() < start:
+        return None
+    if not is_relevant(doc_type) or (pdf and doc_type is DocType.TECH_PART):
+        return None
+    return doc_type, reason
 
 
 def _by_text(head: str, pdf: bool) -> tuple[DocType, str] | None:
@@ -180,12 +233,28 @@ def _by_text(head: str, pdf: bool) -> tuple[DocType, str] | None:
         return doc_type, reason
 
     lines = _title_lines(head)
-    if any(line.startswith("техническая часть") for line in lines) or (
+    if (
         any(line.startswith(_TECH_REQUIREMENTS) for line in lines)
         if pdf
         else _TECH_REQUIREMENTS in text
+        or any(line.startswith("техническая часть") for line in lines)
     ):
         return DocType.TECH_PART, "правило 6: техническая часть"
+    return None
+
+
+def _by_specification(name: str, head: str, ext: str) -> tuple[DocType, str] | None:
+    """Спецификация или чертёж по тексту, предмету или номеру вместо имени, или ``None``."""
+    text = norm_name(head)
+    if ext == ".pdf" and (
+        "спецификация" in text
+        or "перечень элементов" in text
+        or _DRAWING_SUBJECT in name
+        or _NUMBER_ONLY_RE.fullmatch(name)
+    ):
+        return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
+    if ext == ".docx" and _has_spec_title(head):
+        return DocType.SPEC_DRAWING, "правило 11: спецификация в заголовке"
     return None
 
 
@@ -195,9 +264,11 @@ def classify(
     """Определить тип документа по имени и началу текста.
 
     Имя важнее текста: в тексте технической части или договора названы и другие
-    документы пакета. Порядок: архив, книга расчёта, вид документа в имени,
-    чертёж по имени, название документа в тексте, спецификация или чертёж по
-    остальным признакам. Первое сработавшее правило даёт ответ.
+    документы пакета. Общие слова имени («смета», «расчет», «форма») слабее
+    заголовка. Порядок: архив, книга расчёта, вид документа в имени, общее слово
+    имени (или заголовок вместо него), чертёж по имени, название документа в
+    тексте, спецификация или чертёж по остальным признакам. Первое сработавшее
+    правило даёт ответ.
 
     Args:
         stem: Имя файла без расширения.
@@ -220,7 +291,18 @@ def classify(
 
     named = _by_name(name)
     if named is not None:
+        # Техническая часть разбирается только в Word: в другом формате важнее заголовок.
+        if named[0] is DocType.TECH_PART and ext.lower() != ".docx":
+            return _by_title(head, pdf) or named
         return named
+
+    common = _by_common_word(name)
+    if common is not None:
+        return _by_title(head, pdf) or common
+
+    if _LETTER_WORDS & set(words):
+        letter = DocType.PROCUREMENT, "правило 8: закупочная документация"
+        return _by_title(head, pdf) or _by_specification(name, head, ext.lower()) or letter
 
     if pdf and (_first_hint(name, _DRAWING_NAMES) or "гч" in words or "иос" in words):
         return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
@@ -229,16 +311,5 @@ def classify(
     if titled is not None:
         return titled
 
-    h = norm_name(head)
-    if pdf and (
-        "спецификация" in h
-        or "перечень элементов" in h
-        or _DRAWING_SUBJECT in name
-        or _NUMBER_ONLY_RE.fullmatch(name)
-    ):
-        return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
-
-    if ext.lower() == ".docx" and _has_spec_title(head):
-        return DocType.SPEC_DRAWING, "правило 11: спецификация в заголовке"
-
-    return DocType.UNKNOWN, "ни одно правило не сработало"
+    spec = _by_specification(name, head, ext.lower())
+    return spec or (DocType.UNKNOWN, "ни одно правило не сработало")

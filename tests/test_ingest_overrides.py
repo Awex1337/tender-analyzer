@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 from docx import Document
 
+from ingest_helpers import make_pdf
+from record_helpers import make_docx
+
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import (
     DocType,
@@ -201,6 +204,25 @@ def test_chosen_file_beats_its_copy(tmp_path: Path) -> None:
     assert found["Приложение Б.docx"].relevant is True
     assert found["ТЗ.docx"].duplicate_of == "Приложение Б.docx"
     assert found["ТЗ.docx"].relevant is False
+
+
+@pytest.mark.parametrize(
+    "override", [DocOverride(doc_type=DocType.TECH_PART), DocOverride(relevant=True)]
+)
+def test_unreadable_choice_keeps_readable_copy(tmp_path: Path, override: DocOverride) -> None:
+    """Техническая часть в PDF не разбирается: выбор PDF не выключает её копию в Word."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    make_docx(raw / "Техническая часть.docx", "Общие сведения")
+    make_pdf(raw / "Техническая часть.pdf", ["text"])
+    work = tmp_path / "work"
+    save_overrides(work / "inventory.overrides.json", {"Техническая часть.pdf": override})
+
+    found = {r.path: r for r in build_inventory(raw, work, "t").documents}
+
+    assert found["Техническая часть.docx"].relevant is True
+    assert found["Техническая часть.docx"].duplicate_of is None
+    assert found["Техническая часть.pdf"].duplicate_of == "Техническая часть.docx"
 
 
 def test_chosen_paths() -> None:

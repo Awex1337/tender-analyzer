@@ -81,9 +81,9 @@ _NAME_FIRST: list[tuple[str, str, str, DocType]] = [
     ("Часть 2 Техническая часть", ".docx", "Приложения: опросный лист, ведомость объемов работ", DocType.TECH_PART),
     ("Техническое задание", ".docx", "Ведомость объемов работ приведена в приложении", DocType.TECH_PART),
     ("Проект договора", ".docx", "Техническое задание приведено в приложении 1", DocType.PROCUREMENT),
-    ("Договор подряда", ".docx", "Ведомость объемов работ приведена в приложении 1", DocType.PROCUREMENT),
+    ("Договор подряда", ".docx", "Договор подряда № 1\nВедомость объемов работ приведена в приложении 1", DocType.PROCUREMENT),
     ("Извещение", ".docx", "Опросный лист, техническое задание", DocType.PROCUREMENT),
-    ("Сводная смета", ".xlsx", "Ведомость объемов работ", DocType.ESTIMATE),
+    ("Сводная смета", ".xlsx", "Локальный сметный расчет\nВедомость объемов работ", DocType.ESTIMATE),
     ("Расчет НМЦ", ".pdf", "Техническая часть", DocType.ESTIMATE),
     ("Паспорт выключателя", ".pdf", "Технические требования", DocType.REFERENCE),
     ("100-ПД-ПЗ т1", ".pdf", "Техническое задание на проектирование", DocType.PROJECT_SECTION),
@@ -95,6 +95,36 @@ _NAME_FIRST: list[tuple[str, str, str, DocType]] = [
 
 @pytest.mark.parametrize(("stem", "ext", "head", "expected"), _NAME_FIRST)
 def test_name_beats_text(stem: str, ext: str, head: str, expected: DocType) -> None:
+    assert classify(stem, ext, head)[0] is expected
+
+
+# Общее слово в имени слабее заголовка документа, но сильнее упоминания в тексте.
+_COMMON_WORDS: list[tuple[str, str, str, DocType]] = [
+    ("Ведомость объемов к смете", ".xlsx", "Ведомость объёмов работ", DocType.VOR),
+    ("Расчет объемов", ".xlsx", "Расчет объемов\nВедомость объемов работ", DocType.VOR),
+    ("Форма 5", ".xlsx", "Приложение 2\nк договору\nУтверждаю\nДиректор\n1 мая\nВедомость\nобъемов работ", DocType.VOR),
+    ("Протокол согласования", ".docx", "Техническое задание", DocType.TECH_PART),
+    ("Договор 1 приложение", ".docx", "Приложение к договору\nТехническое задание", DocType.TECH_PART),
+    ("Расчет нагрузок", ".pdf", "Опросный лист", DocType.QUESTIONNAIRE),
+    ("100-ПД-КР т2", ".pdf", "Опросный лист", DocType.QUESTIONNAIRE),
+    ("Протокол", ".docx", "Протокол заседания\nТехническое задание изменено", DocType.PROCUREMENT),
+    ("Паспорт насоса", ".docx", "Сведения\n" * 10 + "Опросный лист", DocType.REFERENCE),
+    ("Отчет", ".docx", "Сведения о работах. " * 7 + "Ведомость объемов работ", DocType.REFERENCE),
+    ("Расчет НМЦ", ".xlsx", "Ведомость объемов работ", DocType.ESTIMATE),
+    ("Смета", ".xlsx", "", DocType.ESTIMATE),
+    ("Форма 5", ".docx", "Технические требования", DocType.TECH_PART),
+    ("Протокол 3", ".docx", "Спецификация оборудования и материалов", DocType.SPEC_DRAWING),
+    ("Договор 3", ".pdf", "Спецификация оборудования", DocType.SPEC_DRAWING),
+    # Техническая часть разбирается только в Word: PDF и Excel читаются, если внутри другое.
+    ("Техническая часть", ".pdf", "Ведомость объемов работ", DocType.VOR),
+    ("Техническая часть", ".xlsx", "Ведомость объемов работ", DocType.VOR),
+    ("Техническая часть", ".pdf", "Техническое задание\nОпросный лист", DocType.TECH_PART),
+    ("5", ".pdf", "Техническая часть", DocType.SPEC_DRAWING),
+]
+
+
+@pytest.mark.parametrize(("stem", "ext", "head", "expected"), _COMMON_WORDS)
+def test_title_beats_common_word(stem: str, ext: str, head: str, expected: DocType) -> None:
     assert classify(stem, ext, head)[0] is expected
 
 

@@ -19,6 +19,11 @@ PLACE_KEY = "place"
 _DRAFT_KEY = "draft"
 
 
+def files_search_key(slug: str) -> str:
+    """Ключ поля поиска на «Документах»."""
+    return f"search-files-{slug}"
+
+
 def go(screen: str, slug: str | None = None) -> None:
     """Переключить экран и, при необходимости, тендер.
 
@@ -26,8 +31,11 @@ def go(screen: str, slug: str | None = None) -> None:
     виджета после того, как виджет создан.
     """
     st.session_state["screen"] = screen
-    # Место строки показывают только сразу после перехода к нему.
-    st.session_state.pop(PLACE_KEY, None)
+    # Место строки показывают только сразу после перехода к нему. Вместе с ним уходит
+    # поиск по его файлу, иначе «Документы» так и остались бы с одним файлом.
+    place = st.session_state.pop(PLACE_KEY, None)
+    if place is not None:
+        st.session_state[files_search_key(place.slug)] = ""
     close_draft()
     if slug is not None:
         st.session_state["slug"] = slug

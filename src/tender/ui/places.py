@@ -123,7 +123,7 @@ def open_column(
     """
     return st.column_config.ButtonColumn(
         "Документ",
-        width=105,
+        width=100,
         type="tertiary",
         key=key,
         on_click=open_clicked,

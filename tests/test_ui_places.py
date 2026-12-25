@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from docx import Document
@@ -11,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 import tender.ui
 from tender.config import work_dir
-from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory, load_inventory, save_inventory
 from tender.schema import (
     Category,
     Position,
@@ -21,6 +22,7 @@ from tender.schema import (
     save_positions,
 )
 from tender.ui import places
+from tender.ui import tabs as tabs_module
 from test_ui_file_view import make_pdf
 
 SLUG = "t"
@@ -246,3 +248,53 @@ def test_missing_file_is_named(work: Path) -> None:
     at.button(key="link-open-file-0").click().run()
     assert not at.exception
     assert "уже нет" in at.warning[0].value
+
+
+def test_back_restores_whole_file_list(work: Path) -> None:
+    """После «Назад» «Документы» снова показывают все файлы, а не один."""
+    at = _open("Не вошло в перечень")
+    at.button(key="link-open-file-0").click().run()
+    at.button(key="place-back").click().run()
+    at.button(key="screen-Документы").click().run()
+    assert not at.exception
+    assert at.text_input(key=f"search-files-{SLUG}").value == ""
+    assert "письмо.pdf" in _html(at)
+
+
+def test_search_keeps_files_to_check(work: Path) -> None:
+    """Поиск файла не прячет блок «Проверьте файлы»."""
+    path = work / "inventory.json"
+    inventory = load_inventory(path)
+    inventory.documents[2].doc_type = DocType.UNKNOWN
+    inventory.documents[2].relevant = False
+    save_inventory(inventory, path)
+    at = _open("Документы")
+    assert "Проверьте файлы: 1" in _html(at)
+    at.text_input(key=f"search-files-{SLUG}").set_value("чертёж").run()
+    assert not at.exception
+    assert "Проверьте файлы: 1" in _html(at)
+
+
+def test_start_tab_is_kept_while_tabs_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Начальная вкладка не меняется вслед за нажатиями: иначе Streamlit теряет нажатие."""
+    state: dict = {}
+    defaults = []
+
+    def fake(labels, default, key, on_change):
+        defaults.append(default)
+        state.setdefault(key, default)
+        return [SimpleNamespace(open=label == state[key]) for label in labels]
+
+    monkeypatch.setattr(tabs_module.st, "session_state", state)
+    monkeypatch.setattr(tabs_module.st, "tabs", fake)
+    tabs_module.remembered_tabs(["а", "б"], "k")
+    state["k"] = "б"
+    tabs_module.remembered_tabs(["а", "б"], "k")
+    assert defaults == ["а", "а"]
+    # Ушли на другой экран и вернулись.
+    del state["k"]
+    tabs_module.remembered_tabs(["а", "б"], "k")
+    assert defaults[-1] == "б"
+    # Число в названии изменилось: открытая вкладка остаётся.
+    tabs_module.remembered_tabs(["а", "б: 2"], "k")
+    assert defaults[-1] == "б: 2"

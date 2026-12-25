@@ -21,14 +21,14 @@ from tender.ui.places import OPEN_LABEL, first_place, open_column, open_labels, 
 from tender.ui.rows import format_quantity, in_file, matches, matches_position
 from tender.ui.search import file_box, search_box
 from tender.ui.style import count_text, muted, page_title
+from tender.ui.tabs import remember_tab, remembered_tabs
 from tender.workspace import work_dir
 
 _REJECTED_FILE = "rejected.json"
 _NODE_DETAILS_FILE = "node_details.json"
 _RESULT_FILE = "result.json"
 
-# Какая вкладка открыта.
-_OPENED_TAB = "rejected-tab"
+_TABS_KEY = "rejected-tabs"
 
 # Заголовки колонок вкладок экрана.
 _NODE_COLUMNS = ["Узел", "Документ", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
@@ -351,19 +351,6 @@ def _fits(position: Position, text: str, file: str | None) -> bool:
     return in_file(position, file) and matches_position(position, text)
 
 
-def _tabs(labels: list[str]) -> list[st.delta_generator.DeltaGenerator]:
-    """Вкладки экрана; открытая запоминается, чтобы вернуться на неё из документа."""
-    if st.session_state.pop("open-left", False):
-        st.session_state[_OPENED_TAB] = TAB_LEFT
-    tabs = st.tabs(
-        labels, default=st.session_state.get(_OPENED_TAB), key="rejected-tabs", on_change="rerun"
-    )
-    st.session_state[_OPENED_TAB] = next(
-        (label for label, tab in zip(labels, tabs) if tab.open), labels[0]
-    )
-    return tabs
-
-
 def render(slug: str | None) -> None:
     """Экран «Не вошло в перечень» для выбранного тендера."""
     page_title("Не вошло в перечень", "rejected")
@@ -388,7 +375,10 @@ def render(slug: str | None) -> None:
     with by_file:
         file = file_box(files | left_files(left), f"file-rejected-{slug}")
 
-    tab_rejected, tab_left, tab_nodes = _tabs([_TAB_REJECTED, TAB_LEFT, _TAB_NODES])
+    labels = [_TAB_REJECTED, TAB_LEFT, _TAB_NODES]
+    if st.session_state.pop("open-left", False):
+        remember_tab(_TABS_KEY, labels.index(TAB_LEFT))
+    tab_rejected, tab_left, tab_nodes = remembered_tabs(labels, _TABS_KEY)
     with tab_rejected:
         _rejected_tab(slug, rows, text, file)
     with tab_left:

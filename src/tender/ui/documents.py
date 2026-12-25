@@ -41,7 +41,7 @@ from tender.ui.places import Place, close_place, current_place, go_back, take_ne
 from tender.ui.progress import start_button, worker_warning
 from tender.ui.rows import matches
 from tender.ui.search import search_box
-from tender.ui.state import DOCUMENTS, go, is_draft, set_error
+from tender.ui.state import DOCUMENTS, files_search_key, go, is_draft, set_error
 from tender.ui.style import muted, note_box, page_title
 from tender.used_documents import is_outdated, remember_used
 from tender.workspace import create_tender, list_tenders, rename_tender, require_tender
@@ -436,7 +436,7 @@ def _place_box(slug: str, place: Place, title: str | None) -> None:
 def _all_files(slug: str) -> None:
     """Забыть место и снова показать все файлы."""
     close_place()
-    st.session_state[f"search-files-{slug}"] = ""
+    st.session_state[files_search_key(slug)] = ""
 
 
 def _files_table(
@@ -506,7 +506,7 @@ def _book(slug: str, no: int, active: bool) -> None:
 
 def _files(slug: str, no: int, found: Composition, active: bool) -> None:
     """Место, к которому перешли с другого экрана, поиск и файлы."""
-    search_key = f"search-files-{slug}"
+    search_key = files_search_key(slug)
     place = current_place(slug)
     if place is not None:
         titles = {item.path: item.title for item in found.files}
@@ -518,8 +518,14 @@ def _files(slug: str, no: int, found: Composition, active: bool) -> None:
                 view_place(slug, place)
         _place_box(slug, place, title)
     text = search_box("Поиск файла по имени, папке или виду документа", search_key)
-    _doubtful(slug, no, _find(found.doubtful, text), active)
-    _files_table(slug, no, found, _find(found.files, text), active)
+    shown = _find(found.files, text)
+    # Поиск не прячет файлы, которые надо проверить: найденное встаёт над ними.
+    if text.strip():
+        _files_table(slug, no, found, shown, active)
+        _doubtful(slug, no, found.doubtful, active)
+    else:
+        _doubtful(slug, no, found.doubtful, active)
+        _files_table(slug, no, found, shown, active)
 
 
 @st.fragment(run_every=2)

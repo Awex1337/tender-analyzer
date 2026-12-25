@@ -56,13 +56,19 @@ def test_all_rows_with_file_and_reason(tmp_path: Path, monkeypatch: pytest.Monke
 def test_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Поиск смотрит и на причину, файл отбирает свои строки, пустой отбор это говорит."""
     at = _open(tmp_path, monkeypatch)
-    at.text_input(key="full-text").set_value("итоговая").run()
+    at.text_input(key="search-full-t").set_value("итоговая").run()
     assert _names(at) == ["Итого"]
-    at.text_input(key="full-text").set_value("").run()
-    at.selectbox(key="full-file-t").set_value("б.pdf").run()
+    at.text_input(key="search-full-t").set_value("").run()
+    at.selectbox(key="file-full-t").set_value("б.pdf").run()
     assert _names(at) == ["Люк", "Скоба"]
-    at.text_input(key="full-text").set_value("такого нет").run()
+    at.text_input(key="search-full-t").set_value("такого нет").run()
     assert not at.dataframe and "Нет строк" in at.info[0].value
+
+
+def test_open_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Кнопка есть у каждой строки, даже неразобранной: у всех известно место."""
+    at = _open(tmp_path, monkeypatch)
+    assert all("Открыть" in label for label in at.dataframe[0].value["Документ"])
 
 
 def test_without_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

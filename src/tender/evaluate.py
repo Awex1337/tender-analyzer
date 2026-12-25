@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import lru_cache
 
 from pydantic import BaseModel, Field
 from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
@@ -57,6 +58,10 @@ _SIZE_RE = re.compile(r"\d+(?:[.,]\d+)?(?:х\d+(?:[.,]\d+)?)*")
 
 # Пробел вокруг дефиса убирается: «фр. 20-40» и «фр.20-40» — одно и то же.
 _DASH_SPACES_RE = re.compile(r"\s*-\s*")
+
+# Каждая позиция книги сравнивается с каждой строкой, а текст у них один и тот же:
+# разобранный текст помнится, иначе длинный перечень сверяется минутами.
+_remember = lru_cache(maxsize=1 << 15)
 
 # Точка или запятая, оторванная пробелом от предыдущего токена, сливается с ним: «7 б .» -> «7 б.»
 _DETACHED_PUNCT_RE = re.compile(r"\s+([.,])")
@@ -154,7 +159,13 @@ def _display_name(position: Position) -> str:
     return f"{position.name} {position.mark or ''}".strip()
 
 
-def _match_text(position: Position) -> str:
+def _label(position: Position) -> str:
+    """Наименование с маркой: по этой строке позиции и сравниваются."""
+    return f"{position.name} {position.mark or ''}"
+
+
+@_remember
+def _match_text(label: str) -> str:
     """Текст сопоставления позиции: наименование с маркой, нормализованный и приведённый к общим эквивалентам.
 
     Снимают класс исполнения кабеля в скобках («кввгэнг(а)-ls» -> «кввгэнг-ls»), убирают
@@ -164,7 +175,7 @@ def _match_text(position: Position) -> str:
     """
     # Кракозябры чинятся до нормализации: norm_text переводит строку в нижний регистр и
     # меняет символы, после чего fix_mojibake уже не узнаёт «í» в диапазоне U+00C0..U+00FF.
-    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
+    text = norm_text(fix_mojibake(label))
     text = _EXECUTION_CLASS_RE.sub("", text)
     # «фр. 20-40» и «фр.20-40», «7 б . поворот» и «7б. поворот» должны совпадать.
     text = _DASH_SPACES_RE.sub("-", _DETACHED_PUNCT_RE.sub(r"\1", text))
@@ -174,7 +185,8 @@ def _match_text(position: Position) -> str:
     )
 
 
-def _mark_words(position: Position) -> set[str]:
+@_remember
+def _mark_words(label: str) -> frozenset[str]:
     """Значимые слова марки позиции: приведённые к нижнему регистру и кириллице.
 
     Берутся только буквенные последовательности с двумя и более заглавными буквами
@@ -183,7 +195,7 @@ def _mark_words(position: Position) -> set[str]:
     words: set[str] = set()
     # Марка — это буквы: цифры («20-40», «1.234-5») в ней не участвуют, поэтому
     # буквенные последовательности ищутся регулярным выражением по всему тексту.
-    for token in _LETTER_RUN_RE.findall(f"{position.name} {position.mark or ''}"):
+    for token in _LETTER_RUN_RE.findall(label):
         # Маркой считается последовательность с двумя и более заглавными буквами.
         if sum(char.isupper() for char in token) < 2:
             continue
@@ -191,35 +203,37 @@ def _mark_words(position: Position) -> set[str]:
         if word in _MARK_STOPWORDS:
             continue
         words.add(word)
-    return words
+    return frozenset(words)
 
 
-def _size_tokens(position: Position) -> set[str]:
+@_remember
+def _size_tokens(label: str) -> frozenset[str]:
     """Размеры позиции: числа и сечения из наименования и марки.
 
     Знак умножения между цифрами становится «х», латинские двойники — кириллицей,
     цифры единиц измерения («мм2», «м3») вырезаются.
     """
-    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
+    text = norm_text(fix_mojibake(label))
     # Латинские двойники приводятся к кириллице явно: знак «х» в сечении ищется кириллический.
     text = text.translate(_HOMOGLYPH_TABLE)
     text = _SIZE_MULTIPLY_RE.sub("х", text)
     text = _UNIT_DIGIT_RE.sub("", text)
-    return {match.group().replace(".", ",") for match in _SIZE_RE.finditer(text)}
+    return frozenset(match.group().replace(".", ",") for match in _SIZE_RE.finditer(text))
 
 
-def _stems(position: Position) -> set[str]:
+@_remember
+def _stems(label: str) -> frozenset[str]:
     """Основы слов позиции: только буквенные слова не короче трёх символов, обрезанные до четырёх.
 
     Слова ищутся регулярным выражением, а не ``split()``: токены вроде «фр.20-40» и «7б.»
     иначе дают основы из пунктуации и цифр вместо букв «фр» и «б».
     """
-    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''}"))
-    return {
+    text = norm_text(fix_mojibake(label))
+    return frozenset(
         word[:_STEM_LEN]
         for word in re.findall(r"[^\W\d_]+", text)
         if len(word) >= _STEM_MIN_LEN
-    }
+    )
 
 
 def _pair_score(gold: Position, pred: Position, threshold: float) -> float | None:
@@ -230,25 +244,25 @@ def _pair_score(gold: Position, pred: Position, threshold: float) -> float | Non
     порога пара всё равно допускается, когда наборы чисел совпадают, количества
     согласуются и основы слов совпадают: тогда возвращается сам порог.
     """
-    gold_text = _match_text(gold)
-    pred_text = _match_text(pred)
+    gold_text = _match_text(_label(gold))
+    pred_text = _match_text(_label(pred))
     score = token_set_ratio(gold_text, pred_text)
     if _admissible(score, threshold, gold_text, pred_text):
         return score
 
-    gold_marks = _mark_words(gold)
-    pred_marks = _mark_words(pred)
+    gold_marks = _mark_words(_label(gold))
+    pred_marks = _mark_words(_label(pred))
     if gold_marks and pred_marks and not gold_marks & pred_marks:
         return None
 
-    gold_sizes = {token for token in _size_tokens(gold) if "х" in token}
-    pred_sizes = {token for token in _size_tokens(pred) if "х" in token}
+    gold_sizes = {token for token in _size_tokens(_label(gold)) if "х" in token}
+    pred_sizes = {token for token in _size_tokens(_label(pred)) if "х" in token}
     if gold_sizes and pred_sizes and gold_sizes != pred_sizes:
         return None
 
     # Числа для правил допустимости ниже берутся из сечений и размеров, а не из всех токенов.
-    gold_numbers = _size_tokens(gold)
-    pred_numbers = _size_tokens(pred)
+    gold_numbers = _size_tokens(_label(gold))
+    pred_numbers = _size_tokens(_label(pred))
     if score >= threshold:
         if (
             not gold_numbers
@@ -263,7 +277,7 @@ def _pair_score(gold: Position, pred: Position, threshold: float) -> float | Non
         gold_numbers
         and gold_numbers == pred_numbers
         and _quantities_agree(gold.quantity, pred.quantity)
-        and token_set_ratio(" ".join(_stems(gold)), " ".join(_stems(pred))) >= threshold
+        and token_set_ratio(" ".join(_stems(_label(gold))), " ".join(_stems(_label(pred)))) >= threshold
     ):
         return threshold
 
@@ -292,13 +306,19 @@ def _quantities_equal(gold_qty: float | None, pred_qty: float | None) -> bool:
     return _quantities_agree(gold_qty, pred_qty)
 
 
+@_remember
+def _numbers(text: str) -> frozenset[str]:
+    """Числа из текста сопоставления."""
+    return frozenset(numeric_tokens(text))
+
+
 def _admissible(score: float, threshold: float, gold_text: str, pred_text: str) -> bool:
     """A pair is admissible when it is similar enough and its numbers do not clash."""
     if score < threshold:
         return False
 
-    gold_numbers = numeric_tokens(gold_text)
-    pred_numbers = numeric_tokens(pred_text)
+    gold_numbers = _numbers(gold_text)
+    pred_numbers = _numbers(pred_text)
     # The numeric constraint only applies when both sides actually carry numbers.
     if not gold_numbers or not pred_numbers:
         return True
@@ -317,7 +337,7 @@ def _match(
                 continue
             # При равных оценях выше стоит пара с согласующимися количествами.
             qty_rank = 0 if _quantities_agree(gold_position.quantity, pred_position.quantity) else 1
-            tiebreak = token_sort_ratio(_match_text(gold_position), _match_text(pred_position))
+            tiebreak = token_sort_ratio(_match_text(_label(gold_position)), _match_text(_label(pred_position)))
             candidates.append((-score, qty_rank, -tiebreak, gold_idx, pred_idx, score))
 
     # Best scores first; ties are broken by quantities, name similarity and list order.
@@ -402,7 +422,13 @@ def _match_by_words(
 
 def _evidence_text(position: Position, extra: str = "") -> str:
     """Текст позиции для второй ступени: кириллица, единый знак размера и точка в числах."""
-    text = norm_text(fix_mojibake(f"{position.name} {position.mark or ''} {extra}"))
+    return _evidence_form(f"{_label(position)} {extra}")
+
+
+@_remember
+def _evidence_form(line: str) -> str:
+    """Строка в написании второй ступени."""
+    text = norm_text(fix_mojibake(line))
     return re.sub(r"(?<=\d)[x×*](?=\d)", "х", text.translate(_HOMOGLYPH_TABLE)).replace(",", ".")
 
 
@@ -461,7 +487,7 @@ def _evidence_score(gold: Position, pred: Position) -> float | None:
     )
     if gold_fire and pred_fire and gold_fire.groups() != pred_fire.groups():
         return None
-    gold_marks, pred_marks = _mark_words(gold), _mark_words(pred)
+    gold_marks, pred_marks = _mark_words(_label(gold)), _mark_words(_label(pred))
     if gold_marks and pred_marks and not gold_marks & pred_marks:
         return None
     pred_full = _evidence_text(pred, pred.characteristics or "")

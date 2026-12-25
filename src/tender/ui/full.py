@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from tender.config import work_dir
 from tender.full_list import FullRow, State, load_full_rows
-from tender.normalize import norm_text
 from tender.review import name_with_mark, source_files, unit_or_dash
 from tender.safe_store import check_ready
-from tender.ui.rows import format_quantity
+from tender.ui.places import first_place, open_column, open_labels
+from tender.ui.rows import format_quantity, in_file, matches
+from tender.ui.search import file_box, search_box
 from tender.ui.source_view import render_source
 from tender.ui.style import muted, page_title
 
@@ -27,12 +28,15 @@ _OLD_TEXT = (
     "Тендер обработан прежней версией программы, неразобранных строк здесь нет. Обработайте его заново."
 )
 
+_OPEN = "Документ"
+
 #: Столбцы таблицы и их ширина в точках. Файл стоит сразу за количеством, чтобы был виден без прокрутки.
 COLUMNS: dict[str, int] = {
     "Наименование": 380,
     "Ед.": 60,
     "Кол-во": 80,
     "Файл": 230,
+    _OPEN: 105,
     "Что со строкой": 150,
     "Почему": 380,
     "Место": 420,
@@ -57,29 +61,21 @@ def _stamps(folder: Path) -> tuple[int, ...]:
     return tuple(path.stat().st_mtime_ns if path.exists() else 0 for path in paths)
 
 
-def _file(row: FullRow) -> str:
-    """Файл, из которого взята строка."""
-    return row.position.sources[0].file if row.position.sources else ""
-
-
 def visible_rows(
-    rows: list[FullRow], state: State | None = None, file: str = "", text: str = ""
+    rows: list[FullRow], state: State | None = None, file: str | None = None, text: str = ""
 ) -> list[FullRow]:
-    """Отбор строк: что со строкой стало, файл и слова из названия, причины или места."""
-    needle = norm_text(text)
+    """Отбор строк: что со строкой стало, файл и слова из названия, марки или причины."""
     return [
         row
         for row in rows
         if (state is None or row.state is state)
-        and (not file or _file(row) == file)
-        and (
-            not needle
-            or needle in norm_text(f"{name_with_mark(row.position)} {row.reason} {row.place}")
-        )
+        and in_file(row.position, file)
+        and matches(text, name_with_mark(row.position), row.position.note, row.reason)
     ]
 
 
-def _frame(rows: list[FullRow]) -> pd.DataFrame:
+def _frame(rows: list[FullRow], labels: list[str]) -> pd.DataFrame:
+    """Таблица строк; ``labels`` — надписи кнопок перехода к документу."""
     return pd.DataFrame(
         [
             (
@@ -87,11 +83,12 @@ def _frame(rows: list[FullRow]) -> pd.DataFrame:
                 unit_or_dash(row.position),
                 format_quantity(row.position.quantity),
                 source_files(row.position),
+                label,
                 row.state.value,
                 row.reason,
                 row.place,
             )
-            for row in rows
+            for row, label in zip(rows, labels)
         ],
         columns=list(COLUMNS),
     )
@@ -107,25 +104,23 @@ def _filters(slug: str, rows: list[FullRow]) -> list[FullRow]:
         key=f"full-state-{slug}",
         format_func=lambda item: f"{_ALL}: {len(rows)}" if item is None else f"{item.value}: {counts[item]}",
         label_visibility="collapsed",
+        persist_state="session",
     )
-    text, file = st.columns([3, 3], vertical_alignment="bottom")
-    files = list(dict.fromkeys(name for row in rows if (name := _file(row))))
-    chosen = file.selectbox(
-        "Файл",
-        ["", *files],
-        key=f"full-file-{slug}",
-        format_func=lambda path: PurePosixPath(path).name if path else _ALL,
-    )
-    needle = text.text_input("Поиск по названию, причине и месту", key="full-text")
-    return visible_rows(rows, state, chosen, needle)
+    search, by_file = st.columns([3, 2])
+    with search:
+        text = search_box("Поиск по названию, марке и причине", f"search-full-{slug}")
+    with by_file:
+        file = file_box((source.file for row in rows for source in row.position.sources), f"file-full-{slug}")
+    return visible_rows(rows, state, file, text)
 
 
 def _table(slug: str, rows: list[FullRow]) -> FullRow | None:
     """Таблица строк; возвращает выбранную."""
     # Ключ зависит от отбора: иначе выбранный номер указал бы на другую строку.
     key = f"full-table-{slug}-{hash(tuple((row.place, row.position.name) for row in rows))}"
+    places = [first_place(row.position, name_with_mark(row.position)) for row in rows]
     event = st.dataframe(
-        _frame(rows),
+        _frame(rows, open_labels(places)),
         key=key,
         hide_index=True,
         on_select="rerun",
@@ -135,7 +130,8 @@ def _table(slug: str, rows: list[FullRow]) -> FullRow | None:
         column_config={
             name: st.column_config.TextColumn(width=width, alignment="right" if name == "Кол-во" else None)
             for name, width in COLUMNS.items()
-        },
+        }
+        | {_OPEN: open_column(slug, f"{key}-open", places)},
     )
     selection = event.selection
     numbers = list(selection.rows) or [cell[0] for cell in selection.cells]

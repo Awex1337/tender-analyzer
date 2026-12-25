@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from rapidfuzz.fuzz import token_set_ratio
 
-from tender.evaluate import _match_text, evaluate, report_markdown
+from tender.evaluate import _label, _match_text, evaluate, report_markdown
 from tender.schema import Category, Position, PositionList
 
 TENDER = "Тендер № 42"
@@ -236,8 +236,8 @@ def test_mojibake_in_reference_and_result_is_matched() -> None:
         unit="м",
     )
 
-    gold_text = _match_text(gold)
-    pred_text = _match_text(pred)
+    gold_text = _match_text(_label(gold))
+    pred_text = _match_text(_label(pred))
 
     # Починка кракозябры применяется к обеим сторонам сопоставления.
     assert "длиной" in gold_text

@@ -110,3 +110,33 @@ def test_order_and_empty_input() -> None:
     hints = find_hints([_position("Зонт"), _position("Хомут стяжной")], [*_COMMON, row], [])
     assert hints[0] is None and hints[1].row is row
     assert find_hints([_position("Зонт"), _position("—")], [], []) == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("book", "document"),
+    [
+        ("Насос дренажный погружной с поплавковым выключателем и обратным клапаном 16 А", "25 А"),
+        ("Насос дренажный погружной с поплавковым выключателем и обратным клапаном Б24", "С24"),
+        ("Насос дренажный погружной с поплавковым выключателем и обратным клапаном", "НД-7"),
+        ("Насос дренажный погружной с поплавковым выключателем и обратным клапаном, шланг 5 м", "10 м"),
+        ("Насос дренажный погружной, не взрывозащищенный, с поплавковым выключателем", None),
+    ],
+)
+def test_one_number_or_negation_makes_it_only_possible(book: str, document: str | None) -> None:
+    """Длинное название отличается одним числом, маркой или отрицанием: это другое изделие."""
+    if document is None:
+        other = book.replace("не ", "")
+    elif document.endswith("7"):
+        other = f"{book} {document}"
+    else:
+        other = " ".join(book.split()[: -len(document.split())]) + f" {document}"
+    for gold, row in ((book, other), (other, book)):
+        hint = _hint(_position(gold), _row(row))
+        assert hint.row.position.name == row
+        assert hint.where == "Возможно, в перечне"
+        assert _hint(_position(gold), _row(gold)).where == "Есть в перечне"
+
+
+def test_quantity_repeated_in_the_name_is_not_a_difference() -> None:
+    hint = _hint(_position("Хомут стяжной – 9 шт.", 9), _row("Хомут стяжной", 4))
+    assert hint.where == "Есть в перечне"

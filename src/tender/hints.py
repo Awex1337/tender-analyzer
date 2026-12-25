@@ -24,7 +24,7 @@ from tender.full_list import FullRow, State
 from tender.normalize import _UNIT_CANONICALS, norm_text, norm_unit
 from tender.review import name_with_mark
 from tender.schema import Category, Position
-from tender.word_match import _stems, is_typo, split_name
+from tender.word_match import _NEGATIONS, _stems, is_typo, split_name
 
 __all__ = ["Hint", "find_hints"]
 
@@ -73,7 +73,8 @@ class Hint:
 
     Attributes:
         row: Строка полного перечня.
-        sure: Названия совпали почти целиком; иначе совпадение только возможное.
+        sure: Названия совпали почти целиком, а числа, марки и отрицания — все до одного;
+            иначе совпадение только возможное.
         taken: Строка перечня уже сошлась с другой позицией книги.
     """
 
@@ -110,6 +111,7 @@ class _Name:
     words: frozenset[str]
     codes: frozenset[str]
     abbreviations: frozenset[str]
+    negations: frozenset[str]
 
     @property
     def tokens(self) -> frozenset[str]:
@@ -140,6 +142,7 @@ def _parse(position: Position) -> tuple[_Name, list[Position]]:
         codes=frozenset(re.sub(r"[\W_]", "", code) for code in parts.codes)
         - {"", *_UNIT_CANONICALS},
         abbreviations=frozenset(_ABBREVIATION_RE.findall(norm_text(text))),
+        negations=_NEGATIONS.intersection(parts.words),
     )
     return name, amounts
 
@@ -147,6 +150,37 @@ def _parse(position: Position) -> tuple[_Name, list[Position]]:
 def _bare(code: str) -> str:
     """Код без одной-двух букв впереди: «с24» и «24», «ф108х4» и «108х4»."""
     return re.sub(r"^[^\W\d_]{1,2}(?=\d)", "", code)
+
+
+def _same_code(left: str, right: str) -> bool:
+    """Одно и то же число или марка; буква впереди бывает только у одного: «с24» и «б24» — разное."""
+    if left == right:
+        return True
+    return _bare(left) == _bare(right) and (left == _bare(left)) != (right == _bare(right))
+
+
+def _same_product(left: _Name, right: _Name) -> bool:
+    """True, когда в названиях совпали все числа и марки и нет расхождения в отрицаниях.
+
+    В длинном названии другой номинал почти не меняет долю общих слов, а изделие уже другое.
+    """
+    return left.negations == right.negations and all(
+        any(_same_code(code, other) for other in theirs)
+        for ours, theirs in ((left.codes, right.codes), (right.codes, left.codes))
+        for code in ours
+    )
+
+
+def _same_tails(left: list[Position], right: list[Position]) -> bool:
+    """True, когда количество из конца названия есть и у другой строки или повторяет своё.
+
+    Иначе это характеристика («рулетка 5 м»), и по ней изделия разные.
+    """
+    return all(
+        any(_same_supply(tail, item) for item in (own[0], *others))
+        for own, others in ((left, right), (right, left))
+        for tail in own[1:]
+    )
 
 
 class _Finder:
@@ -158,7 +192,9 @@ class _Finder:
         self._taken = [
             row.state is State.LISTED and position_key(row.position) not in free for row in self.rows
         ]
-        self.names = [_parse(row.position)[0] for row in self.rows]
+        parsed = [_parse(row.position) for row in self.rows]
+        self.names = [name for name, _ in parsed]
+        self._amounts = [amounts for _, amounts in parsed]
         self._known = Counter(token for name in self.names for token in name.tokens)
         self._by_stem: dict[str, set[str]] = defaultdict(set)
         self._by_start: dict[str, set[str]] = defaultdict(set)
@@ -177,9 +213,8 @@ class _Finder:
         """Слова и коды строк, похожие на ``token``, и насколько каждому верить."""
         found = {token: 1.0} if token in self._known else {}
         if not is_word:
-            # Буква есть только у одного из кодов: «с24» и «б24» — разное.
             for code in self._by_bare.get(_bare(token), ()):
-                if (code == _bare(code)) != (token == _bare(token)):
+                if _same_code(token, code):
                     found.setdefault(code, _BARE_CODE)
             return found
         for stem in _stems(token):
@@ -225,7 +260,11 @@ class _Finder:
             score = (gold_share + row_share) / 2 + _amount_bonus(amounts, row.position)
             if score < _MIN_SCORE:
                 continue
-            sure = min(gold_share, row_share) >= _SURE_SHARE
+            sure = (
+                min(gold_share, row_share) >= _SURE_SHARE
+                and _same_product(name, other)
+                and _same_tails(amounts, self._amounts[number])
+            )
             # Свободная строка перечня полезнее той, что уже сошлась с другой позицией книги.
             order = (_STATE_ORDER.index(row.state), self._taken[number])
             found.append((-round(score / _SCORE_STEP), order, -score, number, sure))

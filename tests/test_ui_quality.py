@@ -11,7 +11,14 @@ from streamlit.testing.v1 import AppTest
 
 from tender.bench import CSV_HEADER
 from tender.edits import Edits, result_version, save_edits
-from tender.schema import Category, Position, PositionList, save_positions
+from tender.schema import (
+    Category,
+    Position,
+    PositionList,
+    SourceRef,
+    load_positions,
+    save_positions,
+)
 
 _SLUG = "kachestvo"
 _SCREEN = "Качество"
@@ -133,7 +140,9 @@ def test_run_shows_metrics(data_dir: Path) -> None:
     assert [tab.label for tab in at.tabs] == [
         "Пропущено: 1", "Лишнее: 1", "Не совпало количество: 0",
     ]
-    assert at.dataframe[0].value.iloc[0].tolist() == ["Лампа 100Вт", "10", "шт", ""]
+    assert at.dataframe[0].value.iloc[0].tolist() == [
+        "Лампа 100Вт", "10", "шт", "Похожей нет", "", "", "", "", "",
+    ]
     assert at.dataframe[1].value.iloc[0].tolist() == ["Автомат 32А", "4", "шт", "", "", ""]
 
 
@@ -225,3 +234,35 @@ def test_history_shows_past_runs(data_dir: Path) -> None:
     assert at.dataframe[0].value.iloc[0].tolist() == [
         "02.01.2026 03:04", "patch 1", "77,5 %", "40 %",
     ]
+
+
+def test_missed_position_has_a_hint(data_dir: Path) -> None:
+    """У ненайденной позиции видно, где лежит похожая строка; полноту подсказка не меняет."""
+    source = SourceRef(file="папка/смета.pdf", page=3)
+    job = Position(
+        name="Лампа 100Вт", quantity=10, unit="шт", category=Category.WORK, sources=[source]
+    )
+    path = data_dir / "work" / _SLUG / "result.json"
+    listed = load_positions(path)
+    listed.positions.append(job)
+    save_positions(path, listed)
+
+    at = _open_quality(_app())
+    at.button(key="quality-run").click().run()
+    assert not at.exception
+    assert metrics(at)[0] == "50 %"
+    assert at.dataframe[0].value.iloc[0].tolist() == [
+        "Лампа 100Вт", "10", "шт", "Есть в работах", "Лампа 100Вт", "10 шт",
+        ":material/open_in_new: Открыть", "", "",
+    ]
+
+
+def test_quality_works_without_hints(data_dir: Path) -> None:
+    """Прочитанные строки испорчены: сравнение видно, подсказок нет, причина названа."""
+    (data_dir / "work" / _SLUG / "positions.json").write_text("{", encoding="utf-8")
+    at = _open_quality(_app())
+    at.button(key="quality-run").click().run()
+    assert not at.exception
+    assert metrics(at)[0] == "50 %"
+    assert at.dataframe[0].value.iloc[0].tolist() == ["Лампа 100Вт", "10", "шт", ""]
+    assert "Подсказки к пропущенным позициям недоступны" in at.error[0].value

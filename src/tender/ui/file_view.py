@@ -1,0 +1,89 @@
+"""Просмотр и скачивание файла тендера в браузере.
+
+Программу могут открыть по ссылке с другого компьютера, поэтому файл
+показывается и отдаётся через страницу, а не открывается на этом компьютере.
+"""
+
+from __future__ import annotations
+
+import html
+from pathlib import Path
+
+import streamlit as st
+
+from tender.config import work_dir
+from tender.preview import document_path, pdf_page_count, pdf_sheet
+
+__all__ = ["file_button"]
+
+# Ширина картинки страницы: на листе А1 ещё читается основная надпись.
+_SHEET_WIDTH = 2400
+
+_PAGE_KEY = "file-page"
+
+
+@st.cache_data(max_entries=30, show_spinner="Открываю страницу…")
+def _sheet(path: str, mtime: float, page: int) -> bytes:
+    """Картинка страницы; ``mtime`` в ключе кэша, чтобы заметить замену файла."""
+    return pdf_sheet(Path(path), page, _SHEET_WIDTH)
+
+
+def _download(path: Path, key: str, *, link: bool) -> None:
+    """Кнопка скачивания; файл читается с диска только после нажатия."""
+    st.download_button(
+        "Скачать",
+        path.read_bytes,
+        file_name=path.name,
+        mime="application/octet-stream",
+        key=key,
+        type="tertiary" if link else "secondary",
+        on_click="ignore",
+    )
+
+
+def _turn(step: int, total: int) -> None:
+    """Перелистнуть; при быстрых нажатиях за край документа не выйти."""
+    st.session_state[_PAGE_KEY] = min(max(st.session_state[_PAGE_KEY] + step, 1), total)
+
+
+@st.dialog("Просмотр файла", width="large")
+def _view(path: Path) -> None:
+    """Страницы PDF по одной и кнопка скачивания."""
+    st.html(f'<div class="ta-file">{html.escape(path.name)}</div>')
+    try:
+        total = pdf_page_count(path)
+    except Exception as error:
+        st.warning(f"Не удалось показать файл, скачайте его: {error}")
+        _download(path, "file-download", link=False)
+        return
+    page = st.session_state.setdefault(_PAGE_KEY, 1)
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.button("Назад", key="file-prev", disabled=page <= 1, on_click=_turn, args=(-1, total))
+        st.number_input(
+            f"Страница из {total}", min_value=1, max_value=total, key=_PAGE_KEY, width=160
+        )
+        st.button("Вперёд", key="file-next", disabled=page >= total, on_click=_turn, args=(1, total))
+        _download(path, "file-download", link=False)
+    try:
+        st.image(_sheet(str(path), path.stat().st_mtime, page), width=_SHEET_WIDTH)
+    except Exception as error:
+        st.warning(f"Не удалось показать страницу, скачайте файл: {error}")
+
+
+def file_button(slug: str, file: str, ident: str) -> None:
+    """Кнопка файла: PDF открывается в окне просмотра, остальное скачивается.
+
+    Args:
+        slug: Имя тендера.
+        file: Путь файла в описи.
+        ident: Часть ключа кнопки, своя у каждого файла.
+    """
+    path = document_path(work_dir(slug), file)
+    key = f"link-file-{ident}"
+    if path is None:
+        st.button("Нет файла", key=key, type="tertiary", disabled=True)
+    elif path.suffix.lower() != ".pdf":
+        _download(path, key, link=True)
+    elif st.button("Открыть", key=key, type="tertiary"):
+        st.session_state.pop(_PAGE_KEY, None)
+        _view(path)

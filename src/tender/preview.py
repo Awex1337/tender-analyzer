@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 from docx.table import Table
 from openpyxl import load_workbook
@@ -14,6 +15,12 @@ from tender.extract.docx_tables import _aligned_rows
 from tender.pdf.ocr import render_page
 
 _TBL_SUFFIX = "}tbl"
+
+# pdfium нельзя вызывать из двух потоков сразу, а у каждого открытого окна свой поток.
+_PDFIUM = Lock()
+
+# Качество JPEG при просмотре: сканы весят в разы меньше, чем в PNG.
+_JPEG_QUALITY = 85
 
 
 @dataclass(slots=True)
@@ -107,7 +114,37 @@ def xlsx_rows(path: Path, sheet: str, row: int, around: int = 5) -> TablePreview
 
 def pdf_page(path: Path, page: int, dpi: int = 110) -> bytes:
     """Страница pdf как PNG-байты."""
-    image, _scale = render_page(path, page, dpi)
+    with _PDFIUM:
+        image, _scale = render_page(path, page, dpi)
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def pdf_page_count(path: Path) -> int:
+    """Сколько страниц в pdf."""
+    import pypdfium2 as pdfium
+
+    with _PDFIUM:
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
+
+
+def pdf_sheet(path: Path, page: int, width: int) -> bytes:
+    """Страница pdf как JPEG шириной ``width`` точек, какого бы размера ни был лист."""
+    import pypdfium2 as pdfium
+
+    with _PDFIUM:
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            sheet = pdf[page - 1]
+            image = sheet.render(scale=width / sheet.get_width()).to_pil()
+            sheet.close()
+        finally:
+            pdf.close()
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="JPEG", quality=_JPEG_QUALITY)
     return buffer.getvalue()

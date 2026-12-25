@@ -33,6 +33,7 @@ from tender.tender_files import (
     replace_book,
     restore_document,
 )
+from tender.ui.file_view import file_button
 from tender.ui.progress import start_button, worker_warning
 from tender.ui.state import DOCUMENTS, go, is_draft, set_error
 from tender.ui.style import muted, note_box, page_title
@@ -75,8 +76,8 @@ _UPLOADS: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
 )
 _BOOK_TYPES = ["xlsx", "xlsm"]
 
-# Ширина столбцов: файл, что это, учитывать, замечание, убрать.
-_WIDTHS = [3, 3.3, 1.2, 2.3, 1.1]
+# Ширина столбцов: файл, открыть, что это, учитывать, замечание, убрать.
+_WIDTHS = [3, 1.2, 3.1, 1.2, 2.2, 1.1]
 
 # Сколько непонятных файлов назвать в предупреждении.
 _NAMED = 2
@@ -266,7 +267,7 @@ def widget_id(item: FileCheck) -> str:
 
 
 def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) -> None:
-    """Строка файла: что это, учитывать ли, замечание, «Убрать»."""
+    """Строка файла: открыть, что это, учитывать ли, замечание, «Убрать»."""
     with st.container(key=f"row-file-{number}"):
         columns = st.columns(_WIDTHS, vertical_alignment="center")
         folder, _, name = item.title.rpartition("/")
@@ -278,8 +279,10 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             kind for kind in TYPE_LABELS if kind is not DocType.ARCHIVE or kind is item.doc_type
         ]
         ident = widget_id(item)
+        with columns[1]:
+            file_button(slug, item.path, f"{slug}-{no}-{ident}")
         type_key = f"doc-type-{slug}-{no}-{ident}"
-        columns[1].selectbox(
+        columns[2].selectbox(
             "Что это",
             options,
             index=options.index(item.doc_type),
@@ -291,7 +294,7 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             args=(slug, item.path, type_key),
         )
         relevant_key = f"doc-relevant-{slug}-{no}-{ident}"
-        columns[2].checkbox(
+        columns[3].checkbox(
             "Да" if item.relevant else "Нет",
             value=item.relevant,
             key=relevant_key,
@@ -299,8 +302,8 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             on_change=_on_relevant,
             args=(slug, item.path, relevant_key),
         )
-        columns[3].html(f'<div class="ta-note">{html.escape(item.note)}</div>')
-        columns[4].button(
+        columns[4].html(f'<div class="ta-note">{html.escape(item.note)}</div>')
+        columns[5].button(
             "Убрать",
             key=f"danger-remove-{number}",
             type="tertiary",
@@ -318,7 +321,7 @@ def _files_table(slug: str, no: int, found: Composition, active: bool) -> None:
         f"Не читается: {len(found.unread)}."
     )
     with st.container(border=True, key="table-files"):
-        for column, title in zip(st.columns(_WIDTHS), ("Файл", "Что это", "Учитывать", "Замечание")):
+        for column, title in zip(st.columns(_WIDTHS), ("Файл", "", "Что это", "Учитывать", "Замечание")):
             column.html(f'<div class="ta-muted">{title}</div>')
         for number, item in enumerate(found.files):
             _file_row(slug, no, number, item, active)

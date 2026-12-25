@@ -242,7 +242,8 @@ def _new_codes(link: _Link) -> frozenset[str]:
 
 def _designation(link: _Link) -> tuple[str, bool]:
     """Марка или размер с чертежа, которых нет в ведомости, и годятся ли они в графу марки."""
-    codes = _new_codes(link)
+    # Пустую графу марки заполняет и то, что в ведомости стоит только в примечании.
+    codes = _new_codes(link) if link.target.position.mark else link.row.codes - link.target.codes
     if not codes or _same_mark_text(link.row, link.target):
         return "", False
     position = link.row.position

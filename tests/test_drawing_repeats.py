@@ -132,6 +132,14 @@ def test_designation_from_drawing_is_not_lost(statement: Row, drawing: Row, mark
     assert (position.name, position.mark, position.note) == (statement[0], mark, note)
 
 
+def test_mark_known_only_from_note_fills_empty_mark() -> None:
+    statement = _table([*_COMMON, ("Стойка медная", None, 16, "шт")], 1, False)
+    statement[-1].note = "АБ-7"
+    drawing = _table([*_COMMON, ("Стойка медная", "АБ-7", 2, None)], 9, True)
+    position = fold_drawing_repeats([*statement, *drawing])[0][-1]
+    assert (position.mark, position.note) == ("АБ-7", "АБ-7; на чертеже (с. 9): 2")
+
+
 def test_drawings_with_different_marks_do_not_share_one_row() -> None:
     """В ведомости общее название, а два чертежа называют разные марки."""
     rows = _table([*_COMMON, ("Реле", None, 2, "шт")], 1, False)

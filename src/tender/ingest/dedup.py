@@ -229,6 +229,9 @@ def _mark_same_doc_other_format(
             if useful(keeper) == USE_SECTION and (loser.ext.lower() != ".pdf" or loser.scan_pages):
                 # В Word может не быть того, что лежит в сканах PDF или в книге Excel.
                 continue
+            if any(a.section and b.doc_type is DocType.VOR for a, b in ((first, second), (second, first))):
+                # Ведомость объёмов работ рядом с разделом проекта — другой документ.
+                continue
             loser.duplicate_of = keeper.path
             loser.duplicate_reason = "same_doc_other_format"
             loser.relevant = False

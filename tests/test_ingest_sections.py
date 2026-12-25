@@ -273,6 +273,16 @@ def test_word_section_does_not_hide_pdf(raw: Path) -> None:
     assert [p.name for p in load_positions(work_dir("t") / "positions.json").positions] == ["Насос"]
 
 
+def test_job_list_beside_section_is_not_a_copy(raw: Path) -> None:
+    """Ведомость в Excel и раздел с тем же именем — разные документы, читаются оба."""
+    make_pdf_cyr(raw / "100-ПД-СМ.pdf", [_prose, _prose, _prose, _spec], landscape(A3))
+    book = Workbook()
+    book.active.append(["Ведомость объемов работ"])
+    book.save(raw / "100-ПД-СМ.xlsx")
+    found = _documents(raw)
+    assert found["100-ПД-СМ.pdf"].relevant and found["100-ПД-СМ.xlsx"].relevant
+
+
 def test_scanned_pdf_beside_word_section_is_shown(raw: Path) -> None:
     """Word прочитан, но сканы в PDF остались: человек должен их увидеть."""
     _word(raw / "100-ПД-КР.docx")

@@ -1,4 +1,4 @@
-"""Экран «Не вошло в перечень»: отклонённые строки, состав узлов, работы и машины."""
+"""Экран «Не вошло в перечень»: отклонённые строки, неразобранное и состав узлов."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import streamlit as st
 
 from tender.assemble.store import read_json_list
 from tender.edits import DELETED_REASON, AddedPosition, Edits, delete_rows, open_edits
-from tender.extract.base import MachineItem, WorkItem
 from tender.leftovers import view_leftovers
 from tender.review import first_source, name_with_mark, source_place, unit_or_dash
 from tender.schema import NodeDetail, Position, RejectedPosition
@@ -24,21 +23,15 @@ from tender.workspace import work_dir
 
 _REJECTED_FILE = "rejected.json"
 _NODE_DETAILS_FILE = "node_details.json"
-_WORKS_FILE = "works.json"
-_MACHINES_FILE = "machines.json"
-_DISMANTLED_FILE = "dismantled.json"
 _RESULT_FILE = "result.json"
 
 # Заголовки колонок вкладок экрана.
 _NODE_COLUMNS = ["Узел", "Число узлов", "Наименование", "Ед.", "Кол-во", "Источник"]
-_WORK_COLUMNS = ["Работа", "Ед.", "Кол-во", "Раздел", "Файл"]
-_MACHINE_COLUMNS = ["Машина", "Марка", "Кол-во", "Назначение", "Файл"]
-_POSITION_COLUMNS = ["Наименование", "Ед.", "Кол-во", "Источник"]
 
 
 _INTRO = (
-    "Эти строки программа нашла в документах, но не посчитала оборудованием или материалом "
-    "к поставке. Если она ошиблась, верните строку, и она появится в перечне."
+    "Эти строки программа нашла в документах, но не посчитала ни поставкой, "
+    "ни работой, ни машиной. Если она ошиблась, верните строку, и она появится в перечне."
 )
 
 # Сколько строк группы показывать сразу и добавлять по кнопке «Показать ещё».
@@ -215,16 +208,6 @@ def restore(slug: str, rows: list[RejectedRow]) -> None:
         )
 
 
-def _position_rows(
-    positions: list[Position],
-) -> list[tuple[str, str, str, str]]:
-    """Строки таблицы «Наименование», «Ед.», «Кол-во», «Источник»."""
-    return [
-        (name_with_mark(position), unit_or_dash(position), format_quantity(position.quantity), source_place(first_source(position)))
-        for position in positions
-    ]
-
-
 def _node_table(details: list[NodeDetail]) -> list[tuple[str, str, str, str, str, str]]:
     """Строки таблицы состава узлов."""
     return [
@@ -237,34 +220,6 @@ def _node_table(details: list[NodeDetail]) -> list[tuple[str, str, str, str, str
             source_place(first_source(detail.position)),
         )
         for detail in details
-    ]
-
-
-def _work_table(works: list[WorkItem]) -> list[tuple[str, str, str, str, str]]:
-    """Строки таблицы работ."""
-    return [
-        (
-            work.name,
-            work.unit or "",
-            format_quantity(work.quantity),
-            work.section or "",
-            work.file or "",
-        )
-        for work in works
-    ]
-
-
-def _machine_table(machines: list[MachineItem]) -> list[tuple[str, str, str, str, str]]:
-    """Строки таблицы машин."""
-    return [
-        (
-            machine.name,
-            machine.mark or "",
-            format_quantity(machine.quantity),
-            machine.purpose or "",
-            machine.file or "",
-        )
-        for machine in machines
     ]
 
 
@@ -352,8 +307,8 @@ def render(slug: str | None) -> None:
     _, edits, stale = open_edits(work)
     if stale and (edits.rows or edits.added):
         muted("Правки ещё не перенесены на новую сборку. Сделайте это на экране «Перечень».")
-    tab_rejected, tab_left, tab_nodes, tab_works, tab_machines, tab_dismantled = st.tabs(
-        ["Отброшено", TAB_LEFT, "Состав узлов", "Работы", "Машины", "Демонтаж"],
+    tab_rejected, tab_left, tab_nodes = st.tabs(
+        ["Отброшено", TAB_LEFT, "Состав узлов"],
         default=TAB_LEFT if st.session_state.pop("open-left", False) else None,
     )
 
@@ -370,35 +325,5 @@ def render(slug: str | None) -> None:
         else:
             st.dataframe(
                 pd.DataFrame(_node_table(details), columns=_NODE_COLUMNS),
-                hide_index=True,
-            )
-
-    with tab_works:
-        works = read_json_list(work / _WORKS_FILE, WorkItem)
-        if not works:
-            st.info("Работ нет.")
-        else:
-            st.dataframe(
-                pd.DataFrame(_work_table(works), columns=_WORK_COLUMNS),
-                hide_index=True,
-            )
-
-    with tab_machines:
-        machines = read_json_list(work / _MACHINES_FILE, MachineItem)
-        if not machines:
-            st.info("Машин нет.")
-        else:
-            st.dataframe(
-                pd.DataFrame(_machine_table(machines), columns=_MACHINE_COLUMNS),
-                hide_index=True,
-            )
-
-    with tab_dismantled:
-        dismantled = read_json_list(work / _DISMANTLED_FILE, Position)
-        if not dismantled:
-            st.info("Демонтажа нет.")
-        else:
-            st.dataframe(
-                pd.DataFrame(_position_rows(dismantled), columns=_POSITION_COLUMNS),
                 hide_index=True,
             )

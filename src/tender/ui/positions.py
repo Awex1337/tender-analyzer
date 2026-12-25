@@ -21,11 +21,21 @@ from tender.leftovers import view_leftovers
 from tender.problems import Problems, find_problems
 from tender.review import check_reasons, first_source, needs_check, note_text, source_place, unit_or_dash
 from tender.safe_store import check_ready
-from tender.schema import Position
+from tender.schema import SUPPLY_CATEGORIES, Position
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
 from tender.ui.edit_store import bump, update_journal
 from tender.ui.extra import rejected_rows
-from tender.ui.rows import Row, build_rows, filter_rows, format_quantity, row_color, row_mark
+from tender.ui.rows import (
+    Part,
+    Row,
+    build_rows,
+    filter_rows,
+    format_quantity,
+    part_rows,
+    row_color,
+    row_group,
+    row_mark,
+)
 from tender.ui.source_view import render_source
 from tender.ui.state import REJECTED, go, set_error
 from tender.ui.style import page_title
@@ -55,6 +65,26 @@ _WIDTHS: dict[str, int] = {
     "Проверить": 260,
     "Правка": 100,
     "Категория": 120,
+}
+
+# Столбцы, которые в части перечня ничего не говорят: у всех строк там одно значение.
+_HIDDEN: dict[Part, tuple[str, ...]] = {
+    Part.SUPPLY: (),
+    Part.WORKS: ("Категория",),
+    Part.MACHINES: ("Категория", "Группа"),
+}
+
+# Как называется столбец «Группа» в части перечня.
+_GROUP_LABELS = {Part.SUPPLY: "Группа", Part.WORKS: "Вид работ", Part.MACHINES: "Группа"}
+
+# Что считает строка над таблицей.
+_COUNT_LABELS = {Part.SUPPLY: "Позиций", Part.WORKS: "Работ", Part.MACHINES: "Машин"}
+
+# Чего нет, если часть перечня пуста.
+_EMPTY_TEXTS = {
+    Part.SUPPLY: "Оборудования и материалов в документах не нашлось.",
+    Part.WORKS: "Работ в перечне нет. Если тендер обработан прежней версией программы, обработайте его заново.",
+    Part.MACHINES: "Машин в перечне нет. Если тендер обработан прежней версией программы, обработайте его заново.",
 }
 
 # Высота строки таблицы и сколько строк видно без прокрутки.
@@ -94,7 +124,7 @@ def table_frame(rows: list[Row]) -> pd.DataFrame:
                 _sentence("; ".join(check_reasons(row.position))),
                 _sentence(row_mark(row)),
                 CATEGORY_LABELS.get(row.position.category, ""),
-                row.position.group or "",
+                row_group(row.position),
                 note_text(row.position),
                 source_place(first_source(row.position)),
             )
@@ -120,32 +150,52 @@ def styled(frame: pd.DataFrame, rows: list[Row], opened: int | None = None) -> p
     return frame.style.apply(paint, axis=1)
 
 
-def _filters(slug: str, positions: list[Position]) -> list[object]:
+def _part(slug: str, rows: list[Row]) -> Part:
+    """Переключатель частей перечня с числом строк в каждой."""
+    counts = {part: len(part_rows(rows, part)) for part in Part}
+    chosen = st.segmented_control(
+        "Часть перечня",
+        list(Part),
+        default=Part.SUPPLY,
+        required=True,
+        key=f"part-{slug}",
+        format_func=lambda part: f"{part.value}: {counts[part]}",
+        label_visibility="collapsed",
+        on_change=bump,
+    )
+    return chosen or Part.SUPPLY
+
+
+def _filters(slug: str, rows: list[Row], part: Part) -> list[object]:
     """Поля отбора: только спорные, категория, группа, текст.
 
     Каждое поле сбрасывает номер таблицы через ``bump``, поэтому выбор
     строки не остаётся от прошлых условий отбора.
     """
     text, category, group, check = st.columns([3, 2, 2, 2.4], vertical_alignment="bottom")
-    groups = sorted({position.group for position in positions if position.group})
-    return [
-        check.checkbox("Только требующие проверки", key="filter-check", on_change=bump),
-        category.selectbox(
+    groups = sorted({row_group(row.position) for row in rows} - {""})
+    only_check = check.checkbox("Только требующие проверки", key="filter-check", on_change=bump)
+    chosen_category = chosen_group = None
+    if part is Part.SUPPLY:
+        chosen_category = category.selectbox(
             "Категория",
-            ["", *CATEGORY_LABELS],
+            ["", *SUPPLY_CATEGORIES],
             key="filter-category",
             format_func=lambda value: CATEGORY_LABELS.get(value, "Все"),
             on_change=bump,
         )
-        or None,
-        group.selectbox(
-            "Группа",
+    if "Группа" not in _HIDDEN[part]:
+        chosen_group = group.selectbox(
+            _GROUP_LABELS[part],
             ["", *groups],
-            key=f"filter-group-{slug}",
+            key=f"filter-group-{slug}-{part.name}",
             format_func=lambda value: value or "Все",
             on_change=bump,
         )
-        or None,
+    return [
+        only_check,
+        chosen_category or None,
+        chosen_group or None,
         text.text_input("Поиск по названию и марке", key="filter-text", on_change=bump),
     ]
 
@@ -271,7 +321,7 @@ def _default_selection(visible: list[Row], table_no: int) -> dict:
     return {"rows": [], "columns": [], "cells": cells}
 
 
-def _table(visible: list[Row]) -> list[Row]:
+def _table(visible: list[Row], part: Part) -> list[Row]:
     """Таблица отобранных строк; возвращает выбранные."""
     table_no = st.session_state.get("table-no", 0)
     default = _default_selection(visible, table_no)
@@ -288,8 +338,10 @@ def _table(visible: list[Row]) -> list[Row]:
         selection_default={"selection": default},
         row_height=_ROW_HEIGHT,
         height=_ROW_HEIGHT * (min(len(visible), _VISIBLE_ROWS) + 1) + 3,
+        column_order=[name for name in COLUMNS if name not in _HIDDEN[part]],
         column_config={
             name: st.column_config.TextColumn(
+                _GROUP_LABELS[part] if name == "Группа" else name,
                 width=_WIDTHS.get(name), alignment="right" if name == "Кол-во" else None
             )
             for name in COLUMNS
@@ -330,9 +382,11 @@ def render(slug: str | None) -> None:
         return
     edits = Edits(base=saved.base) if stale else saved
     rows = build_rows(positions, edits)
+    part = _part(slug, rows)
+    rows = part_rows(rows, part)
     checked = sum(needs_check(row.position) for row in rows)
     with st.container(horizontal=True, vertical_alignment="center", key="positions-summary"):
-        st.markdown(f"Позиций {len(rows)}, проверить {checked}.", width="content")
+        st.markdown(f"{_COUNT_LABELS[part]} {len(rows)}, проверить {checked}.", width="content")
         st.button(
             f"Не вошло в перечень: {len(rejected_rows(work_dir(slug)))}",
             key="link-rejected",
@@ -351,15 +405,15 @@ def render(slug: str | None) -> None:
     _lost_warning(slug)
     _problems(find_problems(slug))
 
-    visible = filter_rows(rows, *_filters(slug, positions))
+    visible = filter_rows(rows, *_filters(slug, rows, part))
     # Действия стоят над таблицей, а выбранные строки известны только после неё.
     toolbar = st.container()
     chosen: list[Row] = []
     if visible:
-        chosen = _table(visible)
+        chosen = _table(visible, part)
     else:
-        st.info("Нет строк по этим условиям.")
+        st.info("Нет строк по этим условиям." if rows else _EMPTY_TEXTS[part])
     with toolbar:
-        render_toolbar(slug, chosen, edits, stale=stale)
+        render_toolbar(slug, chosen, edits, stale=stale, part=part)
     if len(chosen) == 1:
         _details(slug, chosen[0], stale)

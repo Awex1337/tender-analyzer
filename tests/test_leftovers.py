@@ -335,7 +335,7 @@ def test_xlsx_sheet(tmp_path: Path) -> None:
         gaps=[LeftGap(missing=["5"], after="4", before="6", file="a.pdf", page=2, table=1)],
     )
 
-    path = export_result_xlsx([], [], [], [], [], [], tmp_path / "r.xlsx", sort_leftovers(left, []))
+    path = export_result_xlsx([], [], [], tmp_path / "r.xlsx", sort_leftovers(left, []))
 
     sheet = openpyxl.load_workbook(path)[SHEET_LEFT]
     rows = list(sheet.iter_rows(min_row=2, values_only=True))

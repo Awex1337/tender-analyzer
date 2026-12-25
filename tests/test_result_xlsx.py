@@ -9,13 +9,13 @@ import pytest
 
 from tender.export.result_xlsx import (
     SHEET_CHECK,
+    SHEET_MACHINES,
     SHEET_MAT,
     SHEET_NODES,
     SHEET_REJECTED,
     SHEET_WORKS,
     export_result_xlsx,
 )
-from tender.extract.base import MachineItem, WorkItem
 from tender.gold import _is_empty, load_gold
 from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
 
@@ -47,15 +47,19 @@ def test_export_writes_all_sheets(tmp_path: Path) -> None:
         positions=[make_position("Кабель ВВГнг")],
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 
     book = openpyxl.load_workbook(path)
     try:
-        assert book.sheetnames == [SHEET_MAT, SHEET_CHECK, SHEET_REJECTED, SHEET_NODES, SHEET_WORKS]
+        assert book.sheetnames == [
+            SHEET_MAT,
+            SHEET_WORKS,
+            SHEET_MACHINES,
+            SHEET_CHECK,
+            SHEET_REJECTED,
+            SHEET_NODES,
+        ]
     finally:
         book.close()
 
@@ -71,9 +75,6 @@ def test_round_trip_keeps_positions(tmp_path: Path) -> None:
         positions=positions,
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 
@@ -97,9 +98,6 @@ def test_mat_sheet_layout(tmp_path: Path) -> None:
         positions=positions,
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 
@@ -131,9 +129,6 @@ def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
         ],
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 
@@ -148,28 +143,41 @@ def test_check_sheet_lists_suspicious_positions(tmp_path: Path) -> None:
     assert rows[1][3] == "количество не указано"
 
 
-def test_works_sheet_has_kind_column(tmp_path: Path) -> None:
-    """Работы, машины и демонтаж пишутся на один лист с колонкой «вид»."""
+def test_works_and_machines_have_own_sheets(tmp_path: Path) -> None:
+    """Работы и машины стоят на своих листах и не попадают в «Мат» и «Проверку»."""
     path = export_result_xlsx(
-        positions=[],
+        positions=[
+            make_position("Щит", category=Category.EQUIPMENT),
+            make_position("Монтаж стеллажа", unit="100 шт", category=Category.WORK, group="Демонтаж", flags=["maybe_repeat"]),
+            make_position("Проверка изоляции", category=Category.WORK),
+            make_position("Автокран", mark="КС-1", category=Category.MACHINE, note="подъём"),
+        ],
         rejected=[RejectedPosition(position=make_position("Кабель"), reason="нет в смете")],
         details=[NodeDetail(node="Узел 1", count=4.0, position=make_position("Болт М12", quantity=8.0))],
-        works=[WorkItem(name="Монтаж стеллажа", unit="шт", quantity=3.0)],
-        machines=[MachineItem(name="Автокран", mark="КС-3574", quantity=1.0)],
-        dismantled=[make_position("Стеллаж б/у", category=Category.EQUIPMENT)],
         path=tmp_path / "result.xlsx",
     )
 
     book = openpyxl.load_workbook(path)
     try:
-        works = list(book[SHEET_WORKS].iter_rows(min_row=1, max_col=2, values_only=True))
+        works = list(book[SHEET_WORKS].iter_rows(min_row=1, max_col=7, values_only=True))
+        machines = list(book[SHEET_MACHINES].iter_rows(min_row=2, max_col=4, values_only=True))
+        supply = [row[0] for row in book[SHEET_MAT].iter_rows(min_row=2, min_col=3, max_col=3, values_only=True)]
+        check = list(book[SHEET_CHECK].iter_rows(min_row=2, max_col=1, values_only=True))
         rejected = list(book[SHEET_REJECTED].iter_rows(min_row=2, max_col=4, values_only=True))
         nodes = list(book[SHEET_NODES].iter_rows(min_row=2, max_col=5, values_only=True))
     finally:
         book.close()
 
     assert works[0][0] == "Вид"
-    assert [row[0] for row in works[1:]] == ["работа", "машина", "демонтаж"]
+    assert works[1][:4] == ("Демонтаж", "Монтаж стеллажа", "100 шт", 2.0)
+    assert works[1][6] == "возможно, повтор"
+    # У строки без вида, например добавленной вручную, вид определяется по названию.
+    assert works[2][0] == "Пусконаладка и испытания"
+    assert len(works) == 3
+    assert machines == [("Автокран", "КС-1", 2.0, "подъём")]
+    assert "Щит" in supply
+    assert not {"Монтаж стеллажа", "Проверка изоляции", "Автокран"} & set(supply)
+    assert check == []
     assert rejected[0][:4] == ("Кабель", 2.0, "шт", "нет в смете")
     assert nodes[0][:5] == ("Узел 1", 4.0, "Болт М12", 8.0, "шт")
 
@@ -202,9 +210,6 @@ def test_round_trip_keeps_positions_without_unit_and_quantity(tmp_path: Path) ->
         positions=positions,
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 
@@ -232,9 +237,6 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
         positions=positions,
         rejected=[],
         details=[],
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 

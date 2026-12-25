@@ -19,13 +19,20 @@ from tender.schema import (
     SourceRef,
 )
 
-__all__ = ["clean_positions"]
+__all__ = [
+    "REASON_HEADING",
+    "REASON_MACHINES",
+    "REASON_WORK",
+    "REASON_WORK_VOLUME",
+    "clean_positions",
+]
 
 # Точные формулировки причин отклонения.
 _REASON_LEGEND = "легенда чертежа"
 _REASON_GROUP = "строка-группа"
-_REASON_WORK = "работа"
-_REASON_MACHINES = "машины и механизмы"
+REASON_WORK = "работа"
+REASON_WORK_VOLUME = "ведомость объёмов работ"
+REASON_MACHINES = "машины и механизмы"
 _REASON_WASTE = "отходы"
 _REASON_EXISTING = "существующее оборудование"
 _REASON_RESERVED = "место под оборудование"
@@ -39,11 +46,11 @@ _REASON_NORM = "норматив или документ"
 _REASON_NO_QTY = "в тексте без количества"
 _REASON_TOTAL = "итоговая строка"
 _REASON_NOTE = "примечание"
-_REASON_HEADING = "заголовок раздела"
+REASON_HEADING = "заголовок раздела"
 
 # Таблица целиком не о поставке: причина по признаку, который поставил разбор документа.
 _FOREIGN_REASONS = {
-    WORK_VOLUME: "ведомость объёмов работ",
+    WORK_VOLUME: REASON_WORK_VOLUME,
     LOAD_TABLE: "таблица нагрузок",
     EXISTING_SCHEME: _REASON_EXISTING,
     PRODUCT_PARTS: "состав изделия",
@@ -166,15 +173,15 @@ def _reject_reason(position: Position, n: str, sec: str) -> str | None:
     is_bare = quantity is None and not unit and not position.gost
     title = norm_text(f"{name} {position.mark or ''}").strip(" :.")
     if is_bare and QTY_MIXED not in position.flags and _HEADING_RE.fullmatch(title):
-        return _REASON_HEADING
+        return REASON_HEADING
 
     # 3. Работа или услуга: отглагольное название либо цена вместо единицы.
     if _WORK_RE.match(n) or (unit is not None and _PRICE_UNIT_RE.match(norm_text(unit))):
-        return _REASON_WORK
+        return REASON_WORK
 
     # 4. Машины и механизмы: ведомость потребностей в них.
     if _MACHINES_SECTION_RE.search(sec) and _MACHINES_HEAD_RE.search(sec):
-        return _REASON_MACHINES
+        return REASON_MACHINES
 
     # 5. Отходы, мусор и позиции, утратившие ценность.
     if _WASTE_RE.search(n) or _WASTE_RE.search(sec) or _WASTE_NAME_START_RE.match(n) or _WASTE_LOST_RE.search(n):

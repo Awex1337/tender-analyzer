@@ -10,7 +10,7 @@ from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
 
 from tender.normalize import _HOMOGLYPH_TABLE, norm_text, norm_unit, numeric_tokens
 from tender.pdf.layout import fix_mojibake
-from tender.schema import Position, PositionList
+from tender.schema import Position, PositionList, is_supply
 from tender.word_match import NameParts, compare_names, split_name
 
 __all__ = ["EvalReport", "QuantityMismatch", "evaluate", "report_markdown"]
@@ -551,7 +551,10 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
     Сначала позиции сходятся по названию, затем оставшиеся — с точностью до падежа и
     опечатки (:func:`_words_score`), последними — по количеству и материалу
     (:func:`_evidence_score`).
+
+    Работы и машины не сверяются: в листе «Мат» книги их нет.
     """
+    pred = pred.model_copy(update={"positions": [p for p in pred.positions if is_supply(p)]})
     pairs = _match(gold.positions, pred.positions, threshold)
     by_words = _match_by_words(gold.positions, pred.positions, pairs)
     pairs += by_words

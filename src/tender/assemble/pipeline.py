@@ -1,4 +1,4 @@
-"""Конвейер сборки: чистка → узлы → сложение → объединение → единицы → отчёт."""
+"""Конвейер сборки: чистка → работы отдельно → узлы → сложение → объединение → единицы → отчёт."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from tender.assemble.nodes import apply_nodes
 from tender.assemble.report import assemble_report
 from tender.assemble.store import read_json_list, write_outputs
 from tender.assemble.units import finish_units
+from tender.assemble.works import clean_dismantled, job_list, split_jobs
+from tender.assemble.works_llm import ask_kinds
 from tender.config import work_dir
 from tender.extract.base import MachineItem, WorkItem
-from tender.schema import Position, load_positions
+from tender.schema import Category, Position, load_positions
 
 __all__ = ["AssembleSummary", "NoPositionsError", "run_assemble"]
 
@@ -36,6 +38,8 @@ class AssembleSummary(BaseModel):
     summed: int = 0
     items: int = 0
     positions: int = 0
+    works: int = 0
+    machines: int = 0
     rejected: int = 0
     conflicts: int = 0
     llm_names: int = 0
@@ -60,10 +64,14 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
     if not path.is_file():
         raise NoPositionsError(f"нет позиций, сначала выполните tender extract --tender {slug}")
 
+    warnings: list[str] = []
     source = load_positions(path).positions
     cleaned, rejected_cleanup = clean_positions([p.model_copy(deep=True) for p in source])
-    after_nodes, rejected_nodes, details = apply_nodes(cleaned)
-    rejected = [*rejected_cleanup, *rejected_nodes]
+    split = split_jobs(cleaned, rejected_cleanup)
+    if llm is not None:
+        ask_kinds(split, llm, warnings)
+    after_nodes, rejected_nodes, details = apply_nodes(split.supply)
+    rejected = [*split.rejected, *rejected_nodes]
 
     unique, drawing_repeats = fold_drawing_repeats(after_nodes)
     summed = sum_within(unique, link_by_code(unique))
@@ -76,7 +84,6 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
         if CUSTOMER_RE.search(note):
             pos.customer_supplied = True
 
-    warnings: list[str] = []
     from tender.safe_store import DRAWING_REVIEWS
     register = wd / DRAWING_REVIEWS
     expected[DRAWING_REVIEWS] = register.read_bytes() if register.exists() else None
@@ -90,18 +97,24 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
     steps = [
         ("Прочитано", len(source)),
         ("После чистки", len(cleaned)),
+        ("Без работ и машин", len(split.supply)),
         ("После узлов", len(after_nodes)),
         ("После повторов на чертежах", len(unique)),
         ("После сложения", len(summed)),
         ("После объединения документов", len(items)),
         ("Позиций в результате", len(result)),
     ]
+    dismantled = clean_dismantled(read_json_list(wd / "dismantled.json", Position), rejected)
+    jobs = job_list(
+        split.jobs,
+        read_json_list(wd / "works.json", WorkItem),
+        read_json_list(wd / "machines.json", MachineItem),
+        dismantled,
+    )
+    machines = sum(job.category is Category.MACHINE for job in jobs)
+    steps += [("Работ", len(jobs) - machines), ("Машин", machines)]
     report = assemble_report(slug, steps, rejected, conflicts, llm_positions, warnings)
-
-    works = read_json_list(wd / "works.json", WorkItem)
-    machines = read_json_list(wd / "machines.json", MachineItem)
-    dismantled = read_json_list(wd / "dismantled.json", Position)
-    saved = write_outputs(wd, slug, result, rejected, details, works, machines, dismantled, report, expected=expected)
+    saved = write_outputs(wd, slug, [*result, *jobs], rejected, details, report, expected=expected)
 
     return AssembleSummary(
         raw=len(source),
@@ -111,6 +124,8 @@ def run_assemble(slug: str, llm=None) -> AssembleSummary:
         summed=len(summed),
         items=len(items),
         positions=len(result),
+        works=len(jobs) - machines,
+        machines=machines,
         rejected=len(rejected),
         conflicts=len(conflicts),
         llm_names=len(names),

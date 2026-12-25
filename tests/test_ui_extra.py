@@ -80,42 +80,16 @@ def _write_result(work: Path, positions: list[Position], slug: str = _SLUG) -> N
 
 
 def _fill_lists(work: Path) -> None:
-    """Заполнить все пять списков экрана: отброшенные, узлы, работы, машины, демонтаж."""
+    """Заполнить списки экрана: отброшенные и узлы."""
     rejected = [
         RejectedPosition(position=_position("Отброшенный кабель"), reason="дубликат"),
     ]
     details = [
         NodeDetail(node="Узел 1", count=2.0, position=_position("Балка Б1", quantity=12.5)),
     ]
-    works = [
-        {
-            "name": "Монтаж конструкций",
-            "unit": "т",
-            "quantity": 3.25,
-            "file": "vor.xlsx",
-            "sheet": "Лист 2",
-            "section": "Раздел 1",
-            "row": 4,
-        }
-    ]
-    machines = [
-        {
-            "name": "Автокран",
-            "mark": "KS-5571",
-            "quantity": 2.0,
-            "purpose": "подъём конструкций",
-            "file": "vor.xlsx",
-            "table": 1,
-            "row": 7,
-        }
-    ]
-    dismantled = [_position("Демонтируемый щит", quantity=None, unit=None)]
 
     _write(work / "rejected.json", _dump(rejected))
     _write(work / "node_details.json", _dump(details))
-    _write(work / "works.json", json.dumps(works, ensure_ascii=False))
-    _write(work / "machines.json", json.dumps(machines, ensure_ascii=False))
-    _write(work / "dismantled.json", _dump(dismantled))
 
 
 def _open_screen(data_dir: Path, slug: str | None = _SLUG) -> AppTest:
@@ -143,7 +117,7 @@ def test_all_tabs_render_with_filled_lists(data_dir: Path) -> None:
 
     at = _open_screen(data_dir)
 
-    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов", "Работы", "Машины", "Демонтаж"]
+    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов"]
     assert not at.exception
 
 
@@ -154,13 +128,10 @@ def test_all_tabs_render_without_lists(data_dir: Path) -> None:
 
     at = _open_screen(data_dir)
 
-    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов", "Работы", "Машины", "Демонтаж"]
+    assert _tab_texts(at) == ["Отброшено", "Не разобрано", "Состав узлов"]
     assert not at.exception
     assert "Отброшенных строк нет." in [info.value for info in at.info]
     assert "Узлов нет." in [info.value for info in at.info]
-    assert "Работ нет." in [info.value for info in at.info]
-    assert "Машин нет." in [info.value for info in at.info]
-    assert "Демонтажа нет." in [info.value for info in at.info]
 
 
 def test_no_slug_shows_hint(data_dir: Path) -> None:
@@ -339,8 +310,6 @@ def test_restore_with_stale_edits_sets_error(data_dir: Path) -> None:
 
 def test_quantity_formatting(data_dir: Path) -> None:
     """Количества выводятся строками, отсутствующее количество — пустой строкой."""
-    assert extra_mod._position_rows([_position("Щит", quantity=12.5)])[0][2] == "12,5"
-    assert extra_mod._position_rows([_position("Щит", quantity=None, unit=None)])[0][2] == ""
     assert extra_mod._amount(_position("Кабель", quantity=1.5, unit="м")) == "1,5 м"
     assert extra_mod._amount(_position("Кабель", quantity=None)) == ""
     assert extra_mod._node_table(

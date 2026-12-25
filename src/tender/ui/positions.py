@@ -19,7 +19,7 @@ from tender.edited_export import build_edited_xlsx
 from tender.edits import Edits, open_edits, transfer_saved
 from tender.leftovers import view_leftovers
 from tender.problems import Problems, find_problems
-from tender.review import check_reasons, first_source, needs_check, note_text, source_place, unit_or_dash
+from tender.review import check_reasons, first_source, needs_check, note_text, source_files, source_place, unit_or_dash
 from tender.safe_store import check_ready
 from tender.schema import SUPPLY_CATEGORIES, Position
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
@@ -48,6 +48,7 @@ COLUMNS: tuple[str, ...] = (
     "Марка",
     "Ед.",
     "Кол-во",
+    "Файл",
     "Проверить",
     "Правка",
     "Категория",
@@ -62,6 +63,7 @@ _WIDTHS: dict[str, int] = {
     "Марка": 150,
     "Ед.": 60,
     "Кол-во": 80,
+    "Файл": 270,
     "Проверить": 260,
     "Правка": 100,
     "Категория": 120,
@@ -121,6 +123,7 @@ def table_frame(rows: list[Row]) -> pd.DataFrame:
                 row.position.mark or "",
                 unit_or_dash(row.position),
                 format_quantity(row.position.quantity),
+                source_files(row.position),
                 _sentence("; ".join(check_reasons(row.position))),
                 _sentence(row_mark(row)),
                 CATEGORY_LABELS.get(row.position.category, ""),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,9 @@ COL_UNIT = 2
 COL_QUANTITY = 3
 COL_NOTE = 7
 
+# Заголовки листа «Мат» в книге, которую выгружает сама программа: таблица с колонки A.
+RESULT_HEADERS = ("№", "Наименование", "Единица", "Количество", "Цена", "Примечание")
+
 # Group headers are matched case sensitively, totals are not.
 _GROUP_RE = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
 _TOTAL_PREFIX = "итого"
@@ -41,6 +45,21 @@ def _is_empty(value: object) -> bool:
 def _cell(row: tuple[Any, ...], index: int) -> Any:
     """Return the value of column ``index``, tolerating short rows."""
     return row[index] if len(row) > index else None
+
+
+def _table_rows(sheet: Any) -> Iterator[tuple[Any, ...]]:
+    """Строки листа в порядке колонок ``B..I`` книги сметчика.
+
+    Книга самой программы узнаётся по заголовкам, её колонки переставляются.
+    """
+    first = next(sheet.iter_rows(max_row=1, max_col=len(RESULT_HEADERS), values_only=True), ())
+    if tuple(first) != RESULT_HEADERS:
+        yield from sheet.iter_rows(min_col=2, max_col=9, values_only=True)
+        return
+    # Строка 1 — заголовки; пустая строка вместо неё сохраняет нумерацию.
+    yield ()
+    for row in sheet.iter_rows(min_row=2, max_col=len(RESULT_HEADERS), values_only=True):
+        yield (*row[:-1], None, None, row[-1])
 
 
 def mat_sheets(names: list[str]) -> list[str]:
@@ -84,9 +103,7 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
         section: str | None = None
 
         # Rows are numbered from 1, which matches the worksheet rows of the slice.
-        for row_number, row in enumerate(
-            sheet.iter_rows(min_col=2, max_col=9, values_only=True), start=1
-        ):
+        for row_number, row in enumerate(_table_rows(sheet), start=1):
             name_cell = _cell(row, COL_NAME)
             unit_cell = _cell(row, COL_UNIT)
             quantity_cell = _cell(row, COL_QUANTITY)

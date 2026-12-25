@@ -23,7 +23,9 @@ from tender.ingest.overrides import (
     apply_overrides,
     load_overrides,
     save_overrides,
+    whole_type,
 )
+from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
 from tender.jobs.queue import JobStatus, latest_status, submit
 from tender.tender_files import (
     add_documents,
@@ -40,7 +42,15 @@ from tender.ui.style import muted, note_box, page_title
 from tender.used_documents import is_outdated, remember_used
 from tender.workspace import create_tender, list_tenders, rename_tender, require_tender
 
-__all__ = ["TYPE_LABELS", "render", "set_relevant", "set_type"]
+__all__ = [
+    "TYPE_LABELS",
+    "mark_checked",
+    "read_whole",
+    "render",
+    "set_relevant",
+    "set_section",
+    "set_type",
+]
 
 _INVENTORY_NAME = "inventory.json"
 
@@ -50,11 +60,11 @@ _VERSION_KEY = "documents-no"
 # Русские названия типов документов пакета тендера.
 TYPE_LABELS: dict[DocType, str] = {
     DocType.VOR: "Ведомость объёмов работ",
-    DocType.TECH_PART: "Техническая часть, ТЗ",
+    DocType.TECH_PART: "Техническая часть, техническое задание",
     DocType.SPEC_DRAWING: "Спецификация, чертёж",
     DocType.QUESTIONNAIRE: "Опросный лист, задание заводу",
     DocType.ESTIMATE: "Смета",
-    DocType.PNR_PROGRAM: "Программа ПНР",
+    DocType.PNR_PROGRAM: "Программа пусконаладочных работ",
     DocType.PROCUREMENT: "Закупочная документация",
     DocType.PROJECT_SECTION: "Раздел проекта",
     DocType.REFERENCE: "Справочный документ",
@@ -62,6 +72,9 @@ TYPE_LABELS: dict[DocType, str] = {
     DocType.ARCHIVE: "Архив",
     DocType.UNKNOWN: "Не определён",
 }
+
+# Разделы, которые можно выбрать; смета есть среди типов.
+_SECTION_KEYS = [key for key in SECTIONS if key != ESTIMATE_KEY]
 
 # Три способа добавить файлы: подпись, ключ, настройки поля загрузки.
 _UPLOADS: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
@@ -78,9 +91,8 @@ _BOOK_TYPES = ["xlsx", "xlsm"]
 
 # Ширина столбцов: файл, открыть, что это, учитывать, замечание, убрать.
 _WIDTHS = [3, 1.2, 3.1, 1.2, 2.2, 1.1]
-
-# Сколько непонятных файлов назвать в предупреждении.
-_NAMED = 2
+# То же в блоке «Проверьте файлы»: файл, открыть, что это, прочитать, проверен.
+_DOUBT_WIDTHS = [3.4, 1.2, 3, 1.7, 1.3]
 
 
 def _bump() -> None:
@@ -104,12 +116,30 @@ def set_type(slug: str, path: str, doc_type: DocType) -> None:
     _override(slug, path, lambda old: DocOverride(doc_type=doc_type))
 
 
+def set_section(slug: str, path: str, section: str) -> None:
+    """Задать раздел проектной документации.
+
+    Раздел, где бывает оборудование или работы, читается целиком, прочие не читаются.
+    """
+    read = SECTIONS[section].search is not Search.NONE
+    doc_type = whole_type(path) if read else DocType.PROJECT_SECTION
+    _override(slug, path, lambda old: DocOverride(doc_type=doc_type, section=section))
+
+
+def read_whole(slug: str, path: str, section: str | None) -> None:
+    """Прочитать файл целиком, что бы ни решила программа; раздел остаётся."""
+    _override(slug, path, lambda old: DocOverride(doc_type=whole_type(path), section=section))
+
+
+def mark_checked(slug: str, path: str) -> None:
+    """Запомнить, что человек посмотрел файл и оставил его как есть."""
+    _override(slug, path, lambda old: (old or DocOverride()).model_copy(update={"checked": True}))
+
+
 def set_relevant(slug: str, path: str, relevant: bool) -> None:
     """Учитывать файл или нет; заданный раньше тип остаётся."""
     _override(
-        slug,
-        path,
-        lambda old: DocOverride(doc_type=old.doc_type if old else None, relevant=relevant),
+        slug, path, lambda old: (old or DocOverride()).model_copy(update={"relevant": relevant})
     )
 
 
@@ -127,7 +157,19 @@ def _change(slug: str, action: Callable[[], None]) -> None:
 
 
 def _on_type(slug: str, path: str, key: str) -> None:
-    _change(slug, lambda: set_type(slug, path, st.session_state[key]))
+    chosen = st.session_state[key]
+    if chosen in SECTIONS:
+        _change(slug, lambda: set_section(slug, path, chosen))
+    else:
+        _change(slug, lambda: set_type(slug, path, DocType(chosen)))
+
+
+def _on_whole(slug: str, path: str, section: str) -> None:
+    _change(slug, lambda: read_whole(slug, path, section or None))
+
+
+def _on_checked(slug: str, path: str) -> None:
+    _change(slug, lambda: mark_checked(slug, path))
 
 
 def _on_relevant(slug: str, path: str, key: str) -> None:
@@ -243,17 +285,73 @@ def _add_buttons(slug: str, no: int, active: bool) -> None:
                 )
 
 
-def _composition_notes(found: Composition) -> None:
-    """Чего не хватает в пакете и на какие файлы посмотреть."""
-    unknown = found.unknown
-    names = ", ".join(f"«{item.title.rpartition('/')[2]}»" for item in unknown[:_NAMED])
-    if len(unknown) > _NAMED:
-        names += f" и ещё {len(unknown) - _NAMED}"
-    look = f"Укажите, что это за файлы: {names}. Программа их не поняла." if unknown else ""
-    if not found.has_tech_part:
-        note_box("Не найдена техническая часть", f"Перечень может получиться неполным. {look}".strip())
-    elif unknown:
-        note_box("Есть непонятные файлы", look)
+def _kind_label(kind: str) -> str:
+    """Название типа или раздела без сокращений."""
+    return section_label(kind) or TYPE_LABELS[DocType(kind)]
+
+
+def _kind_box(slug: str, item: FileCheck, key: str, active: bool) -> None:
+    """Список «Что это»: сначала виды документов, затем разделы проектной документации."""
+    current = item.section if item.section in _SECTION_KEYS else item.doc_type.value
+    hidden = {DocType.ARCHIVE.value, DocType.PROJECT_SECTION.value} - {current}
+    options = [kind.value for kind in TYPE_LABELS if kind.value not in hidden] + _SECTION_KEYS
+    st.selectbox(
+        "Что это",
+        options,
+        index=options.index(current),
+        format_func=_kind_label,
+        key=key,
+        label_visibility="collapsed",
+        disabled=active or not item.usable,
+        on_change=_on_type,
+        args=(slug, item.path, key),
+    )
+
+
+def _file_name(item: FileCheck, note: str = "") -> str:
+    """Имя файла, его папка и, если нужно, замечание."""
+    folder, _, name = item.title.rpartition("/")
+    return (
+        f'<div class="ta-file">{html.escape(name)}</div>'
+        f'<div class="ta-muted ta-file">{html.escape(folder)}</div>'
+        + (f'<div class="ta-note">{html.escape(note)}</div>' if note else "")
+    )
+
+
+def _doubtful(slug: str, no: int, found: Composition, active: bool) -> None:
+    """Файлы, из которых оборудование не взято: человек проверяет, не ошиблась ли программа."""
+    if not found.doubtful:
+        return
+    note_box(
+        f"Проверьте файлы: {len(found.doubtful)}",
+        "Оборудование и материалы из них не взяты. Откройте файл: если он нужен, выберите, что это, "
+        "или нажмите «Прочитать целиком». Если не нужен, нажмите «Проверен».",
+    )
+    with st.container(border=True, key="table-doubtful"):
+        for number, item in enumerate(found.doubtful):
+            with st.container(key=f"row-doubtful-{number}"):
+                columns = st.columns(_DOUBT_WIDTHS, vertical_alignment="center")
+                columns[0].html(_file_name(item, item.doubt))
+                ident = widget_id(item)
+                with columns[1]:
+                    file_button(slug, item.path, f"doubt-{slug}-{no}-{ident}")
+                with columns[2]:
+                    _kind_box(slug, item, f"doubt-type-{slug}-{no}-{ident}", active)
+                columns[3].button(
+                    "Прочитать целиком",
+                    key=f"doubt-read-{number}",
+                    disabled=active,
+                    on_click=_on_whole,
+                    args=(slug, item.path, item.section),
+                )
+                columns[4].button(
+                    "Проверен",
+                    key=f"doubt-checked-{number}",
+                    type="tertiary",
+                    disabled=active,
+                    on_click=_on_checked,
+                    args=(slug, item.path),
+                )
 
 
 def widget_id(item: FileCheck) -> str:
@@ -262,7 +360,7 @@ def widget_id(item: FileCheck) -> str:
     По номеру строки ключ давать нельзя: когда файл убран, поля следующих
     строк показали бы значения соседей.
     """
-    text = f"{item.path}|{item.doc_type.value}|{item.relevant}"
+    text = f"{item.path}|{item.doc_type.value}|{item.section}|{item.relevant}"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -270,29 +368,12 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
     """Строка файла: открыть, что это, учитывать ли, замечание, «Убрать»."""
     with st.container(key=f"row-file-{number}"):
         columns = st.columns(_WIDTHS, vertical_alignment="center")
-        folder, _, name = item.title.rpartition("/")
-        columns[0].html(
-            f'<div class="ta-file">{html.escape(name)}</div>'
-            f'<div class="ta-muted ta-file">{html.escape(folder)}</div>'
-        )
-        options = [
-            kind for kind in TYPE_LABELS if kind is not DocType.ARCHIVE or kind is item.doc_type
-        ]
+        columns[0].html(_file_name(item))
         ident = widget_id(item)
         with columns[1]:
             file_button(slug, item.path, f"{slug}-{no}-{ident}")
-        type_key = f"doc-type-{slug}-{no}-{ident}"
-        columns[2].selectbox(
-            "Что это",
-            options,
-            index=options.index(item.doc_type),
-            format_func=TYPE_LABELS.__getitem__,
-            key=type_key,
-            label_visibility="collapsed",
-            disabled=active or not item.usable,
-            on_change=_on_type,
-            args=(slug, item.path, type_key),
-        )
+        with columns[2]:
+            _kind_box(slug, item, f"doc-type-{slug}-{no}-{ident}", active)
         relevant_key = f"doc-relevant-{slug}-{no}-{ident}"
         columns[3].checkbox(
             "Да" if item.relevant else "Нет",
@@ -302,7 +383,10 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             on_change=_on_relevant,
             args=(slug, item.path, relevant_key),
         )
-        columns[4].html(f'<div class="ta-note">{html.escape(item.note)}</div>')
+        columns[4].html(
+            f'<div class="ta-muted">{html.escape(item.search)}</div>'
+            f'<div class="ta-note">{html.escape(item.note)}</div>'
+        )
         columns[5].button(
             "Убрать",
             key=f"danger-remove-{number}",
@@ -444,7 +528,9 @@ def render(slug: str | None) -> None:
             st.info("Состав ещё не проверен.")
     else:
         found = check_composition(inv)
-        _composition_notes(found)
+        if not found.has_tech_part:
+            note_box("Не найдена техническая часть", "Перечень может получиться неполным.")
+        _doubtful(slug, no, found, active)
         _files_table(slug, no, found, active)
     _removed(slug, active)
     _book(slug, no, active)

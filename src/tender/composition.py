@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from tender.extract.run import is_supported
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, DocumentRecord, Inventory
+from tender.ingest.sections import OTHER_KEY, SECTIONS, Search, section_label
 from tender.ingest.unpack import ARCHIVE_EXTS, UNPACKED_SUFFIX
 from tender.problems import record_reasons
 
@@ -26,6 +27,24 @@ _MAX_RANGES = 3
 
 UNKNOWN_NOTE = "Укажите, что это"
 
+# Почему человеку стоит открыть файл: оборудования из него программа не взяла.
+_DOUBT_UNKNOWN = "Программа не поняла, что это"
+_DOUBT_OTHER = "Иная документация, в разбор не берётся"
+_DOUBT_EMPTY = "Таблиц с оборудованием и материалами не найдено"
+_DOUBT_FORMAT = "Раздел в этом формате программа сама не проверяет"
+_DOUBT_CODE = "Раздел узнан только по шифру, он может значить и другое"
+_DOUBT_PAGES = "Есть страницы без текста, они не прочитаны"
+_DOUBT_SCAN = "Текст не читается, таблицы с оборудованием могли остаться незамеченными"
+
+# С какой доли страниц без текста документ считается нечитаемым.
+_SCAN_SHARE = 0.5
+
+# Что ищется в файле.
+_SEARCH_ALL = "Ищем оборудование, материалы, работы"
+_SEARCH_JOBS = "Ищем только работы и машины"
+_SEARCH_ESTIMATE = "Здесь бывают работы, но сметы пока не читаются"
+_SEARCH_NONE = "Не разбирается"
+
 
 @dataclass(frozen=True, slots=True)
 class FileCheck:
@@ -40,6 +59,9 @@ class FileCheck:
         will_read: Будет ли файл прочитан при обработке.
         reason: Почему файл не читается; пусто — причин нет.
         note: Замечание для пользователя; пусто — замечаний нет.
+        section: Раздел проектной документации; пусто — файл не раздел.
+        search: Что программа ищет в файле; пусто — говорить об этом незачем.
+        doubt: Почему файл стоит проверить человеку; пусто — не стоит или уже проверен.
     """
 
     path: str
@@ -50,6 +72,14 @@ class FileCheck:
     will_read: bool
     reason: str = ""
     note: str = ""
+    section: str = ""
+    search: str = ""
+    doubt: str = ""
+
+    @property
+    def label(self) -> str:
+        """Название раздела или пустая строка."""
+        return section_label(self.section)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +98,11 @@ class Composition:
     def unknown(self) -> list[FileCheck]:
         """Файлы, назначение которых программа не поняла."""
         return [item for item in self.files if item.note == UNKNOWN_NOTE]
+
+    @property
+    def doubtful(self) -> list[FileCheck]:
+        """Файлы, из которых оборудование не взято, а человек их ещё не проверил."""
+        return [item for item in self.files if item.doubt]
 
     @property
     def unread(self) -> list[FileCheck]:
@@ -129,6 +164,37 @@ def _note(record: DocumentRecord) -> str:
     return scan_text(record)
 
 
+def _search(record: DocumentRecord, will_read: bool) -> str:
+    """Что программа ищет в файле."""
+    if will_read:
+        jobs = record.jobs_only or record.doc_type in (DocType.PROJECT_SECTION, DocType.PNR_PROGRAM)
+        return _SEARCH_JOBS if jobs else _SEARCH_ALL
+    return _SEARCH_ESTIMATE if record.doc_type is DocType.ESTIMATE else _SEARCH_NONE
+
+
+def _doubt(record: DocumentRecord) -> str:
+    """Почему файл стоит открыть человеку: программа не взяла из него оборудование."""
+    if record.checked or (record.relevant and not record.jobs_only):
+        return ""
+    if record.doc_type is DocType.UNKNOWN:
+        return _DOUBT_UNKNOWN
+    section = SECTIONS.get(record.section or "")
+    if section is None and not record.jobs_only:
+        return _DOUBT_EMPTY if record.doc_type is DocType.PROJECT_SECTION else ""
+    if section is not None and section.key == OTHER_KEY:
+        return _DOUBT_OTHER
+    if record.scan_pages:
+        many = len(record.scan_pages) > (record.pages or 0) * _SCAN_SHARE
+        return _DOUBT_SCAN if many else _DOUBT_PAGES
+    if record.section_unclear:
+        return _DOUBT_CODE
+    if section is not None and record.ext.lower() != ".pdf":
+        return _DOUBT_FORMAT
+    if record.doc_type is not DocType.PROJECT_SECTION:
+        return ""
+    return _DOUBT_EMPTY if section.search is Search.SUPPLY else ""
+
+
 def check_composition(inv: Inventory) -> Composition:
     """Состав пакета по описи; сама опись не изменяется.
 
@@ -145,6 +211,8 @@ def check_composition(inv: Inventory) -> Composition:
         usable = (
             not archive and record.status == "ok" and unreadable_text(record.path) is None
         )
+        will_read = usable and record.relevant and is_supported(record.doc_type, record.ext)
+        own = usable and not reason and record.duplicate_of is None
         files.append(
             FileCheck(
                 path=record.path,
@@ -152,11 +220,12 @@ def check_composition(inv: Inventory) -> Composition:
                 doc_type=record.doc_type,
                 relevant=record.relevant,
                 usable=usable,
-                will_read=(
-                    usable and record.relevant and is_supported(record.doc_type, record.ext)
-                ),
+                will_read=will_read,
                 reason=reason,
                 note=reason or _note(record),
+                section=record.section or "",
+                search=_search(record, will_read) if own else "",
+                doubt=_doubt(record) if own else "",
             )
         )
         if record.doc_type is DocType.TECH_PART and usable and not reason:

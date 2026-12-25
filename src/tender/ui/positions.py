@@ -14,9 +14,11 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from tender.composition import check_composition
 from tender.config import work_dir
 from tender.edited_export import build_edited_xlsx
 from tender.edits import Edits, open_edits, transfer_saved
+from tender.ingest.inventory import load_inventory
 from tender.leftovers import view_leftovers
 from tender.problems import Problems, find_problems
 from tender.review import check_reasons, first_source, needs_check, note_text, source_files, source_place, unit_or_dash
@@ -37,7 +39,7 @@ from tender.ui.rows import (
     row_mark,
 )
 from tender.ui.source_view import render_source
-from tender.ui.state import REJECTED, go, set_error
+from tender.ui.state import DOCUMENTS, REJECTED, go, set_error
 from tender.ui.style import page_title
 
 __all__ = ["render", "styled", "table_frame"]
@@ -267,6 +269,22 @@ def _left_link(folder: Path) -> None:
     )
 
 
+def _doubtful_link(folder: Path) -> None:
+    """Напоминание о файлах, которые человек ещё не проверил."""
+    try:
+        count = len(check_composition(load_inventory(folder / "inventory.json")).doubtful)
+    except (OSError, ValueError):
+        return
+    if count:
+        st.button(
+            f"Проверьте файлы, из которых оборудование не взято: {count}",
+            key="link-doubtful",
+            type="tertiary",
+            on_click=go,
+            args=(DOCUMENTS,),
+        )
+
+
 def _problems(found: Problems) -> None:
     """Сводка над перечнем: из каких документов ничего не взято и как работала модель."""
     if found.llm != "ok":
@@ -398,6 +416,7 @@ def render(slug: str | None) -> None:
             args=(REJECTED,),
         )
         _left_link(work_dir(slug))
+        _doubtful_link(work_dir(slug))
 
     if stale:
         st.warning("Перечень собран заново, правки относятся к прежней сборке.")

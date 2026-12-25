@@ -1,7 +1,7 @@
 """Ручные правки описи пакета тендера.
 
 Правки лежат в файле ``<work>/inventory.overrides.json`` — словаре
-``{путь: {doc_type, relevant}}``. Модуль только читает и пишет этот файл и
+``{путь: {doc_type, relevant, section, checked}}``. Модуль только читает и пишет этот файл и
 применяет правки к копии описи: исходный объект :class:`Inventory` не меняется.
 """
 
@@ -14,9 +14,9 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from tender.ingest.classify import is_relevant
-from tender.ingest.inventory import DocType, Inventory
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory
 
-__all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "save_overrides"]
+__all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "reads_whole", "save_overrides", "whole_type"]
 
 # Имя файла ручных правок внутри рабочей папки.
 OVERRIDES_NAME = "inventory.overrides.json"
@@ -28,10 +28,24 @@ class DocOverride(BaseModel):
     Attributes:
         doc_type: Тип документа; ``None`` — тип не правится.
         relevant: Признак участия в сверке; ``None`` — не правится.
+        section: Раздел проектной документации, если человек выбрал раздел.
+        checked: Человек посмотрел файл и оставил как есть.
     """
 
     doc_type: DocType | None = None
     relevant: bool | None = None
+    section: str | None = None
+    checked: bool = False
+
+
+def whole_type(path: str) -> DocType:
+    """Тип, с которым файл читается целиком: книга Excel — ведомость, остальное — спецификация."""
+    return DocType.VOR if path.lower().endswith((".xlsx", ".xlsm")) else DocType.SPEC_DRAWING
+
+
+def reads_whole(record: DocumentRecord) -> bool:
+    """Читать ли файл целиком по отметке «Учитывать»: сама программа взяла бы из раздела не всё."""
+    return record.doc_type is DocType.PROJECT_SECTION
 
 
 def load_overrides(path: Path) -> dict[str, DocOverride]:
@@ -116,13 +130,23 @@ def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Invent
             # Тип задан человеком: документ читается целиком, а не по найденным страницам.
             record.spec_pages = []
             record.other_table_pages = []
+            record.jobs_only = False
+            record.section = override.section
             record.doc_type = override.doc_type
             record.doc_type_reason = "исправлено вручную"
             record.relevant = is_relevant(record.doc_type) and (
                 record.duplicate_of is None and usable
             )
 
+        record.checked = (
+            override.checked or override.doc_type is not None or override.relevant is not None
+        )
+
         if override.relevant is not None:
+            if override.relevant and reads_whole(record):
+                record.doc_type = whole_type(record.path)
+                record.jobs_only = False
+                record.other_table_pages = []
             record.relevant = override.relevant and usable
 
     return result

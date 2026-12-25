@@ -58,6 +58,14 @@ class DocumentRecord(BaseModel):
     other_table_pages: list[int] = Field(default_factory=list)
     doc_type: DocType = DocType.UNKNOWN
     doc_type_reason: str = ""
+    #: Раздел проектной документации: имя из :data:`tender.ingest.sections.SECTIONS`.
+    section: str | None = None
+    #: Раздел узнан по шифру, у которого бывает и другое значение.
+    section_unclear: bool = False
+    #: В документе ищутся только таблицы работ и машин, спецификаций в нём не нашлось.
+    jobs_only: bool = False
+    #: Человек уже решил, что это за файл и нужен ли он.
+    checked: bool = False
     relevant: bool = False
     duplicate_of: str | None = None
     duplicate_reason: Literal["same_hash", "same_doc_other_format"] | None = None

@@ -15,9 +15,9 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from tender.ingest.classify import RULES_VERSION, classify, is_relevant
+from tender.ingest.classify import RULES_VERSION, SECTION_RULE, classify, find_section, is_relevant, section_unclear
 from tender.ingest.convert import ConversionResult, convert_all
-from tender.ingest.dedup import mark_answer_books, mark_duplicates
+from tender.ingest.dedup import USE_FULL, USE_JOBS, USE_SECTION, mark_answer_books, mark_duplicates
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import (
     DocType,
@@ -28,8 +28,15 @@ from tender.ingest.inventory import (
     sha256_file,
 )
 from tender.ingest.names import is_service_path
-from tender.ingest.overrides import OVERRIDES_NAME, apply_overrides, chosen_paths, load_overrides
+from tender.ingest.overrides import (
+    OVERRIDES_NAME,
+    apply_overrides,
+    chosen_paths,
+    load_overrides,
+    reads_whole,
+)
 from tender.ingest.pdf_features import analyze_pdf
+from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
 from tender.ingest.unpack import (
@@ -53,6 +60,9 @@ _TEXT_EXTS = frozenset({".docx", ".xlsx", ".xlsm"})
 
 # Типы PDF, внутри которых ищутся спецификации: сам по себе такой документ не читается.
 _SEARCHED_TYPES = frozenset({DocType.UNKNOWN, DocType.PROJECT_SECTION})
+
+# Форматы, в которых ищутся таблицы работ и машин.
+_JOBS_EXTS = frozenset({".pdf", ".docx"})
 
 # Ширина столбцов текстовой таблицы: файл, тип, relevant, дубль, скан, кодировка.
 _COLUMNS = (36, 14, 8, 24, 12, 12)
@@ -186,11 +196,11 @@ def _classify_records(records: list[DocumentRecord], heads: dict[str, str]) -> N
     for record in records:
         if record.doc_type == DocType.ANSWER_BOOK:
             continue
-        doc_type, reason = classify(
-            PurePosixPath(record.path).stem, record.ext, heads.get(record.path, "")
-        )
-        record.doc_type = doc_type
-        record.doc_type_reason = reason
+        stem, head = PurePosixPath(record.path).stem, heads.get(record.path, "")
+        record.doc_type, record.doc_type_reason = classify(stem, record.ext, head)
+        section = find_section(stem, head, record.doc_type)
+        record.section = section.key if section else None
+        record.section_unclear = section_unclear(stem, head, section)
 
 
 def _find_hidden_specs(
@@ -224,10 +234,31 @@ def _find_hidden_specs(
         record.warnings.append(f"разбираются только спецификации: стр. {listed}")
 
 
+def _mark_jobs_only(records: list[DocumentRecord], table_pages: dict[str, list[int]]) -> None:
+    """Отметить документы, где спецификаций нет, но бывают таблицы работ и машин.
+
+    Это программа пусконаладочных работ и разделы, в которых искать есть что
+    (:class:`~tender.ingest.sections.Search`). Смет здесь нет: их таблицы устроены иначе.
+    """
+    for record in records:
+        section = SECTIONS.get(record.section or "")
+        if record.doc_type is DocType.PROJECT_SECTION and record.section == ESTIMATE_KEY:
+            # Спецификации внутри не нашлось, значит это и правда смета.
+            record.doc_type = DocType.ESTIMATE
+        wanted = record.doc_type is DocType.PNR_PROGRAM or (
+            record.doc_type is DocType.PROJECT_SECTION
+            and section is not None
+            and section.search is not Search.NONE
+        )
+        if wanted and record.ext in _JOBS_EXTS:
+            record.jobs_only = True
+            record.other_table_pages = list(table_pages.get(record.path, []))
+
+
 def _mark_relevant(records: list[DocumentRecord]) -> None:
     """Отметить записи, участвующие в сверке с эталоном."""
     for record in records:
-        record.relevant = is_relevant(record.doc_type) and (
+        record.relevant = (is_relevant(record.doc_type) or record.jobs_only) and (
             record.duplicate_of is None
             and record.converted_to is None
             and record.status == "ok"
@@ -285,14 +316,29 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     found = mark_answer_books(records, files)
     _classify_records(records, heads)
     _find_hidden_specs(records, files, table_pages)
+    _mark_jobs_only(records, table_pages)
     overrides = load_overrides(work / OVERRIDES_NAME)
     chosen = chosen_paths(overrides)
 
-    def useful(record: DocumentRecord) -> bool:
-        """Разберёт ли программа документ; тип, заданный человеком, важнее своего."""
+    def useful(record: DocumentRecord) -> int:
+        """Насколько полно программа разберёт документ; тип, заданный человеком, важнее своего.
+
+        Раздел в Word читается, потому что искать в нём спецификации нечем. Поэтому PDF,
+        который читается ради оборудования, важнее, а поиск одних работ стоит последним.
+        """
         manual = overrides[record.path].doc_type if record.path in chosen else None
         doc_type = manual or record.doc_type
-        return is_relevant(doc_type) and is_supported(doc_type, record.ext)
+        if manual is None and record.path in chosen and reads_whole(record):
+            # Отмеченный файл читается и так: копия, которую программа узнала сама, важнее.
+            return USE_SECTION
+        if not is_supported(doc_type, record.ext):
+            return 0
+        if manual is None and record.jobs_only:
+            return USE_JOBS
+        if not is_relevant(doc_type):
+            return 0
+        by_section = manual is None and record.doc_type_reason.startswith(SECTION_RULE)
+        return USE_SECTION if by_section else USE_FULL
 
     mark_duplicates(records, useful, chosen)
     _mark_relevant(records)

@@ -1422,6 +1422,8 @@ def chosen_pages(doc: DocumentRecord) -> list[int]:
     Документ, нужный только из-за спецификаций внутри: прочие страницы не читаются,
     а сканы читаются — что на них, до распознавания неизвестно.
     """
+    if doc.jobs_only:
+        return []
     numbers = range(1, max(doc.pages or 0, 0) + 1)
     if not doc.spec_pages:
         return list(numbers)
@@ -1439,7 +1441,7 @@ def skipped_pages(doc: DocumentRecord, path: Path) -> Iterator[PageData]:
     """
     read = {*doc.spec_pages, *doc.scan_pages}
     rest = [number for number in range(1, (doc.pages or 0) + 1) if number not in read]
-    if not doc.spec_pages or not rest:
+    if not (doc.spec_pages or doc.jobs_only) or not rest:
         return
     try:
         opened = pdfplumber.open(str(path))

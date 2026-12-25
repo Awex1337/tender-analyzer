@@ -17,7 +17,6 @@ from tender.config import work_dir
 from tender.safe_store import check_ready
 from tender.edits import final_positions, open_edits
 from tender.export.result_xlsx import export_result_xlsx
-from tender.extract.base import MachineItem, WorkItem
 from tender.leftovers import view_leftovers
 from tender.review import first_source, source_place
 from tender.schema import NodeDetail, Position, RejectedPosition
@@ -60,18 +59,12 @@ def build_edited_xlsx(slug: str) -> bytes:
 
     rejected = rejected + read_json_list(work / "rejected.json", RejectedPosition)
     details = read_json_list(work / "node_details.json", NodeDetail)
-    works = read_json_list(work / "works.json", WorkItem)
-    machines = read_json_list(work / "machines.json", MachineItem)
-    dismantled = read_json_list(work / "dismantled.json", Position)
 
     with tempfile.TemporaryDirectory() as tmp:
         path = export_result_xlsx(
             positions,
             rejected,
             details,
-            works,
-            machines,
-            dismantled,
             Path(tmp) / "result.xlsx",
             view_leftovers(work),
         )

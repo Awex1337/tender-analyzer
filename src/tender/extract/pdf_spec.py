@@ -21,6 +21,7 @@ import pdfplumber
 from pydantic import BaseModel, Field
 
 from tender.extract.base import ExtractResult, name_similarity, snippet
+from tender.extract.job_tables import JobTables, add_jobs, take_left_jobs
 from tender.extract.left_rows import SheetAccount, TableUse
 from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
 from tender.extract.split_names import is_name_tail
@@ -44,6 +45,7 @@ from tender.pdf.table import (
 )
 from tender.pdf.spec_pages import ForeignTables, is_spec_table
 from tender.schema import QTY_MIXED
+from tender.work_words import JobKind
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.ingest.inventory import DocumentRecord
@@ -115,6 +117,9 @@ _SHEET_REF_RE = re.compile(
 
 #: Слово-марка, по которому текст уходит в поле ``gost``.
 _GOST_WORD_RE = re.compile(r"(?i)^\s*(?:гост|ост|ту|сто)\b")
+
+#: Единица с множителем: «100 шт.», «1000 м3».
+_COUNTED_UNIT_RE = re.compile(r"\s*\d{2,}\s*[^\W\d]")
 
 #: Целиком ячейка примечания, состоящая из единицы измерения.
 _UNIT_ONLY_RE = re.compile(r"^\s*" + U + r"\.?\s*$")
@@ -277,6 +282,9 @@ _LLM_NAME_WARNING = (
 
 #: Тип документа «ведомость объёмов работ»: её таблицы разбираются все.
 _VOR_TYPE = "VOR"
+
+#: Таблицы, где поставки не бывает: каждая строка — наладка, испытание или машина.
+_ONLY_JOBS = (JobKind.TEST, JobKind.MACHINE)
 
 #: Единицы массы: рядом с графой массы они относятся к ней, а не к количеству;
 #: в них же покупают то, что наносят по площади.
@@ -1155,6 +1163,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             source=_source_ref(table, ctx, row_no, row, ctx.ocr),
             confidence=_confidence(ctx.ocr, base),
         )
+        if _COUNTED_UNIT_RE.match(unit_cell):
+            position.unit_raw = unit_cell
         if mixed:
             position.flags.append(QTY_MIXED)
         if title is not None:
@@ -1540,6 +1550,23 @@ def iter_pages(
         yield PageData(number=number, layout=layout, ocr=False)
 
 
+def _jobs_of(
+    table: RawTable, kind: JobKind | None, doc_path: str, page: PageData, result: ExtractResult
+) -> set[int]:
+    """Взять работы и машины из таблицы, которая не о поставке; вернуть номера взятых строк."""
+    if "name" not in table.roles or "qty" not in table.roles:
+        return set()
+    context = page_context(doc_path, page, None)
+    try:
+        parsed, _ = _rule_positions(table, context, _CONFIDENCE_CLEAN)
+    except Exception as error:  # noqa: BLE001 - ошибка одного листа не роняет документ
+        result.warnings.append(
+            _SHEET_ERROR_WARNING.format(path=doc_path, page=page.number, error=error)
+        )
+        return set()
+    return add_jobs(result, parsed.positions, kind)
+
+
 def extract(
     doc: DocumentRecord,
     path: Path,
@@ -1573,20 +1600,26 @@ def extract(
     # В документе-ведомости объёмов работ материалы стоят среди работ: таблицы нужны все.
     foreign = None if doc.doc_type == _VOR_TYPE else ForeignTables()
     account = SheetAccount(doc.path)
+    jobs = JobTables()
     read: set[int] = set()
     pages = iter_pages(doc, path, ocr, result.warnings, stats)
 
     for page in heapq.merge(pages, skipped_pages(doc, path), key=lambda item: item.number):
         read.add(page.number)
         if page.skipped:
-            uses = [TableUse(table) for table in sheet_tables(doc.path, page, result.warnings)]
+            uses = [
+                TableUse(table, used=_jobs_of(table, jobs.kind(table), doc.path, page, result))
+                for table in sheet_tables(doc.path, page, result.warnings)
+            ]
             account.page(page.number, page.layout, uses, page.ocr)
             continue
         before = len(result.positions)
         uses: list[TableUse] = []
         for table in sheet_tables(doc.path, page, result.warnings):
             uses.append(TableUse(table))
+            kind = jobs.kind(table)
             if doc.spec_pages and not is_spec_table(table):
+                uses[-1].used = _jobs_of(table, kind, doc.path, page, result)
                 continue
             table_no += 1
             parsed = sheet_positions(
@@ -1597,6 +1630,9 @@ def extract(
             if flag is not None:
                 for position in parsed.positions:
                     position.flags.append(flag)
+            elif kind in _ONLY_JOBS:
+                add_jobs(result, parsed.positions, kind)
+                parsed.positions = []
             result.positions.extend(parsed.positions)
             result.dismantled.extend(parsed.dismantled)
             result.warnings.extend(parsed.warnings)
@@ -1617,4 +1653,5 @@ def extract(
 
     account.unread([number for number in chosen_pages(doc) if number not in read])
     result.leftovers = account.result()
+    take_left_jobs(result)
     return result

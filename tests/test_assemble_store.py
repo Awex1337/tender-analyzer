@@ -47,9 +47,6 @@ def test_write_outputs_creates_and_returns_five_files(tmp_path: Path) -> None:
         positions,
         [],
         [],
-        [],
-        [],
-        [],
         "Отчёт сборки",
     )
 
@@ -60,7 +57,7 @@ def test_write_outputs_creates_and_returns_five_files(tmp_path: Path) -> None:
 
 def test_result_json_round_trip_keeps_names(tmp_path: Path) -> None:
     positions = [make_position("Балка настильная"), make_position("Колонна", qty=4.0)]
-    write_outputs(tmp_path, "tender-1", positions, [], [], [], [], [], "Отчёт")
+    write_outputs(tmp_path, "tender-1", positions, [], [], "Отчёт")
 
     loaded = load_positions(tmp_path / RESULT_JSON)
     assert isinstance(loaded, PositionList)
@@ -70,7 +67,7 @@ def test_result_json_round_trip_keeps_names(tmp_path: Path) -> None:
 
 
 def test_cyrillic_is_stored_literally(tmp_path: Path) -> None:
-    write_outputs(tmp_path, "tender-1", [make_position("Балка")], [], [], [], [], [], "Отчёт")
+    write_outputs(tmp_path, "tender-1", [make_position("Балка")], [], [], "Отчёт")
 
     text = (tmp_path / RESULT_JSON).read_text(encoding="utf-8")
     assert "Балка" in text
@@ -79,14 +76,14 @@ def test_cyrillic_is_stored_literally(tmp_path: Path) -> None:
 
 
 def test_no_temporary_files_remain(tmp_path: Path) -> None:
-    write_outputs(tmp_path, "tender-1", [], [], [], [], [], [], "Отчёт")
+    write_outputs(tmp_path, "tender-1", [], [], [], "Отчёт")
 
     leftovers = [p.name for p in tmp_path.iterdir() if ".tmp" in p.name]
     assert leftovers == []
 
 
 def test_failure_keeps_old_files_and_cleans_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    write_outputs(tmp_path, "tender-1", [make_position("Балка")], [], [], [], [], [], "Отчёт")
+    write_outputs(tmp_path, "tender-1", [make_position("Балка")], [], [], "Отчёт")
     old_json = (tmp_path / RESULT_JSON).read_text(encoding="utf-8")
     old_xlsx = (tmp_path / RESULT_XLSX).read_bytes()
 
@@ -96,7 +93,7 @@ def test_failure_keeps_old_files_and_cleans_temp(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr("tender.assemble.store.export_result_xlsx", boom)
 
     with pytest.raises(RuntimeError):
-        write_outputs(tmp_path, "tender-2", [], [], [], [], [], [], "Отчёт")
+        write_outputs(tmp_path, "tender-2", [], [], [], "Отчёт")
 
     assert (tmp_path / RESULT_JSON).read_text(encoding="utf-8") == old_json
     assert (tmp_path / RESULT_XLSX).read_bytes() == old_xlsx
@@ -122,7 +119,7 @@ def test_rejected_and_details_are_json_lists(tmp_path: Path) -> None:
     rejected = [RejectedPosition(position=position, reason="нет пары")]
     details = [NodeDetail(node="Н-1", count=2.0, position=position)]
 
-    write_outputs(tmp_path, "tender-1", [position], rejected, details, [], [], [], "Отчёт")
+    write_outputs(tmp_path, "tender-1", [position], rejected, details, "Отчёт")
 
     rejected_data = json.loads((tmp_path / REJECTED_JSON).read_text(encoding="utf-8"))
     details_data = json.loads((tmp_path / NODE_DETAILS_JSON).read_text(encoding="utf-8"))
@@ -134,7 +131,7 @@ def test_rejected_and_details_are_json_lists(tmp_path: Path) -> None:
 
 def test_a8_interrupted_publication(tmp_path, monkeypatch):
     from tender import safe_store
-    write_outputs(tmp_path, "a", [make_position("A")], [], [], [], [], [], "A")
+    write_outputs(tmp_path, "a", [make_position("A")], [], [], "A")
     before = {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     replace = safe_store.os.replace
 
@@ -145,7 +142,7 @@ def test_a8_interrupted_publication(tmp_path, monkeypatch):
 
     monkeypatch.setattr(safe_store.os, "replace", fail)
     with pytest.raises(KeyboardInterrupt):
-        write_outputs(tmp_path, "b", [], [], [], [], [], [], "B")
+        write_outputs(tmp_path, "b", [], [], [], "B")
     assert before == {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     safe_store.check_ready(tmp_path)
 

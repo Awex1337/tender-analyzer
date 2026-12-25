@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from tender.schema import Position, SourceRef
+from tender.schema import Category, Position, SourceRef
+from tender.work_words import JobKind, name_kind
 
 __all__ = [
     "NO_UNIT",
@@ -18,6 +19,7 @@ __all__ = [
     "FLAG_TEXTS",
     "QTY_CONFLICT_TEXT",
     "NO_QUANTITY_TEXT",
+    "job_kind",
     "name_with_mark",
     "unit_or_dash",
     "note_text",
@@ -56,9 +58,21 @@ FLAG_TEXTS: dict[str, str] = {
     "existing_scheme": "со схемы действующей установки",
     "product_parts": "входит в состав шкафа или терминала",
     "requirements_only": "из таблицы требований, количества в ней нет",
+    "maybe_repeat": "возможно, повтор",
+    "kind_llm": "вид строки от модели",
 }
 QTY_CONFLICT_TEXT = "количества в документах расходятся"
 NO_QUANTITY_TEXT = "количество не указано"
+
+
+def job_kind(position: Position) -> str:
+    """Вид работы или машины; у строки, которую добавил пользователь, — по её названию."""
+    if position.category is Category.MACHINE:
+        return JobKind.MACHINE.value
+    kinds = {kind.value for kind in JobKind if kind is not JobKind.MACHINE}
+    if position.group in kinds:
+        return position.group
+    return (name_kind(position.name) or JobKind.BUILD).value
 
 
 def name_with_mark(position: Position) -> str:

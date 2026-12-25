@@ -59,9 +59,6 @@ def test_export_writes_full_source_place(tmp_path: Path, sheet_name: str, cell: 
         positions=[],
         rejected=rejected,
         details=details,
-        works=[],
-        machines=[],
-        dismantled=[],
         path=tmp_path / "result.xlsx",
     )
 

@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
+from tender.extract.vor_formula import fix_unit
 from tender.normalize import norm_text
 from tender.schema import Position
 
@@ -21,6 +24,7 @@ __all__ = [
     "Leftovers",
     "MachineItem",
     "WorkItem",
+    "job_unit",
     "name_similarity",
     "snippet",
 ]
@@ -43,7 +47,11 @@ class HardCell(BaseModel):
 
 
 class WorkItem(BaseModel):
-    """Строка ведомости объёмов работ (без привязки к конкретному материалу)."""
+    """Строка ведомости объёмов работ (без привязки к конкретному материалу).
+
+    ``kind`` — вид работы по подписи таблицы: значение :class:`~tender.work_words.JobKind`.
+    ``mixed`` — текст ячейки с несколькими количествами, которые не удалось разделить.
+    """
 
     name: str
     unit: str | None = None
@@ -52,6 +60,11 @@ class WorkItem(BaseModel):
     sheet: str | None = None
     section: str | None = None
     row: int | None = None
+    page: int | None = None
+    table: int | None = None
+    kind: str | None = None
+    snippet: str | None = None
+    mixed: str | None = None
     materials_ref: list[int] = Field(default_factory=list)
 
 
@@ -63,8 +76,10 @@ class MachineItem(BaseModel):
     quantity: float | None = None
     purpose: str | None = None
     file: str = ""
+    page: int | None = None
     table: int | None = None
     row: int | None = None
+    snippet: str | None = None
 
 
 class LeftRow(BaseModel):
@@ -138,6 +153,25 @@ class ExtractResult(BaseModel):
     stats: dict[str, int] = Field(default_factory=dict)
     # Строки таблиц, которые не стали ни позицией, ни работой, ни машиной.
     leftovers: Leftovers = Field(default_factory=Leftovers)
+
+
+_UNIT_COUNT_RE = re.compile(r"(\d[\d ]*)\s*([^\W\d].*)")
+
+
+def job_unit(raw: str | None) -> str | None:
+    """Единица работы с множителем: «100 шт.» — это не «шт», иначе цена ошибётся в сто раз.
+
+    «1 точка» и «точка» — одно и то же.
+    """
+    # Верхний индекс Word и PDF отрывает пробелом: «м 3».
+    text = re.sub(r"(?<=м)\s+(?=[23](?!\d))", "", " ".join((raw or "").split())).strip(" .")
+    match = _UNIT_COUNT_RE.fullmatch(text)
+    if match is None:
+        return fix_unit(text) or None
+    count = match.group(1).replace(" ", "")
+    first, _, rest = match.group(2).partition(" ")
+    unit = " ".join(part for part in (fix_unit(first), rest) if part)
+    return unit if count == "1" else f"{count} {unit}"
 
 
 def snippet(text: str) -> str:

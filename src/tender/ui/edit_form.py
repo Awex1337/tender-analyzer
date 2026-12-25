@@ -12,7 +12,7 @@ import streamlit as st
 from tender.edits import Edits, delete_rows, insert_position, set_row
 from tender.schema import Category, Position
 from tender.ui.edit_store import can_undo, change_edits, save_change, select_after, undo
-from tender.ui.rows import Row, format_quantity, parse_quantity
+from tender.ui.rows import Part, Row, format_quantity, parse_quantity
 from tender.ui.style import count_text
 
 __all__ = ["CATEGORY_LABELS", "render_form", "render_toolbar"]
@@ -21,10 +21,19 @@ __all__ = ["CATEGORY_LABELS", "render_form", "render_toolbar"]
 CATEGORY_LABELS: dict[Category, str] = {
     Category.EQUIPMENT: "Оборудование",
     Category.MATERIAL: "Материал",
+    Category.WORK: "Работа",
+    Category.MACHINE: "Машина",
 }
 
 # Категория по умолчанию, когда у позиции она не определена.
 DEFAULT_CATEGORY = Category.MATERIAL
+
+# Категория новой строки, если рядом нет выбранной.
+_NEW_CATEGORY = {
+    Part.SUPPLY: DEFAULT_CATEGORY,
+    Part.WORKS: Category.WORK,
+    Part.MACHINES: Category.MACHINE,
+}
 
 # Сообщение о пустом наименовании.
 BAD_NAME = "Введите наименование"
@@ -181,7 +190,7 @@ def _delete(slug: str, rows: list[Row]) -> None:
 
 
 @st.dialog("Новая строка", width="medium")
-def _insert_dialog(slug: str, anchor: Row | None, above: bool) -> None:
+def _insert_dialog(slug: str, anchor: Row | None, above: bool, part: Part) -> None:
     """Поля новой строки; после сохранения она встаёт рядом с выбранной."""
     if anchor is None:
         st.caption("Строка встанет в конец перечня.")
@@ -189,7 +198,7 @@ def _insert_dialog(slug: str, anchor: Row | None, above: bool) -> None:
         st.caption(f"Строка встанет {'выше' if above else 'ниже'} строки «{anchor.position.name}».")
     ident = str(st.session_state.get("table-no", 0))
     # Рядом с оборудованием обычно вставляют оборудование; сменить категорию можно в поле.
-    _fields("add", ident, None, anchor.position.category if anchor else None)
+    _fields("add", ident, None, anchor.position.category if anchor else _NEW_CATEGORY[part])
     if not st.button("Добавить", type="primary", key="add-save"):
         return
 
@@ -216,7 +225,9 @@ def _insert_dialog(slug: str, anchor: Row | None, above: bool) -> None:
     st.rerun()
 
 
-def render_toolbar(slug: str, chosen: list[Row], edits: Edits, *, stale: bool) -> None:
+def render_toolbar(
+    slug: str, chosen: list[Row], edits: Edits, *, stale: bool, part: Part = Part.SUPPLY
+) -> None:
     """Сколько строк выбрано и действия с ними.
 
     Args:
@@ -224,6 +235,7 @@ def render_toolbar(slug: str, chosen: list[Row], edits: Edits, *, stale: bool) -
         chosen: Выбранные строки в порядке перечня.
         edits: Сохранённые правки.
         stale: Правки относятся к прежней сборке: менять перечень пока нельзя.
+        part: Открытая часть перечня: новая строка попадёт в неё.
     """
     with st.container(
         horizontal=True,
@@ -238,11 +250,11 @@ def render_toolbar(slug: str, chosen: list[Row], edits: Edits, *, stale: bool) -
         with st.container(horizontal=True, width="content"):
             if chosen:
                 if st.button("Вставить выше", key="insert-above", disabled=stale):
-                    _insert_dialog(slug, chosen[0], True)
+                    _insert_dialog(slug, chosen[0], True, part)
                 if st.button("Вставить ниже", key="insert-below", disabled=stale):
-                    _insert_dialog(slug, chosen[-1], False)
+                    _insert_dialog(slug, chosen[-1], False, part)
             elif st.button("Добавить строку", key="insert-end", disabled=stale):
-                _insert_dialog(slug, None, False)
+                _insert_dialog(slug, None, False, part)
             st.button(
                 "Удалить",
                 key="danger-rows-delete",

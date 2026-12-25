@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
-from tender.schema import Position, PositionList, RejectedPosition, SourceRef, load_positions
+from tender.schema import JOB_CATEGORIES, Position, PositionList, RejectedPosition, SourceRef, load_positions
 
 __all__ = [
     "DELETED_REASON",
@@ -332,10 +332,11 @@ def final_positions(
 
 
 def position_key(p: Position) -> tuple:
-    """Ключ позиции: имя, марка, количество, единица и первый источник.
+    """Ключ позиции: имя, марка, количество, единица, первый источник и часть перечня.
 
     Источник описывается парой ``(file, sheet, page, table, row)``; если
     источников нет, все пять полей равны ``None``.
+    Часть стоит последней: одна строка документа бывает и материалом, и работой.
     """
     src: SourceRef | None = p.sources[0] if p.sources else None
     quantity = p.quantity
@@ -355,6 +356,7 @@ def position_key(p: Position) -> tuple:
         src.page if src else None,
         src.table if src else None,
         src.row if src else None,
+        p.category.value if p.category in JOB_CATEGORIES else None,
     )
 
 
@@ -414,17 +416,25 @@ def transfer_edits(
     edited = Counter(position_key(row.before) for row in edits.rows)
     counts_new = Counter(map(position_key, positions))
     indices = {position_key(p): i for i, p in enumerate(positions)}
+    # Строка могла перейти в другую часть перечня: тогда её ищут без части.
+    parts_old = Counter(key[:-1] for key in map(position_key, old))
+    parts_new: dict[tuple, list[tuple]] = {}
+    for item in indices:
+        parts_new.setdefault(item[:-1], []).append(item)
     result = Edits(base=base, added=_moved_added(edits.added, previous or [], positions))
     lost = []
     for row in edits.rows:
         before = row.before
         key = position_key(before)
-        if (counts[key] != 1 or edited[key] != 1 or counts_new[key] != 1
+        place = key
+        if key not in indices and parts_old[key[:-1]] == 1 and len(parts_new.get(key[:-1], ())) == 1:
+            place = parts_new[key[:-1]][0]
+        if (counts[key] != 1 or edited[key] != 1 or counts_new[place] != 1
                 or (previous is not None and not (
                     0 <= row.index < len(old) and old[row.index] == before))):
             lost.append(row.model_copy(deep=True))
             continue
-        index = indices[key]
+        index = indices[place]
         fresh = positions[index]
         changed = fresh != before
         delta = {}

@@ -21,6 +21,8 @@ from tender.config import gold_dir, work_dir
 from tender.edited_export import FEEDBACK_NAME, feedback_text, write_feedback
 from tender.edits import final_positions, open_edits
 from tender.evaluate import EvalReport, QuantityMismatch, evaluate
+from tender.full_list import load_full_rows
+from tender.hints import Hint, find_hints
 from tender.origin import TechFiles, load_tech_files, position_origin
 from tender.review import first_source, name_with_mark, source_files, source_place, unit_or_dash
 from tender.schema import Position, PositionList, load_positions
@@ -48,6 +50,21 @@ _BLANK = "—"
 # Столбец с кнопкой перехода к документу.
 _OPEN = "Документ"
 
+# Подсказка к ненайденной позиции: столбцы и слова, когда похожей строки нет.
+_HINT = "Где у программы"
+_LIKE = "Похожая строка"
+_LIKE_AMOUNT = "Сколько там"
+_COMMENT = "Пояснение"
+_NO_HINT = "Похожей нет"
+_HINT_TEXT = (
+    "В столбце «Где у программы» самая похожая строка из прочитанных. «Возможно» значит, что названия "
+    "совпали не полностью и строку нужно сверить глазами. На полноту подсказка не влияет."
+)
+
+# Ширина столбцов в точках; у пропущенных пояснение видно без прокрутки.
+_WIDTHS = {"Наименование": 290, "Ед.": 55, "Файл": 190, "Откуда": 130}
+_HINT_WIDTHS = {"Наименование": 235, "Ед.": 50, _HINT: 175, _LIKE: 250, _COMMENT: 300}
+
 # Высота строки: длинное название видно в две строки.
 _ROW_HEIGHT = 66
 
@@ -67,17 +84,41 @@ def _book_place(position: Position) -> str:
     return ", ".join(part for part in parts if part)
 
 
-def _missed_table(positions: list[Position]) -> list[dict[str, str]]:
-    """Строки, которые есть только в книге: файла у них нет, видно место в книге."""
-    return [
+def _amount(position: Position) -> str:
+    """Количество с единицей или прочерк."""
+    quantity = format_quantity(position.quantity)
+    return f"{quantity} {position.unit or ''}".strip() if quantity else _BLANK
+
+
+def _hint_cells(hint: Hint | None) -> dict[str, str]:
+    """Где у программы лежит похожая строка и кнопка перехода к её документу."""
+    if hint is None:
+        return dict.fromkeys((_HINT, _LIKE, _LIKE_AMOUNT, _OPEN, _COMMENT), "") | {_HINT: _NO_HINT}
+    position = hint.row.position
+    return {
+        _HINT: hint.where,
+        _LIKE: name_with_mark(position),
+        _LIKE_AMOUNT: _amount(position),
+        _OPEN: open_labels([first_place(position, "")])[0],
+        _COMMENT: hint.comment,
+    }
+
+
+def _missed_table(positions: list[Position], hints: list[Hint | None]) -> list[dict[str, str]]:
+    """Строки, которые есть только в книге, и подсказка к каждой; без подсказок — ``hints`` пуст."""
+    rows = [
         {
             "Наименование": name_with_mark(position),
             "В книге": format_quantity(position.quantity) or _BLANK,
             "Ед.": unit_or_dash(position),
-            "Место в книге": _book_place(position),
         }
         for position in positions
     ]
+    for row, hint in zip(rows, hints):
+        row.update(_hint_cells(hint))
+    for row, position in zip(rows, positions):
+        row["Место в книге"] = _book_place(position)
+    return rows
 
 
 def _document_cells(position: Position, tech: TechFiles) -> dict[str, str]:
@@ -185,14 +226,23 @@ def compare(slug: str) -> tuple[EvalReport, EvalReport]:
     return before, after
 
 
+def _hints(slug: str, report: EvalReport) -> list[Hint | None]:
+    """Подсказки к ненайденным позициям; если строки не читаются, экран обходится без них."""
+    try:
+        return find_hints(report.missed, load_full_rows(work_dir(slug)), report.extras)
+    except (ValueError, OSError) as error:
+        set_error(f"Подсказки к пропущенным позициям недоступны: {error}")
+        return []
+
+
 def _run(slug: str, signature: tuple[str, str, str]) -> None:
-    """Сверить перечень с эталоном и запомнить отчёты вместе с подписью данных."""
+    """Сверить перечень с эталоном и запомнить отчёты и подсказки вместе с подписью данных."""
     try:
         before, after = compare(slug)
     except (ValueError, OSError) as error:
         set_error(error)
         return
-    st.session_state["quality"] = (signature, before, after)
+    st.session_state["quality"] = (signature, before, after, _hints(slug, after))
 
 
 def _open_folder(path: Path) -> None:
@@ -256,11 +306,17 @@ def _rows_table(rows: list[dict[str, str]], right: tuple[str, ...]) -> None:
 
 
 def _places_table(
-    slug: str, key: str, rows: list[dict[str, str]], positions: list[Position]
+    slug: str,
+    key: str,
+    rows: list[dict[str, str]],
+    positions: list[Position | None],
+    widths: dict[str, int] = _WIDTHS,
 ) -> None:
-    """Таблица, из строк которой открывается документ; ``positions`` — строки перечня."""
-    places = [first_place(position, name_with_mark(position)) for position in positions]
-    widths = {"Наименование": 290, "Ед.": 55, "Файл": 190, "Откуда": 130}
+    """Таблица, из строк которой открывается документ; ``positions`` — строки программы."""
+    places = [
+        first_place(position, name_with_mark(position)) if position is not None else None
+        for position in positions
+    ]
     st.dataframe(
         rows,
         hide_index=True,
@@ -270,14 +326,14 @@ def _places_table(
             **{name: st.column_config.TextColumn(width=width) for name, width in widths.items()},
             **{
                 name: st.column_config.TextColumn(width=85, alignment="right")
-                for name in ("В книге", "В перечне")
+                for name in ("В книге", "В перечне", _LIKE_AMOUNT)
             },
             _OPEN: open_column(slug, f"{key}-open", places),
         },
     )
 
 
-def _report(slug: str, before: EvalReport, after: EvalReport) -> None:
+def _report(slug: str, before: EvalReport, after: EvalReport, hints: list[Hint | None]) -> None:
     """Показатели и таблицы расхождений."""
     _cards(before, after)
     muted(
@@ -293,7 +349,9 @@ def _report(slug: str, before: EvalReport, after: EvalReport) -> None:
             (source.file for position in pred for source in position.sources),
             f"file-quality-{slug}",
         )
-    missed = [p for p in after.missed if matches_position(p, text)]
+    shown = [number for number, p in enumerate(after.missed) if matches_position(p, text)]
+    missed = [after.missed[number] for number in shown]
+    likely = [hints[number] for number in shown] if hints else []
     extras = [p for p in after.extras if in_file(p, file) and matches_position(p, text)]
     mismatches = [
         item
@@ -306,8 +364,17 @@ def _report(slug: str, before: EvalReport, after: EvalReport) -> None:
     tab_missed, tab_extras, tab_mismatches = _tabs(after)
     with tab_missed:
         _tab_text("Есть в книге, но программа их не нашла.", len(missed), len(after.missed))
-        if missed:
-            _rows_table(_missed_table(missed), ("В книге",))
+        if missed and likely:
+            muted(_HINT_TEXT)
+            _places_table(
+                slug,
+                "quality-missed",
+                _missed_table(missed, likely),
+                [hint.row.position if hint else None for hint in likely],
+                _HINT_WIDTHS,
+            )
+        elif missed:
+            _rows_table(_missed_table(missed, []), ("В книге",))
     with tab_extras:
         _tab_text("Есть в перечне, но в книге таких нет.", len(extras), len(after.extras))
         if extras:
@@ -411,7 +478,7 @@ def _comparison(slug: str, place: st.delta_generator.DeltaGenerator) -> None:
     if stored[0] != signature:
         st.info("Перечень изменился. Нажмите «Сравнить заново».")
         return
-    _report(slug, stored[1], stored[2])
+    _report(slug, *stored[1:])
 
 
 def render(slug: str | None) -> None:

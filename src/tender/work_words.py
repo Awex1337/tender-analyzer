@@ -12,7 +12,16 @@ from enum import Enum
 
 from tender.normalize import norm_text
 
-__all__ = ["JobKind", "is_priced_work", "joined_name", "looks_verbal", "name_kind", "names_supply_too", "title_kind"]
+__all__ = [
+    "JobKind",
+    "is_priced_work",
+    "is_supply_title",
+    "joined_name",
+    "looks_verbal",
+    "name_kind",
+    "names_supply_too",
+    "title_kind",
+]
 
 
 class JobKind(str, Enum):
@@ -141,6 +150,13 @@ def title_kind(title: str) -> JobKind | None:
     if match := _BUILD_TITLE_RE.search(text):
         return None if _names_supply(text, match) else JobKind.BUILD
     return None
+
+
+def is_supply_title(title: str) -> bool:
+    """True, когда подпись называет поставку: «Спецификация …», «Ведомость работ и материалов»."""
+    text = _plain(title)
+    named = "спецификаци" in text or _SUPPLY_TITLE_RE.search(text) is not None
+    return named and title_kind(title) is None
 
 
 def name_kind(name: str) -> JobKind | None:

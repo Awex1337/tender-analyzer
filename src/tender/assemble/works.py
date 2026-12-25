@@ -34,6 +34,7 @@ from tender.schema import (
 )
 from tender.work_words import (
     JobKind,
+    is_supply_title,
     joined_name,
     looks_verbal,
     name_kind,
@@ -133,6 +134,18 @@ def _context(position: Position, headings: dict[tuple, JobKind | None]) -> JobKi
     return title_kind(position.group or "") or title_kind(position.section or "")
 
 
+def _in_supply_table(position: Position, headings: dict[tuple, JobKind | None]) -> bool:
+    """True, когда таблица названа поставкой. Решает ближайшая подпись, которая что-то говорит."""
+    if _table_of(position) in headings:
+        return False
+    for title in (position.group or "", position.section or ""):
+        if is_supply_title(title):
+            return True
+        if title_kind(title) is not None:
+            return False
+    return False
+
+
 def split_jobs(cleaned: list[Position], rejected: list[RejectedPosition]) -> JobSplit:
     """Отделить работы и машины от поставки.
 
@@ -165,7 +178,10 @@ def split_jobs(cleaned: list[Position], rejected: list[RejectedPosition]) -> Job
         own = name_kind(name or position.name)
         if own is None and context in (None, JobKind.BUILD):
             split.supply.append(position)
-            if context is JobKind.BUILD or looks_verbal(position.name):
+            # В таблице поставки строка без слова-работы — поставка: модель о ней не спрашивается,
+            # её ответ зависит от соседних строк, и материал мог бы пропасть.
+            asked = context is JobKind.BUILD or looks_verbal(position.name)
+            if asked and not _in_supply_table(position, headings):
                 split.unclear.append(position)
             continue
         kind = own if context in (None, JobKind.BUILD) else context

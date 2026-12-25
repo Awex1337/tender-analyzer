@@ -53,6 +53,24 @@ def test_work_with_material_is_in_both_parts() -> None:
     assert "осталась и в материалах" in split.jobs[0].note
 
 
+@pytest.mark.parametrize(
+    ("group", "section", "asked"),
+    [
+        ("Полы. Ведомость работ и материалов", "Ведомость объемов работ по подготовке", False),
+        (None, "Перечень оборудования", False),
+        ("Раздел 1", "Спецификация оборудования", False),
+        ("Раздел 1", "Ведомость объемов работ по подготовке", True),
+        ("Отделочные работы", "Спецификация оборудования", True),
+        (None, None, True),
+    ],
+)
+def test_supply_table_is_not_asked(group: str | None, section: str | None, asked: bool) -> None:
+    """Вид строки решает ближайшая подпись: в таблице поставки модель не спрашивается."""
+    split = _split(_row("Окожушивание сталью", 5, "м2", group=group, section=section))
+    assert _names(split.supply) == ["Окожушивание сталью"]
+    assert bool(split.unclear) is asked
+
+
 def test_repeats_are_marked_not_removed() -> None:
     """Похожая работа из другого документа помечается, внутри документа — нет."""
     works = [

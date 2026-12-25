@@ -80,6 +80,15 @@ def test_title_mark_and_note_fill_only_empty_cells(read) -> None:
     assert second.note == "краска; ЛП"
 
 
+def test_title_without_colon(read) -> None:
+    """Двоеточие могли не поставить: под названием всё равно одни размеры."""
+    positions = read([["", "Труба стальная", "ГОСТ 1111-11", "", "", ""], *_PIPES[1:]])
+    assert [(p.name, p.gost) for p in positions[:2]] == [
+        ("Труба стальная б=2 мм ∅50", "ГОСТ 1111-11"),
+        ("Труба стальная б=2 мм ∅80", "ГОСТ 1111-11"),
+    ]
+
+
 def test_title_does_not_become_group(read) -> None:
     """Название без ГОСТ раньше становилось группой и сбрасывало раздел."""
     first, second = read([
@@ -101,7 +110,7 @@ def test_numbered_title(read) -> None:
 
 
 @pytest.mark.parametrize(
-    "title", ["Насосная станция в составе:", "Вспомогательные материалы:", "Оборудование:", "В том числе:"]
+    "title", ["Насосная станция в составе:", "Вспомогательные материалы:", "Оборудование:", "В том числе:", "Крепёжные материалы", "Оборудование"]
 )
 def test_list_title_is_not_glued(read, title: str) -> None:
     names = [p.name for p in read([
@@ -168,6 +177,18 @@ def test_source_row_stays_as_in_document(read) -> None:
 def test_what_counts_as_size(name: str, glued: bool) -> None:
     rows = [["", "Изделие стальное:", "", "", "", ""], ["1", name, "", "шт", "1", ""]]
     assert bool(size_titles(rows, _ROLES)) is glued
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ["", "Труба стальная ∅50", "", "", "", ""],
+        ["", "Трубопроводы", "", "Трубопроводы", "Трубопроводы", ""],
+    ],
+)
+def test_not_a_title_without_colon(row: list[str]) -> None:
+    """Название со своим размером и заголовок раздела на всю строку размерам не передаются."""
+    assert size_titles([row, ["1", "∅80", "", "м", "3", ""]], _ROLES) == {}
 
 
 def test_title_with_quantity_is_position() -> None:

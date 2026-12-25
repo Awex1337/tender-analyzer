@@ -152,6 +152,12 @@ def _extract_tech_part(doc: Any, path: Path, llm: Any) -> ExtractResult:
     return _merge_results(tables, text)
 
 
+def _extract_docx_jobs(doc: Any, path: Path, llm: Any) -> ExtractResult:
+    """Только работы и машины документа Word: оборудование в нём упомянуто, но не заказано."""
+    found = extract_docx(doc, path, None)
+    return ExtractResult(works=found.works, machines=found.machines, warnings=found.warnings)
+
+
 def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
     """Функция разбора ``(doc, path, llm)`` для типа документа или ``None``."""
     if doc_type is DocType.VOR and ext in _VOR_EXTS:
@@ -164,6 +170,11 @@ def _extractor(doc_type: DocType, ext: str, ocr: Any = None):
         return lambda doc, path, llm: pdf_spec.extract(doc, path, llm, ocr=ocr)
     if doc_type is DocType.QUESTIONNAIRE and ext in _PDF_EXTS:
         return lambda doc, path, llm: questionnaire.extract(doc, path, llm, ocr=ocr)
+    if doc_type in (DocType.PROJECT_SECTION, DocType.PNR_PROGRAM):
+        if ext in _PDF_EXTS:
+            return lambda doc, path, llm: pdf_spec.extract(doc.model_copy(update={"jobs_only": True}), path)
+        if ext in _DOCX_EXTS:
+            return _extract_docx_jobs
     return None
 
 

@@ -1,7 +1,7 @@
 """Ручные правки описи пакета тендера.
 
 Правки лежат в файле ``<work>/inventory.overrides.json`` — словаре
-``{путь: {doc_type, relevant}}``. Модуль только читает и пишет этот файл и
+``{путь: {doc_type, relevant, section, checked}}``. Модуль только читает и пишет этот файл и
 применяет правки к копии описи: исходный объект :class:`Inventory` не меняется.
 """
 
@@ -28,10 +28,14 @@ class DocOverride(BaseModel):
     Attributes:
         doc_type: Тип документа; ``None`` — тип не правится.
         relevant: Признак участия в сверке; ``None`` — не правится.
+        section: Раздел проектной документации, если человек выбрал раздел.
+        checked: Человек посмотрел файл и оставил как есть.
     """
 
     doc_type: DocType | None = None
     relevant: bool | None = None
+    section: str | None = None
+    checked: bool = False
 
 
 def load_overrides(path: Path) -> dict[str, DocOverride]:
@@ -116,13 +120,22 @@ def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Invent
             # Тип задан человеком: документ читается целиком, а не по найденным страницам.
             record.spec_pages = []
             record.other_table_pages = []
+            record.jobs_only = False
+            record.section = override.section
             record.doc_type = override.doc_type
             record.doc_type_reason = "исправлено вручную"
             record.relevant = is_relevant(record.doc_type) and (
                 record.duplicate_of is None and usable
             )
 
+        record.checked = (
+            override.checked or override.doc_type is not None or override.relevant is not None
+        )
+
         if override.relevant is not None:
+            if override.relevant and record.doc_type is DocType.PROJECT_SECTION and not record.jobs_only:
+                # Раздел, который программа не читает, человек велел прочитать.
+                record.doc_type = DocType.SPEC_DRAWING
             record.relevant = override.relevant and usable
 
     return result

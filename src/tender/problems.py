@@ -221,6 +221,8 @@ def _empty_documents(
         (record.path, _empty_mark(record, warnings))
         for record in documents
         if record.relevant
+        # Здесь искались только работы: о таких файлах говорит экран «Документы».
+        and not record.jobs_only
         and is_supported(record.doc_type, record.ext)
         and record.path not in unread
         and record.path not in used

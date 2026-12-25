@@ -133,8 +133,63 @@ def test_shows_missing_tech_part_and_unknown_file(tender_dir: Path) -> None:
     """Видно, чего не хватает и какой файл программа не поняла."""
     text = html_text(open_documents())
     assert "Не найдена техническая часть" in text
-    assert "«а.docx»" in text
+    assert "Проверьте файлы: 1" in text
+    assert "Программа не поняла, что это" in text
     assert "Файлов: 2. Будет прочитано: 1." in text
+
+
+def _add_section(name: str, **fields: object) -> None:
+    """Дописать в опись раздел проекта."""
+    path = work_dir(SLUG) / "inventory.json"
+    inv = load_inventory(path)
+    inv.documents.append(
+        DocumentRecord(
+            path=name, ext=Path(name).suffix, size=1, sha256=name,
+            doc_type=DocType.PROJECT_SECTION, **fields,  # type: ignore[arg-type]
+        )
+    )
+    save_inventory(inv, path)
+
+
+def test_doubtful_file_can_be_checked(tender_dir: Path) -> None:
+    """Проверенный файл уходит из блока, а перечень не становится устаревшим."""
+    save_used(SLUG)
+    at = open_documents()
+    at.button(key="doubt-checked-0").click().run()
+    assert not at.exception
+    assert "Проверьте файлы" not in html_text(at)
+    assert not is_outdated(SLUG)
+    assert load_overrides(work_dir(SLUG) / "inventory.overrides.json")["а.docx"].checked
+
+
+def test_doubtful_section_can_be_read_whole(tender_dir: Path) -> None:
+    """Раздел без найденных таблиц показан полным названием и читается по кнопке."""
+    _add_section("100-ПД-КР.pdf", section="structures", jobs_only=True, relevant=True, pages=4, scan_pages=[1, 2, 3])
+    at = open_documents()
+    text = html_text(at)
+    assert "Проверьте файлы: 2" in text and "Текст не читается" in text
+    assert "Ищем только работы и машины" in text
+    assert type_boxes(at)[2].value == "structures"
+    assert "Конструктивные решения" in type_boxes(at)[2].options
+
+    at.button(key="doubt-read-1").click().run()
+    assert not at.exception
+    record = load_inventory(work_dir(SLUG) / "inventory.json").documents[2]
+    assert record.doc_type is DocType.SPEC_DRAWING and record.section == "structures" and not record.jobs_only
+    assert "Проверьте файлы: 1" in html_text(at)
+
+
+def test_section_can_be_chosen(tender_dir: Path) -> None:
+    """Раздел с оборудованием читается, раздел без него нет."""
+    at = open_documents()
+    type_boxes(at)[0].set_value("heating").run()
+    assert not at.exception
+    record = load_inventory(work_dir(SLUG) / "inventory.json").documents[0]
+    assert record.section == "heating" and record.relevant and record.doc_type is DocType.SPEC_DRAWING
+    type_boxes(at)[0].set_value("environment").run()
+    record = load_inventory(work_dir(SLUG) / "inventory.json").documents[0]
+    assert record.section == "environment" and not record.relevant
+    assert "Проверьте файлы" not in html_text(at)
 
 
 def test_type_change_marks_list_outdated(tender_dir: Path) -> None:

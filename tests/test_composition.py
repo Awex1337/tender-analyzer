@@ -104,3 +104,28 @@ def test_duplicate_names_the_original() -> None:
 def test_scan_text(fields: dict[str, object], text: str) -> None:
     """Страницы сканов показаны промежутками, длинный список — числом."""
     assert scan_text(record("а.pdf", **fields)) == text
+
+
+def test_doubtful_files() -> None:
+    """Проверить просят то, откуда оборудование не взято, хотя могло быть."""
+    section = DocType.PROJECT_SECTION
+    files = check(
+        record("а.pdf"),
+        record("б.pdf", section, section="other"),
+        record("в.pdf", section, section="heating", jobs_only=True, relevant=True, pages=9),
+        record("г.pdf", section, section="heating", jobs_only=True, relevant=True, pages=2, scan_pages=[1, 2]),
+        record("д.pdf", section, section="environment"),
+        record("е.pdf", section, section="organization", jobs_only=True, relevant=True),
+        record("ж.pdf", DocType.SPEC_DRAWING, section="heating", relevant=True),
+        record("з.pdf", checked=True),
+        record("и.pdf", duplicate_of="а.pdf", duplicate_reason="same_hash"),
+        record("к.dwg"),
+        record("л.pdf", DocType.ESTIMATE),
+    )
+    doubts = {path: item.doubt for path, item in files.items() if item.doubt}
+    assert list(doubts) == ["а.pdf", "б.pdf", "в.pdf", "г.pdf"]
+    assert "не найдено" in doubts["в.pdf"] and "не читается" in doubts["г.pdf"]
+    assert files["е.pdf"].search == "Ищем только работы и машины"
+    assert "сметы пока не читаются" in files["л.pdf"].search
+    assert files["ж.pdf"].label == "Инженерные сети: отопление, вентиляция, тепловые сети"
+    assert files["и.pdf"].search == ""

@@ -70,7 +70,12 @@ def open_documents() -> AppTest:
 
 def openers(at: AppTest) -> list:
     """Кнопки «Открыть» и «Нет файла» по порядку файлов."""
-    return [item for item in at.button if (item.key or "").startswith("link-file-")]
+    # В блоке «Проверьте файлы» те же кнопки стоят ещё раз.
+    keys = [(item, item.key or "") for item in at.button]
+    return [
+        item for item, key in keys
+        if key.startswith("link-file-") and not key.startswith("link-file-doubt-")
+    ]
 
 
 def downloads(at: AppTest) -> list:

@@ -18,6 +18,9 @@ from tender.ingest.textinfo import is_answer_book
 from tender.ingest.unpack import ARCHIVE_EXTS
 
 __all__ = [
+    "USE_FULL",
+    "USE_JOBS",
+    "USE_SECTION",
     "dup_stem",
     "format_rank",
     "mark_answer_books",
@@ -46,8 +49,11 @@ _NUMBER_RE = re.compile(r"\d+")
 _WORD_RE = re.compile(r"[a-zа-я]+")
 _LEADING_NUMBER_RE = re.compile(r"[\d\s.]*")
 
-# Проверка «программа разберёт этот документ».
-_Useful = Callable[[DocumentRecord], bool]
+# Насколько полно программа разберёт документ: чем больше, тем лучше; 0 — не разберёт.
+_Useful = Callable[[DocumentRecord], int]
+USE_JOBS = 1
+USE_SECTION = 2
+USE_FULL = 3
 
 
 def norm_name(s: str) -> str:
@@ -156,10 +162,10 @@ def _different_documents(first: str, second: str) -> bool:
 
 def _sort_key(
     record: DocumentRecord, useful: _Useful, chosen: Set[str]
-) -> tuple[bool, bool, int, int, str]:
+) -> tuple[int, bool, int, int, str]:
     """Ключ предпочтительности: разбирается ли, выбран ли человеком, формат, длина пути, путь."""
     return (
-        not useful(record),
+        -useful(record),
         record.path not in chosen,
         format_rank(record),
         len(record.path),
@@ -176,7 +182,7 @@ def _mark_same_hash(records: list[DocumentRecord], useful: _Useful, chosen: Set[
     for group in by_hash.values():
         if len(group) < 2:
             continue
-        group.sort(key=lambda record: (not useful(record), record.path not in chosen, record.path))
+        group.sort(key=lambda record: (-useful(record), record.path not in chosen, record.path))
         keeper = group[0]
         for record in group[1:]:
             record.duplicate_of = keeper.path
@@ -220,6 +226,9 @@ def _mark_same_doc_other_format(
                 continue
 
             keeper, loser = sorted((first, second), key=lambda record: _sort_key(record, useful, chosen))
+            if useful(keeper) == USE_SECTION and (loser.ext.lower() != ".pdf" or loser.scan_pages):
+                # В Word может не быть того, что лежит в сканах PDF или в книге Excel.
+                continue
             loser.duplicate_of = keeper.path
             loser.duplicate_reason = "same_doc_other_format"
             loser.relevant = False

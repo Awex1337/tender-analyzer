@@ -15,9 +15,9 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from tender.ingest.classify import RULES_VERSION, classify, find_section, is_relevant
+from tender.ingest.classify import RULES_VERSION, SECTION_RULE, classify, find_section, is_relevant, section_unclear
 from tender.ingest.convert import ConversionResult, convert_all
-from tender.ingest.dedup import mark_answer_books, mark_duplicates
+from tender.ingest.dedup import USE_FULL, USE_JOBS, USE_SECTION, mark_answer_books, mark_duplicates
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import (
     DocType,
@@ -28,9 +28,15 @@ from tender.ingest.inventory import (
     sha256_file,
 )
 from tender.ingest.names import is_service_path
-from tender.ingest.overrides import OVERRIDES_NAME, apply_overrides, chosen_paths, load_overrides
+from tender.ingest.overrides import (
+    OVERRIDES_NAME,
+    apply_overrides,
+    chosen_paths,
+    load_overrides,
+    reads_whole,
+)
 from tender.ingest.pdf_features import analyze_pdf
-from tender.ingest.sections import SECTIONS, Search
+from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
 from tender.ingest.unpack import (
@@ -194,6 +200,7 @@ def _classify_records(records: list[DocumentRecord], heads: dict[str, str]) -> N
         record.doc_type, record.doc_type_reason = classify(stem, record.ext, head)
         section = find_section(stem, head, record.doc_type)
         record.section = section.key if section else None
+        record.section_unclear = section_unclear(stem, head, section)
 
 
 def _find_hidden_specs(
@@ -235,6 +242,9 @@ def _mark_jobs_only(records: list[DocumentRecord], table_pages: dict[str, list[i
     """
     for record in records:
         section = SECTIONS.get(record.section or "")
+        if record.doc_type is DocType.PROJECT_SECTION and record.section == ESTIMATE_KEY:
+            # Спецификации внутри не нашлось, значит это и правда смета.
+            record.doc_type = DocType.ESTIMATE
         wanted = record.doc_type is DocType.PNR_PROGRAM or (
             record.doc_type is DocType.PROJECT_SECTION
             and section is not None
@@ -310,12 +320,25 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     overrides = load_overrides(work / OVERRIDES_NAME)
     chosen = chosen_paths(overrides)
 
-    def useful(record: DocumentRecord) -> bool:
-        """Разберёт ли программа документ; тип, заданный человеком, важнее своего."""
+    def useful(record: DocumentRecord) -> int:
+        """Насколько полно программа разберёт документ; тип, заданный человеком, важнее своего.
+
+        Раздел в Word читается, потому что искать в нём спецификации нечем. Поэтому PDF,
+        который читается ради оборудования, важнее, а поиск одних работ стоит последним.
+        """
         manual = overrides[record.path].doc_type if record.path in chosen else None
         doc_type = manual or record.doc_type
-        wanted = is_relevant(doc_type) or (manual is None and record.jobs_only)
-        return wanted and is_supported(doc_type, record.ext)
+        if manual is None and record.path in chosen and reads_whole(record):
+            # Отмеченный файл читается и так: копия, которую программа узнала сама, важнее.
+            return USE_SECTION
+        if not is_supported(doc_type, record.ext):
+            return 0
+        if manual is None and record.jobs_only:
+            return USE_JOBS
+        if not is_relevant(doc_type):
+            return 0
+        by_section = manual is None and record.doc_type_reason.startswith(SECTION_RULE)
+        return USE_SECTION if by_section else USE_FULL
 
     mark_duplicates(records, useful, chosen)
     _mark_relevant(records)

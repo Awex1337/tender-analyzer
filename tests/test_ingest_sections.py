@@ -6,14 +6,16 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from openpyxl import Workbook
 from pdf_helpers import draw_table, make_pdf_cyr
 from reportlab.lib.pagesizes import A3, landscape
 
+from tender.composition import check_composition
 from tender.config import work_dir
 from tender.extract.run import is_supported, run_extract
 from tender.ingest.classify import classify, find_section
 from tender.ingest.inventory import DocType, DocumentRecord, load_inventory
-from tender.ingest.overrides import DocOverride, apply_overrides
+from tender.ingest.overrides import DocOverride, apply_overrides, save_overrides
 from tender.ingest.pipeline import build_inventory
 from tender.ingest.sections import SECTIONS, Search, section_label, section_of_name, section_of_text
 from tender.schema import load_positions
@@ -98,13 +100,24 @@ def test_labels_have_no_abbreviations() -> None:
 @pytest.mark.parametrize(
     ("name", "ext", "head", "expected"),
     [
-        # Раньше упоминание опросного листа в содержании тома решало его судьбу.
-        ("Том 5", ".pdf", "Раздел 5. Сведения об инженерном оборудовании\nОпросный лист", DocType.PROJECT_SECTION),
+        # Документ, который программа умеет читать, раздел не отменяет.
+        ("Том 5", ".pdf", "Раздел 5. Сведения об инженерном оборудовании\nОпросный лист", DocType.QUESTIONNAIRE),
+        ("Книга 2", ".xlsx", "Раздел 7. Проект организации строительства\nВедомость объемов работ", DocType.VOR),
+        ("Книга 2", ".xlsx", "Раздел 12. Смета на строительство\nВедомость объемов работ", DocType.VOR),
+        ("100-ПД-ПОС", ".xlsx", "Лист\n" * 12 + "Ведомость объемов работ", DocType.VOR),
+        ("100-ПД-СМ", ".xlsx", "Лист\n" * 12 + "Ведомость объемов работ", DocType.VOR),
+        (
+            "Приложение 2", ".docx",
+            "Раздел 8. Мероприятия по охране окружающей среды\nТехническое задание", DocType.TECH_PART,
+        ),
+        ("100-ПД-ИОС4", ".docx", "Раздел 4\nТехнические решения. Опросный лист", DocType.SPEC_DRAWING),
         ("Том 5", ".pdf", "Опросный лист\nРаздел 4. Конструктивные решения", DocType.QUESTIONNAIRE),
         ("100-ПД-КР расчет", ".pdf", "", DocType.PROJECT_SECTION),
         ("100-ПД-КР", ".pdf", "Спецификация элементов", DocType.SPEC_DRAWING),
-        ("100-ПД-СМ", ".pdf", "", DocType.ESTIMATE),
-        ("Том 12", ".pdf", "Раздел 12. Смета на строительство", DocType.ESTIMATE),
+        # Сметой такой PDF станет, если внутри не найдётся спецификация.
+        ("100-ПД-СМ", ".pdf", "", DocType.PROJECT_SECTION),
+        ("100-ПД-СМ", ".pdf", "Локальный сметный расчет", DocType.ESTIMATE),
+        ("Том 12", ".xlsx", "Раздел 12. Смета на строительство", DocType.ESTIMATE),
         # В Word спецификацию внутри искать нечем: раздел читается целиком.
         ("100-ПД-ИОС4", ".docx", "", DocType.SPEC_DRAWING),
         ("100-ПД-ООС", ".docx", "", DocType.PROJECT_SECTION),
@@ -221,12 +234,106 @@ def test_ticked_section_is_read_whole() -> None:
     assert is_supported(found.doc_type, found.ext)
 
 
-def test_untick_and_tick_keeps_jobs_only() -> None:
+def test_tick_reads_section_whole() -> None:
+    """Отметка человека важнее решения искать в разделе только работы."""
     record = _record(section="organization", jobs_only=True, relevant=True)
     off = _apply(record, DocOverride(relevant=False))
     assert not off.relevant and off.checked
     on = _apply(off, DocOverride(relevant=True))
-    assert on.relevant and on.jobs_only and on.doc_type is DocType.PROJECT_SECTION
+    assert on.relevant and not on.jobs_only and on.doc_type is DocType.SPEC_DRAWING
+
+
+def _documents(raw: Path) -> dict[str, DocumentRecord]:
+    inv = build_inventory(raw, work_dir("t"), "t")
+    return {record.path: record for record in inv.documents}
+
+
+def _doubts(raw: Path) -> dict[str, str]:
+    inv = build_inventory(raw, work_dir("t"), "t")
+    return {item.path: item.doubt for item in check_composition(inv).doubtful}
+
+
+def _scan(c, font: str) -> None:
+    c.rect(100, 100, 300, 300, fill=1)
+
+
+def _word(path: Path, text: str = "Общие сведения") -> None:
+    document = Document()
+    document.add_paragraph(text)
+    document.save(str(path))
+
+
+def test_word_section_does_not_hide_pdf(raw: Path) -> None:
+    """Спецификация есть только в PDF: копией Word он не становится."""
+    _word(raw / "100-ПД-ИОС4.docx")
+    make_pdf_cyr(raw / "100-ПД-ИОС4.pdf", [_prose, _spec], landscape(A3))
+    found = _documents(raw)
+    assert found["100-ПД-ИОС4.pdf"].relevant and found["100-ПД-ИОС4.pdf"].duplicate_of is None
+    run_extract("t")
+    assert [p.name for p in load_positions(work_dir("t") / "positions.json").positions] == ["Насос"]
+
+
+def test_scanned_pdf_beside_word_section_is_shown(raw: Path) -> None:
+    """Word прочитан, но сканы в PDF остались: человек должен их увидеть."""
+    _word(raw / "100-ПД-КР.docx")
+    make_pdf_cyr(raw / "100-ПД-КР.pdf", [_scan, _scan], landscape(A3))
+    assert list(_doubts(raw)) == ["100-ПД-КР.pdf"]
+
+
+def test_estimate_code_does_not_hide_spec(raw: Path) -> None:
+    """«СМ» — не всегда смета: спецификация внутри находится, а без неё файл просят проверить."""
+    make_pdf_cyr(raw / "100-РД-СМ.pdf", [_prose, _prose, _spec], landscape(A3))
+    make_pdf_cyr(raw / "200-РД-СМ.pdf", [_prose], landscape(A3))
+    found = _documents(raw)
+    assert found["100-РД-СМ.pdf"].spec_pages == [3] and found["100-РД-СМ.pdf"].relevant
+    assert found["200-РД-СМ.pdf"].doc_type is DocType.ESTIMATE
+    assert list(_doubts(raw)) == ["200-РД-СМ.pdf"]
+
+
+def test_drawing_wins_over_its_copy_named_as_section(raw: Path) -> None:
+    """Из одинаковых файлов остаётся тот, что читается целиком, а не ради одних работ."""
+    make_pdf_cyr(raw / "Чертеж узла.pdf", [_scan], landscape(A3))
+    (raw / "100-ПД-ПОС.pdf").write_bytes((raw / "Чертеж узла.pdf").read_bytes())
+    found = _documents(raw)
+    assert found["Чертеж узла.pdf"].relevant and not found["Чертеж узла.pdf"].jobs_only
+    assert found["100-ПД-ПОС.pdf"].duplicate_of == "Чертеж узла.pdf"
+
+
+def test_old_tick_reads_section_whole(raw: Path) -> None:
+    make_pdf_cyr(raw / "100-ПД-КР.pdf", [_scan], landscape(A3))
+    work_dir("t").mkdir(parents=True)
+    save_overrides(
+        work_dir("t") / "inventory.overrides.json", {"100-ПД-КР.pdf": DocOverride(relevant=True)}
+    )
+    record = _documents(raw)["100-ПД-КР.pdf"]
+    assert record.relevant and not record.jobs_only and record.doc_type is DocType.SPEC_DRAWING
+
+
+def test_ticked_file_does_not_hide_the_readable_one(raw: Path) -> None:
+    """Отметка у одной копии не выключает другую, которую программа узнала сама."""
+    _word(raw / "100-ПД-ООС.docx")
+    make_pdf_cyr(raw / "100-ПД-ООС.pdf", [_prose, _prose, _prose, _spec], landscape(A3))
+    work_dir("t").mkdir(parents=True)
+    save_overrides(
+        work_dir("t") / "inventory.overrides.json", {"100-ПД-ООС.docx": DocOverride(relevant=True)}
+    )
+    found = _documents(raw)
+    assert found["100-ПД-ООС.docx"].relevant and found["100-ПД-ООС.pdf"].relevant
+
+
+def test_unread_sections_are_shown(raw: Path) -> None:
+    """Скан, Excel и шифр с двумя значениями не выпадают молча, какой бы это ни был раздел."""
+    size = landscape(A3)
+    for code in ("ПОС", "ПОД", "ООС"):
+        make_pdf_cyr(raw / f"100-ПД-{code}.pdf", [_scan, _scan], size)
+    make_pdf_cyr(raw / "100-РД-ОС.pdf", [_prose], size)
+    make_pdf_cyr(raw / "200-ПД-ПОС.pdf", [_prose], size)
+    book = Workbook()
+    book.active.append(["Общие сведения"])
+    book.save(raw / "300-ПД-ПОС.xlsx")
+    assert set(_doubts(raw)) == {
+        "100-ПД-ПОС.pdf", "100-ПД-ПОД.pdf", "100-ПД-ООС.pdf", "100-РД-ОС.pdf", "300-ПД-ПОС.xlsx",
+    }
 
 
 def test_checked_mark_changes_nothing_else() -> None:

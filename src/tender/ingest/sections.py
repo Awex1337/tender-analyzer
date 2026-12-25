@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 
-__all__ = ["ESTIMATE_KEY", "OTHER_KEY", "SECTIONS", "Search", "Section", "section_label", "section_of_name", "section_of_text"]
+__all__ = ["ESTIMATE_KEY", "OTHER_KEY", "SECTIONS", "Search", "Section", "is_titled", "is_vague_code", "section_label", "section_of_name", "section_of_text"]
 
 
 class Search(str, Enum):
@@ -132,6 +132,9 @@ _CODE_RE = re.compile(
     r"(?=$|[\s_.,()-]*(?:$|изм|том|т\.?\s?\d|кн|ч(?:асть)?\.?\s?\d|тч|гч|рев|rev|v\d|от\s|\d{2}\.\d{2}|\())",
     re.IGNORECASE,
 )
+# Шифры, у которых в рабочей документации бывает другое значение: «ОС» — охранная сигнализация.
+_VAGUE_CODES = frozenset({"ОС", "СП", "СМ", "ОЭ", "ЭБ", "ОБЭ", "ЭЭ"})
+
 # После полного обозначения («100-ПД-КР расчет») может стоять что угодно.
 _FULL_CODE_RE = re.compile(rf"(?<!\S)(?=\S*\d)[^\s-]+-(?:[^\s-]+-)+(?P<code>{_CODES})\d*(?=$|[\s_.,(])", re.IGNORECASE)
 # «ИОС» значит только инженерные сети, что бы ни стояло дальше. «ИОС5.1» пишут и для первой
@@ -193,6 +196,30 @@ def _narrowed(text: str, end: int, section: Section) -> Section:
     return _narrowed(text, end + part[1], part[2])
 
 
+def _code_of(name: str) -> str | None:
+    """Шифр раздела в имени файла; «ИОС» сюда не входит."""
+    match = _FULL_CODE_RE.search(name) or _CODE_RE.search(name)
+    if match is None:
+        return None
+    code = match["code"].upper()
+    if code in _INNER_CODES and not name[: match.start("code")].strip(" ._-0123456789"):
+        return None
+    return code
+
+
+def is_vague_code(stem: str, section: Section) -> bool:
+    """Узнан ли раздел по шифру, который может значить и другое."""
+    name = unicodedata.normalize("NFC", stem).strip()
+    code = _code_of(name)
+    return code in _VAGUE_CODES and code in section.codes and _NETWORK_RE.search(name) is None
+
+
+def is_titled(head: str, section: Section) -> bool:
+    """Есть ли название раздела на титульном листе."""
+    text = _solid(unicodedata.normalize("NFC", head))[:_HEAD_LIMIT]
+    return re.search(section.title, text) is not None
+
+
 def section_of_name(stem: str) -> Section | None:
     """Раздел по имени файла: шифр обозначения или полное название.
 
@@ -203,9 +230,8 @@ def section_of_name(stem: str) -> Section | None:
     if match := _NETWORK_RE.search(name):
         unclear = match["number"] == _NETWORK_SECTION and match["part"]
         return _BY_CODE["ИОС"] if unclear else _BY_CODE.get(f"ИОС{match['number']}", _BY_CODE["ИОС"])
-    match = _FULL_CODE_RE.search(name) or _CODE_RE.search(name)
-    if match and (match["code"].upper() not in _INNER_CODES or name[: match.start("code")].strip(" ._-0123456789")):
-        return _BY_CODE[match["code"].upper()]
+    if code := _code_of(name):
+        return _BY_CODE[code]
     solid = _solid(name)
     found = _first(solid)
     return _narrowed(solid, found[1], found[2]) if found else None

@@ -14,9 +14,9 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from tender.ingest.classify import is_relevant
-from tender.ingest.inventory import DocType, Inventory
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory
 
-__all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "save_overrides"]
+__all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "reads_whole", "save_overrides", "whole_type"]
 
 # Имя файла ручных правок внутри рабочей папки.
 OVERRIDES_NAME = "inventory.overrides.json"
@@ -36,6 +36,16 @@ class DocOverride(BaseModel):
     relevant: bool | None = None
     section: str | None = None
     checked: bool = False
+
+
+def whole_type(path: str) -> DocType:
+    """Тип, с которым файл читается целиком: книга Excel — ведомость, остальное — спецификация."""
+    return DocType.VOR if path.lower().endswith((".xlsx", ".xlsm")) else DocType.SPEC_DRAWING
+
+
+def reads_whole(record: DocumentRecord) -> bool:
+    """Читать ли файл целиком по отметке «Учитывать»: сама программа взяла бы из раздела не всё."""
+    return record.doc_type is DocType.PROJECT_SECTION
 
 
 def load_overrides(path: Path) -> dict[str, DocOverride]:
@@ -133,9 +143,10 @@ def apply_overrides(inv: Inventory, overrides: dict[str, DocOverride]) -> Invent
         )
 
         if override.relevant is not None:
-            if override.relevant and record.doc_type is DocType.PROJECT_SECTION and not record.jobs_only:
-                # Раздел, который программа не читает, человек велел прочитать.
-                record.doc_type = DocType.SPEC_DRAWING
+            if override.relevant and reads_whole(record):
+                record.doc_type = whole_type(record.path)
+                record.jobs_only = False
+                record.other_table_pages = []
             record.relevant = override.relevant and usable
 
     return result

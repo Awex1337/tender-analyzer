@@ -23,6 +23,7 @@ from tender.ingest.overrides import (
     apply_overrides,
     load_overrides,
     save_overrides,
+    whole_type,
 )
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
 from tender.jobs.queue import JobStatus, latest_status, submit
@@ -75,9 +76,6 @@ TYPE_LABELS: dict[DocType, str] = {
 # Разделы, которые можно выбрать; смета есть среди типов.
 _SECTION_KEYS = [key for key in SECTIONS if key != ESTIMATE_KEY]
 
-# Книга Excel читается как ведомость, остальное как спецификация.
-_BOOK_EXTS = (".xlsx", ".xlsm")
-
 # Три способа добавить файлы: подпись, ключ, настройки поля загрузки.
 _UPLOADS: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
     ("Добавить папку", "folder", "Папка со всеми вложенными", {"accept_multiple_files": "directory"}),
@@ -118,24 +116,19 @@ def set_type(slug: str, path: str, doc_type: DocType) -> None:
     _override(slug, path, lambda old: DocOverride(doc_type=doc_type))
 
 
-def _whole_type(path: str) -> DocType:
-    """Тип, с которым файл читается целиком."""
-    return DocType.VOR if path.lower().endswith(_BOOK_EXTS) else DocType.SPEC_DRAWING
-
-
 def set_section(slug: str, path: str, section: str) -> None:
     """Задать раздел проектной документации.
 
     Раздел, где бывает оборудование или работы, читается целиком, прочие не читаются.
     """
     read = SECTIONS[section].search is not Search.NONE
-    doc_type = _whole_type(path) if read else DocType.PROJECT_SECTION
+    doc_type = whole_type(path) if read else DocType.PROJECT_SECTION
     _override(slug, path, lambda old: DocOverride(doc_type=doc_type, section=section))
 
 
 def read_whole(slug: str, path: str, section: str | None) -> None:
     """Прочитать файл целиком, что бы ни решила программа; раздел остаётся."""
-    _override(slug, path, lambda old: DocOverride(doc_type=_whole_type(path), section=section))
+    _override(slug, path, lambda old: DocOverride(doc_type=whole_type(path), section=section))
 
 
 def mark_checked(slug: str, path: str) -> None:

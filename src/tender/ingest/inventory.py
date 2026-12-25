@@ -60,6 +60,8 @@ class DocumentRecord(BaseModel):
     doc_type_reason: str = ""
     #: Раздел проектной документации: имя из :data:`tender.ingest.sections.SECTIONS`.
     section: str | None = None
+    #: Раздел узнан по шифру, у которого бывает и другое значение.
+    section_unclear: bool = False
     #: В документе ищутся только таблицы работ и машин, спецификаций в нём не нашлось.
     jobs_only: bool = False
     #: Человек уже решил, что это за файл и нужен ли он.

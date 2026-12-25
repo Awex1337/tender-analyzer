@@ -31,6 +31,9 @@ UNKNOWN_NOTE = "Укажите, что это"
 _DOUBT_UNKNOWN = "Программа не поняла, что это"
 _DOUBT_OTHER = "Иная документация, в разбор не берётся"
 _DOUBT_EMPTY = "Таблиц с оборудованием и материалами не найдено"
+_DOUBT_FORMAT = "Раздел в этом формате программа сама не проверяет"
+_DOUBT_CODE = "Раздел узнан только по шифру, он может значить и другое"
+_DOUBT_PAGES = "Есть страницы без текста, они не прочитаны"
 _DOUBT_SCAN = "Текст не читается, таблицы с оборудованием могли остаться незамеченными"
 
 # С какой доли страниц без текста документ считается нечитаемым.
@@ -176,14 +179,20 @@ def _doubt(record: DocumentRecord) -> str:
     if record.doc_type is DocType.UNKNOWN:
         return _DOUBT_UNKNOWN
     section = SECTIONS.get(record.section or "")
-    if record.doc_type is not DocType.PROJECT_SECTION or section is None:
-        return ""
-    if section.key == OTHER_KEY:
+    if section is None and not record.jobs_only:
+        return _DOUBT_EMPTY if record.doc_type is DocType.PROJECT_SECTION else ""
+    if section is not None and section.key == OTHER_KEY:
         return _DOUBT_OTHER
-    if section.search is not Search.SUPPLY:
+    if record.scan_pages:
+        many = len(record.scan_pages) > (record.pages or 0) * _SCAN_SHARE
+        return _DOUBT_SCAN if many else _DOUBT_PAGES
+    if record.section_unclear:
+        return _DOUBT_CODE
+    if section is not None and record.ext.lower() != ".pdf":
+        return _DOUBT_FORMAT
+    if record.doc_type is not DocType.PROJECT_SECTION:
         return ""
-    unread = len(record.scan_pages) > (record.pages or 0) * _SCAN_SHARE
-    return _DOUBT_SCAN if unread else _DOUBT_EMPTY
+    return _DOUBT_EMPTY if section.search is Search.SUPPLY else ""
 
 
 def check_composition(inv: Inventory) -> Composition:

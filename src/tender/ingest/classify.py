@@ -10,13 +10,32 @@ import re
 
 from tender.ingest.dedup import norm_name
 from tender.ingest.inventory import DocType
-from tender.ingest.sections import ESTIMATE_KEY, Search, Section, section_of_name, section_of_text
+from tender.ingest.sections import (
+    ESTIMATE_KEY,
+    Search,
+    Section,
+    is_titled,
+    is_vague_code,
+    section_of_name,
+    section_of_text,
+)
 from tender.ingest.unpack import ARCHIVE_EXTS
 
-__all__ = ["RELEVANT_TYPES", "RULES_VERSION", "classify", "find_section", "is_relevant"]
+__all__ = [
+    "RELEVANT_TYPES",
+    "RULES_VERSION",
+    "SECTION_RULE",
+    "classify",
+    "find_section",
+    "is_relevant",
+    "section_unclear",
+]
 
 #: Версия правил классификации: опись, собранная другой версией, пересобирается.
-RULES_VERSION = 12
+RULES_VERSION = 13
+
+#: Начало причины у документа, который узнан как раздел проекта.
+SECTION_RULE = "правило 10: раздел проекта"
 
 #: Типы документов, которые участвуют в сверке с эталоном.
 RELEVANT_TYPES = {
@@ -188,7 +207,7 @@ def _by_common_word(name: str) -> tuple[DocType, str] | None:
     # Раздел ПД — только с номером тома («100-ПД-ПЗ т1»). Без тома код раздела
     # («ИОС1.1.ГЧ1 Схема сети») — это лист графической части, то есть чертёж.
     if (_SECTION_RE.search(name) or "иос" in words) and _VOLUME_RE.search(name):
-        return DocType.PROJECT_SECTION, "правило 10: раздел проекта (том)"
+        return DocType.PROJECT_SECTION, f"{SECTION_RULE} (том)"
     return None
 
 
@@ -259,17 +278,40 @@ def _by_specification(name: str, head: str, ext: str) -> tuple[DocType, str] | N
     return None
 
 
+# В каких форматах документ нужного типа действительно читается.
+_READ_EXTS: dict[DocType, frozenset[str]] = {
+    DocType.VOR: frozenset({".xlsx", ".xlsm", ".pdf"}),
+    DocType.QUESTIONNAIRE: frozenset({".pdf"}),
+    DocType.TECH_PART: frozenset({".docx"}),
+}
+
+
+def _inside_section(section: Section, head: str, ext: str) -> tuple[DocType, str] | None:
+    """Тип документа, который назван внутри раздела, или ``None``: файл — сам раздел.
+
+    Раздел не отменяет документ, который программа умеет читать: ведомость объёмов работ
+    с титулом «Проект организации строительства» остаётся ведомостью.
+    """
+    pdf = ext == ".pdf"
+    found = _by_title(head, pdf) or _by_text(head, pdf)
+    if found is None:
+        return None
+    if section.key == ESTIMATE_KEY and found[0] is DocType.ESTIMATE:
+        return found
+    return found if ext in _READ_EXTS.get(found[0], ()) else None
+
+
 def _as_section(section: Section, ext: str) -> tuple[DocType, str]:
     """Тип документа, который назван разделом проектной документации.
 
     В PDF нужные страницы ищет опись. В Word искать их нечем, поэтому раздел, где бывает
     оборудование, читается целиком.
     """
-    if section.key == ESTIMATE_KEY:
+    if section.key == ESTIMATE_KEY and ext != ".pdf":
         return DocType.ESTIMATE, "правило 7: смета"
     if ext == ".docx" and section.search is not Search.NONE:
-        return DocType.SPEC_DRAWING, f"правило 10: раздел проекта ({section.label})"
-    return DocType.PROJECT_SECTION, f"правило 10: раздел проекта ({section.label})"
+        return DocType.SPEC_DRAWING, f"{SECTION_RULE} ({section.label})"
+    return DocType.PROJECT_SECTION, f"{SECTION_RULE} ({section.label})"
 
 
 def find_section(stem: str, head: str, doc_type: DocType) -> Section | None:
@@ -283,18 +325,31 @@ def find_section(stem: str, head: str, doc_type: DocType) -> Section | None:
         head: Начало текста документа.
         doc_type: Тип документа, найденный :func:`classify`.
     """
-    if doc_type not in (DocType.PROJECT_SECTION, DocType.SPEC_DRAWING):
+    if doc_type not in (DocType.PROJECT_SECTION, DocType.SPEC_DRAWING, DocType.ESTIMATE):
         return None
     named, titled = section_of_name(stem), section_of_text(head)
     section = named or (titled[0] if titled else None)
     # Титульный лист точнее шифра: «ИОС5.1» пишут для разных подразделов.
     if named is not None and titled is not None and titled[0].key in named.parts:
         section = titled[0]
+    if doc_type is DocType.ESTIMATE:
+        return section if section is not None and section.key == ESTIMATE_KEY else None
     if section is None or doc_type is DocType.PROJECT_SECTION:
         return section
     name = norm_name(stem).replace("схема планировочной", "")
     drawing = _first_hint(name, _DRAWING_NAMES) or "гч" in _WORD_RE.findall(name)
     return None if drawing else section
+
+
+def section_unclear(stem: str, head: str, section: Section | None) -> bool:
+    """Раздел узнан только по шифру, а шифр ненадёжен.
+
+    У него есть и другое значение («ОС» — организация строительства и охранная
+    сигнализация) или на титульном листе назван другой раздел.
+    """
+    if section is None or is_titled(head, section):
+        return False
+    return is_vague_code(stem, section) or section_of_text(head) is not None
 
 
 def classify(
@@ -351,13 +406,13 @@ def classify(
     if pdf and (_first_hint(name, _DRAWING_NAMES) or "гч" in words or "иос" in words):
         return DocType.SPEC_DRAWING, "правило 11: спецификация или чертеж"
 
-    if section is not None:
-        titled = _by_title(head, pdf)
-    else:
-        # На титуле раздела его название стоит раньше упоминаний других документов.
-        found = section_of_text(head)
-        section, before = found if found is not None else (None, head)
-        titled = _by_text(before, pdf)
+    before = "" if section is not None else head
+    if section is None and (found := section_of_text(head)) is not None:
+        # Документ, названный раньше раздела, важнее: раздел в нём только упомянут.
+        section, before = found
+    titled = _by_text(before, pdf)
+    if titled is None and section is not None:
+        titled = _inside_section(section, head, ext.lower())
     if titled is not None:
         return titled
 

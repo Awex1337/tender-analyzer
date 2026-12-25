@@ -23,7 +23,9 @@ def _row(name: str, quantity: float | None = 1, unit: str | None = "шт", file:
     return Position(name=name, quantity=quantity, unit=unit, sources=[SourceRef(file=file, page=1, table=1)], **extra)
 
 
-def _split(*rows: Position) -> JobSplit:
+def _split(*rows: Position, section: str | None = None) -> JobSplit:
+    if section is not None:
+        rows = tuple(row.model_copy(update={"section": section}) for row in rows)
     return split_jobs(*clean_positions(list(rows)))
 
 
@@ -51,6 +53,39 @@ def test_work_with_material_is_in_both_parts() -> None:
     split = _split(_row("Устройство песчаной подушки", 3, "м3"))
     assert _names(split.supply) == _names(split.jobs) == ["Устройство песчаной подушки"]
     assert "осталась и в материалах" in split.jobs[0].note
+
+
+def test_supply_heading_ends_the_works() -> None:
+    """Под заголовком спецификации внутри ведомости работ идёт поставка, а не работы."""
+    split = _split(
+        _row("Демонтажные работы", None, None),
+        _row("Полка старая", 5),
+        _row("Спецификация изделий для склада", None, None),
+        _row("Ящик деревянный", 2),
+        section="Ведомость объемов работ",
+    )
+    assert _names(split.jobs) == ["Полка старая"]
+    assert _names(split.supply) == ["Ящик деревянный"] and not split.unclear
+    # Заголовок не пропадает: он виден среди строк, не вошедших в перечень.
+    assert "Спецификация изделий для склада" in [item.position.name for item in split.rejected]
+
+
+@pytest.mark.parametrize(
+    ("group", "section", "asked"),
+    [
+        ("Склад. Ведомость работ и материалов", "Ведомость объемов работ", False),
+        (None, "Перечень оборудования", False),
+        ("Раздел 1", "Спецификация оборудования", False),
+        ("Раздел 1", "Ведомость объемов работ", True),
+        ("Отделочные работы", "Спецификация оборудования", True),
+        (None, None, True),
+    ],
+)
+def test_supply_table_is_not_asked(group: str | None, section: str | None, asked: bool) -> None:
+    """Вид строки решает ближайшая подпись: в таблице поставки модель не спрашивается."""
+    split = _split(_row("Остекление витрины", 5, "м2", group=group, section=section))
+    assert _names(split.supply) == ["Остекление витрины"]
+    assert bool(split.unclear) is asked
 
 
 def test_repeats_are_marked_not_removed() -> None:

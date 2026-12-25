@@ -1,6 +1,6 @@
 """Общее название над строками с одними размерами.
 
-В спецификациях название часто пишут один раз, отдельной строкой с двоеточием на конце
+В спецификациях название часто пишут один раз, отдельной строкой, обычно с двоеточием на конце
 («Труба стальная:», рядом может стоять ГОСТ), а под ним перечисляют размеры: «б=2 мм ∅50»,
 «∅80». По отдельности обе строки неполные: у первой нет количества, у второй — названия.
 Здесь ищутся такие пары; строка-название уходит в названия размеров под ней, а её марка,
@@ -12,12 +12,13 @@ from __future__ import annotations
 import re
 
 from tender.schema import Position
+from tender.work_words import looks_verbal, name_kind, title_kind
 
 __all__ = ["add_title_mark", "full_name", "size_titles", "with_title_cells"]
 
 #: Заголовки, под которыми идут самостоятельные изделия, а не размеры одного.
 _LIST_TITLE_RE = re.compile(
-    r"(?i)\bв\s+(?:составе|комплекте|том\s+числе)\b|^(?:оборудование|(?:\w+\s+)?материалы|изделия|состав|итого|всего)\s*:"
+    r"(?i)\bв\s+(?:составе|комплекте|том\s+числе)\b|^(?:оборудование|(?:\w+\s+)?материалы|изделия|состав|итого|всего)\s*(?::|$)"
 )
 
 #: Слово названия: по нему строка-название отличается от обозначения.
@@ -50,16 +51,28 @@ def _cell(row: list[str], index: int | None) -> str:
     return " ".join(row[index].split()) if index is not None and index < len(row) else ""
 
 
+def _names_work(name: str) -> bool:
+    """Строка называет работу: «Монтаж трубопроводов» — заголовок над материалами, а не их название."""
+    return name_kind(name) is not None or title_kind(name) is not None or looks_verbal(name)
+
+
 def _is_title(row: list[str], roles: dict[str, int]) -> bool:
-    """Строка-название: двоеточие на конце, нет ни количества, ни единицы."""
+    """Строка-название: нет ни количества, ни единицы, на конце двоеточие.
+
+    Без двоеточия это название без собственного размера: у «Труба ∅50» под ним может
+    стоять «∅80», но это уже другая труба. А слитая на всю строку ячейка без двоеточия —
+    заголовок раздела. Название работы без двоеточия к размерам тоже не относится: материал
+    ушёл бы вместе с ним в работы.
+    """
     name = _cell(row, roles.get("name"))
+    marked = name.endswith(":")
     return (
-        name.endswith(":")
-        and name[0].isupper()
+        name[:1].isupper()
+        and (marked or not (_SIZE_RE.search(name) or _names_work(name)))
         and _WORD_RE.search(name) is not None
         and _LIST_TITLE_RE.search(name) is None
         # Ячейка, слитая на всю строку, повторяет название во всех графах.
-        and all(_cell(row, roles.get(role)) in ("", name) for role in ("qty", "unit"))
+        and all(_cell(row, roles.get(role)) in ("", name if marked else "") for role in ("qty", "unit"))
     )
 
 

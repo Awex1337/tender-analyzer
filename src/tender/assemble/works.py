@@ -34,6 +34,7 @@ from tender.schema import (
 )
 from tender.work_words import (
     JobKind,
+    is_supply_title,
     joined_name,
     looks_verbal,
     name_kind,
@@ -51,6 +52,9 @@ _KEPT_FLAGS = frozenset({"ocr", KIND_LLM, QTY_MIXED})
 
 #: Заголовок внутри таблицы: «Демонтажные работы», «Полы. Ведомость работ».
 _HEADING_RE = re.compile(r"(?:[а-я-]+(?:ые|ие)\s+(?:и\s+)?){1,3}работы|.*ведомость\s+(?:[а-я-]+\s+){0,2}работ")
+
+#: Заголовок поставки внутри таблицы: «Спецификация материалов». Работы над ним кончились.
+_SUPPLY_HEADING_RE = re.compile(r"[\s\d.,)–—-]*(?:спецификация|ведомость|перечень)\s")
 
 #: Единица расценки: «1 точка», «1система».
 _ONE_UNIT_RE = re.compile(r"^1\s*(?=[а-яё])", re.IGNORECASE)
@@ -118,11 +122,13 @@ def _table_of(position: Position) -> tuple | None:
 
 
 def _is_heading(position: Position) -> bool:
-    return (
-        position.quantity is None
-        and not position.unit
-        and bool(_HEADING_RE.fullmatch(norm_text(position.name).strip(" .:")))
-    )
+    """Заголовок внутри таблицы: ни количества, ни единицы, а название — вид строк под ним."""
+    if position.quantity is not None or position.unit:
+        return False
+    text = norm_text(position.name).strip(" .:")
+    if _HEADING_RE.fullmatch(text):
+        return True
+    return bool(_SUPPLY_HEADING_RE.match(text)) and is_supply_title(text)
 
 
 def _context(position: Position, headings: dict[tuple, JobKind | None]) -> JobKind | None:
@@ -131,6 +137,19 @@ def _context(position: Position, headings: dict[tuple, JobKind | None]) -> JobKi
     if table is not None and table in headings:
         return headings[table]
     return title_kind(position.group or "") or title_kind(position.section or "")
+
+
+def _in_supply_table(position: Position, headings: dict[tuple, JobKind | None]) -> bool:
+    """True, когда таблица названа поставкой. Решает ближайшая подпись, которая что-то говорит."""
+    table = _table_of(position)
+    if table is not None and table in headings:
+        return headings[table] is None
+    for title in (position.group or "", position.section or ""):
+        if is_supply_title(title):
+            return True
+        if title_kind(title) is not None:
+            return False
+    return False
 
 
 def split_jobs(cleaned: list[Position], rejected: list[RejectedPosition]) -> JobSplit:
@@ -165,7 +184,10 @@ def split_jobs(cleaned: list[Position], rejected: list[RejectedPosition]) -> Job
         own = name_kind(name or position.name)
         if own is None and context in (None, JobKind.BUILD):
             split.supply.append(position)
-            if context is JobKind.BUILD or looks_verbal(position.name):
+            # В таблице поставки строка без слова-работы — поставка: модель о ней не спрашивается,
+            # её ответ зависит от соседних строк, и материал мог бы пропасть.
+            asked = context is JobKind.BUILD or looks_verbal(position.name)
+            if asked and not _in_supply_table(position, headings):
                 split.unclear.append(position)
             continue
         kind = own if context in (None, JobKind.BUILD) else context

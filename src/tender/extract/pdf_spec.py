@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from tender.extract.base import ExtractResult, name_similarity, snippet
 from tender.extract.left_rows import SheetAccount, TableUse
+from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
 from tender.extract.split_names import is_name_tail
 from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
@@ -995,6 +996,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
     таблице без линий она продолжает наименование предыдущей позиции, если разрыв
     до неё не больше полутора медиан разрывов, а в таблице на линиях — если видно,
     что линии разрезали одно название (:func:`~tender.extract.split_names.is_name_tail`).
+    Общее название над строками с одними размерами уходит в их названия
+    (:func:`~tender.extract.size_rows.size_titles`).
     Непустая, но нечисловая ячейка количества даёт позицию без количества, а её текст
     уходит в примечание.
 
@@ -1024,6 +1027,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
     data_rows = 0
     numeric = 0
     gaps = list(table.row_gaps)
+    titles = size_titles(table.rows, roles)
+    title_rows = set(titles.values())
 
     for offset, row in enumerate(table.rows):
         row_no = offset + 1
@@ -1064,6 +1069,15 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         if parent is not None and number and not number.startswith(f"{parent}."):
             # Подпункты кончились, вместе с ними кончился и раздел.
             parent, group, group_category = None, None, None
+        if offset in title_rows:
+            continue
+        title = table.rows[titles[offset]] if offset in titles else None
+        # В источнике остаётся строка как в документе, а пустые графы берутся из названия.
+        values = with_title_cells(row, title, roles) if title is not None else row
+        raw_name = _cell(row, name_index)
+        if title is not None:
+            raw_name = full_name(_cell(title, name_index), raw_name)
+            name = _clean_name(raw_name)
         if qty_index is not None and _is_parent_row(table, offset):
             parent = number.rstrip(".")
             group = name.strip(_GROUP_EDGES) or None
@@ -1113,7 +1127,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
                 unit = cell_unit
         if unit is None and quantity is not None:
             unit = _unit_of_header(table)
-        note_cell = _cell(row, note_index).strip(_NOTE_EDGES)
+        note_cell = _cell(values, note_index).strip(_NOTE_EDGES)
         note_unit = _unit_from_note(note_cell) if note_cell else None
         if unit is None and note_unit and not _is_mass_note(table, row, note_cell):
             unit = note_unit
@@ -1134,7 +1148,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             mark=mark,
             gost=gost,
             note=_CHAR_SEP.join(part for part in notes if part) or None,
-            characteristics=_characteristics(table, row),
+            characteristics=_characteristics(table, values),
             group=group,
             section=group,
             category=category,
@@ -1143,10 +1157,12 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         )
         if mixed:
             position.flags.append(QTY_MIXED)
+        if title is not None:
+            add_title_mark(position, title, roles)
         result.positions.append(position)
         result.used.add(row_no)
         last = position
-        open_name = _cell(row, name_index) if qty_text else ""
+        open_name = raw_name if qty_text else ""
 
     clean = (
         "name" in roles

@@ -25,6 +25,7 @@ from tender.extract.left_rows import (
     left_row,
     lost_in_table,
 )
+from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
 from tender.extract.vor_formula import U, fix_unit
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
@@ -732,8 +733,11 @@ def _position_from_row(
     group: str | None,
     category: Category | None,
     name_group: str | None = None,
+    title: list[str] | None = None,
 ) -> tuple[list[Position], list[WorkItem], str | None]:
     """Собрать позиции и работы из строки данных.
+
+    ``title`` — строка с общим названием, когда в самой строке только размеры.
 
     Returns:
         Кортеж из позиций строки, работ строки и текста предупреждения (или
@@ -764,11 +768,14 @@ def _position_from_row(
             # ``raw_name`` используется для построчных количеств: там тоже должно
             # быть имя позиции, а не пустая строка.
             raw_name = name
+    title_name = _flatten(_cell_at(title, name_index)) if title is not None else ""
+    if title is not None:
+        name = full_name(title_name, name)
     if not name or _ONLY_DIGITS_RE.fullmatch(name):
         return [], [], None
 
     if _is_work_name(name):
-        return [], [_work_from_row(doc, table, row_index, cells)], None
+        return [], [_work_from_row(doc, table, row_index, cells, name)], None
 
     unit: str | None = fix_unit(_cell_at(cells, unit_index))
 
@@ -798,13 +805,16 @@ def _position_from_row(
                     cells,
                     group,
                     category,
-                    line_name,
+                    full_name(title_name, line_name) if title_name else line_name,
                     line_quantity,
                     line_unit or unit,
                     notes,
                 )
                 for line_name, line_quantity, line_unit in parsed
             ]
+            if title is not None:
+                for position in positions:
+                    add_title_mark(position, title, table.roles)
             return positions, [], None
     else:
         quantity, parsed_unit, note = _parse_quantity_cell(_first_line(raw_qty))
@@ -817,23 +827,26 @@ def _position_from_row(
     mark: str | None = None
     characteristics: str | None = None
 
+    # В источнике остаётся строка как в документе, а пустые графы берутся из названия.
+    values = with_title_cells(cells, title, table.roles) if title is not None else cells
+
     note_index = table.roles.get("note")
-    note_text = _cell_at(cells, note_index)
+    note_text = _cell_at(values, note_index)
     if note_text:
         notes.append(note_text)
 
     dismantle_index = table.roles.get("dismantle")
-    dismantle_text = _cell_at(cells, dismantle_index)
+    dismantle_text = _cell_at(values, dismantle_index)
     if dismantle_text:
         notes.append(f"демонтируемое: {dismantle_text}")
 
     mark_index = table.roles.get("mark")
-    mark_text = _cell_at(cells, mark_index)
+    mark_text = _cell_at(values, mark_index)
     if mark_text:
         mark = _flatten(mark_text) or None
 
     params_index = table.roles.get("params")
-    params_text = _cell_at(cells, params_index)
+    params_text = _cell_at(values, params_index)
     if params_text:
         # Без колонки марки короткое обозначение уходит в марку и не дублируется
         # в характеристиках. Обозначение из колонки параметров строки без
@@ -860,6 +873,8 @@ def _position_from_row(
         characteristics=characteristics,
         confidence=confidence,
     )
+    if title is not None:
+        add_title_mark(position, title, table.roles)
     return [position], [], warning
 
 
@@ -917,9 +932,9 @@ def _work_from_row(
     table: _Table,
     row_index: int,
     cells: list[str],
+    name: str,
 ) -> WorkItem:
-    """Собрать работу из строки данных таблицы."""
-    name = _flatten(_cell_at(cells, table.roles.get("name")))
+    """Собрать работу ``name`` из строки данных таблицы."""
     quantity, unit, _ = _parse_quantity_cell(_first_line(_cell_at(cells, table.roles.get("qty"))))
     unit_text = _flatten(_cell_at(cells, table.roles.get("unit")))
     return WorkItem(
@@ -1096,8 +1111,12 @@ def extract(
             continue
 
         table_positions: list[Position] = []
+        titles = size_titles(table.rows, table.roles)
+        title_rows = set(titles.values())
         for offset, cells in enumerate(table.rows):
             row_index = table.first_row_index + offset
+            if offset in title_rows:
+                continue
             if _repeats_product(table, offset):
                 done.add((table.number, row_index))
                 continue
@@ -1112,7 +1131,14 @@ def extract(
                 )
                 continue
             row_positions, row_works, warning = _position_from_row(
-                doc, table, row_index, cells, group, category, name_group
+                doc,
+                table,
+                row_index,
+                cells,
+                group,
+                category,
+                name_group,
+                table.rows[titles[offset]] if offset in titles else None,
             )
             table_positions.extend(row_positions)
             works.extend(row_works)

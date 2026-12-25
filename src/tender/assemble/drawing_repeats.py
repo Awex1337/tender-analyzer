@@ -30,16 +30,19 @@ _TOLERANCE = 0.001
 # Второе количество строки: «шт. / кг» пишут через дробь, разбор кладёт его в примечание.
 _OTHER_QTY_RE = re.compile(r"то же количество: ([\d.]+(?:e[+-]?\d+)?) (\S+)")
 
-# Номер по каталогу («12345», «12345 ABC») не спорит с обозначением изделия.
-_ARTICLE_RE = re.compile(r"\d{5,}[a-zа-я]{0,3}")
+# Номер по каталогу, иногда с изготовителем: «12345», «12345 ABC».
+_ARTICLE_RE = re.compile(r"(\d{5,})[a-zа-я]{0,3}")
 
 # Обозначение на схеме («QF1, QF2», «KM1»): место аппарата, а не его марка.
 _SCHEME_LABEL_RE = re.compile(
     r"(?:Q[FSW]?|QSF|K[AMLVT]|T[AV]|F[UV]|S[ABF]|H[LA]|X[TS]|E[LK]|GB)\d+(?:\.\d+)?(?:-[A-Z]*\d+)?"
 )
 
-# Типографские дефисы: на чертеже «5‐100», в ведомости «5-100».
+# Типографские дефисы: на чертеже «АБ‐7», в ведомости «АБ-7».
 _HYPHEN_RE = re.compile(r"[\u2010-\u2015\u2212]")
+
+# Знак размера с пробелами: «3 х 7».
+_SIZE_SIGN_RE = re.compile(r"(?<=\d)\s*[xх×*]\s*(?=\d)", re.IGNORECASE)
 
 # Короче этого название слишком общее, чтобы узнать по нему более длинное: «болт».
 _MIN_COMMON_WORDS = 2
@@ -140,18 +143,25 @@ def _nested(left: frozenset[str], right: frozenset[str]) -> bool:
     return left <= right or right <= left
 
 
+def _articles(codes: frozenset[str]) -> set[str]:
+    """Каталожные номера среди кодов, без приписанного изготовителя."""
+    return {found.group(1) for code in codes if (found := _ARTICLE_RE.fullmatch(code))}
+
+
 def _codes_known(row: _Row, target: _Row) -> bool:
-    """True, когда все коды чертежа есть в строке ведомости или в её примечании."""
-    known = row.codes & (target.codes | target.note_codes)
-    unknown = {code for code in row.codes - known if not _ARTICLE_RE.fullmatch(code)}
-    if any(_has_digit(code) for code in known):
-        # Изделие опознано по каталожному номеру; рядом бывает название изготовителя.
-        unknown = {code for code in unknown if _has_digit(code)}
+    """True, когда все коды чертежа есть в строке ведомости или в её примечании.
+
+    Каталожный номер не спорит с обозначением изделия («12345» и «АБ-7»), но два разных
+    номера — разные изделия. Рядом с общим номером не важно и название изготовителя.
+    """
+    target_codes = target.codes | target.note_codes
+    unknown = {code for code in row.codes - target_codes if not _ARTICLE_RE.fullmatch(code)}
+    own, other = _articles(row.codes), _articles(target_codes)
+    if own and other:
+        if not own <= other:
+            return False
+        unknown = {code for code in unknown if any(char.isdigit() for char in code)}
     return not unknown
-
-
-def _has_digit(code: str) -> bool:
-    return any(char.isdigit() for char in code)
 
 
 def _is_same_name(row: _Row, target: _Row, match: WordMatch) -> bool:
@@ -225,10 +235,48 @@ def _table_links(rows: list[_Row], targets: list[_Row]) -> list[_Link]:
     return links
 
 
-def _drawing_note(position: Position) -> str:
-    source = position.sources[0]
-    unit = f" {position.unit}" if position.unit else ""
-    return f"на чертеже (с. {source.page}): {position.quantity:g}{unit}"
+def _new_codes(link: _Link) -> frozenset[str]:
+    """Коды, которые есть только на чертеже."""
+    return link.row.codes - link.target.codes - link.target.note_codes
+
+
+def _designation(link: _Link) -> tuple[str, bool]:
+    """Марка или размер с чертежа, которых нет в ведомости, и годятся ли они в графу марки."""
+    codes = _new_codes(link)
+    if not codes or _same_mark_text(link.row, link.target):
+        return "", False
+    position = link.row.position
+    found = [position.mark] if position.mark and codes & link.row.mark_codes else []
+    in_name = codes & link.row.name_codes
+    if in_name:
+        tokens = _SIZE_SIGN_RE.sub("х", position.name).split()
+        text = " ".join(token.strip(",;:()«»\"") for token in tokens if _parts(token).codes & in_name)
+        if not in_name <= _parts(text).codes:
+            # Код из нескольких слов по одному слову не узнать: показывается всё название.
+            return position.name, False
+        found.insert(0, text)
+    return " ".join(found), True
+
+
+def _joined(main: Position, link: _Link) -> Position:
+    """Строка ведомости, к которой присоединена строка чертежа."""
+    row = link.row.position
+    mark = main.mark
+    designation, is_mark = _designation(link)
+    details: list[str] = []
+    if is_mark and not mark:
+        mark = designation
+    elif designation:
+        details.append(designation)
+    if not link.equal:
+        details.append(f"{row.quantity:g} {row.unit or ''}".strip())
+    note = main.note
+    if details:
+        added = f"на чертеже (с. {row.sources[0].page}): {', '.join(details)}"
+        note = f"{note}; {added}" if note else added
+    return main.model_copy(
+        update={"sources": [*main.sources, *row.sources], "note": note, "mark": mark}
+    )
 
 
 def _volume_links(statement: list[_Row], drawings: list[_Row]) -> list[_Link]:
@@ -239,10 +287,17 @@ def _volume_links(statement: list[_Row], drawings: list[_Row]) -> list[_Link]:
         by_table[(source.page, source.table)].append(row)
 
     links: list[_Link] = []
+    refined: dict[int, frozenset[str]] = {}
     for rows in by_table.values():
         found = _table_links(rows, statement)
-        if len(found) >= max(_MIN_ROWS, len(rows) * _MIN_SHARE):
-            links += found
+        if len(found) < max(_MIN_ROWS, len(rows) * _MIN_SHARE):
+            continue
+        for link in found:
+            # Два чертежа уточняют общее название по-разному: второе изделие остаётся отдельно.
+            codes = _new_codes(link)
+            if codes and not _nested(codes, refined.setdefault(link.target.index, codes)):
+                continue
+            links.append(link)
     return links
 
 
@@ -250,7 +305,8 @@ def fold_drawing_repeats(positions: list[Position]) -> tuple[list[Position], int
     """Присоединить строки чертежей к строкам ведомости того же PDF.
 
     Количество остаётся из ведомости. Чертёж добавляется в источники, а если количество на
-    нём другое, оно записывается в примечание. Входные позиции не изменяются.
+    нём другое, оно записывается в примечание. Марка, которой нет в ведомости, берётся с
+    чертежа. Входные позиции не изменяются.
 
     Args:
         positions: Позиции после чистки и раскрытия узлов.
@@ -274,16 +330,7 @@ def fold_drawing_repeats(positions: list[Position]) -> tuple[list[Position], int
         if not statement or not drawings:
             continue
         for link in sorted(_volume_links(statement, drawings), key=lambda item: item.row.index):
-            row, main = link.row.position, result[link.target.index]
-            note = main.note
-            if not link.equal:
-                note = "; ".join(filter(None, [note, _drawing_note(row)]))
-            mark = main.mark
-            if not link.target.codes and link.row.mark_codes:
-                mark = mark or row.mark
-            result[link.target.index] = main.model_copy(
-                update={"sources": [*main.sources, *row.sources], "note": note, "mark": mark}
-            )
+            result[link.target.index] = _joined(result[link.target.index], link)
             del result[link.row.index]
             folded += 1
     return list(result.values()), folded

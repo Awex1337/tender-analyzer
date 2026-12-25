@@ -72,6 +72,10 @@ def test_second_unit_of_statement_is_compared() -> None:
         pytest.param(("Болт", "М9х30", 52, "шт"), ("Болт", "М7х30", 5, "шт"), id="другой размер"),
         pytest.param(("Кабель 1 кВ", "АБВ 3х7", 90, "м"), ("Кабель 1 кВ", "АБВ 4х7", 90, "м"), id="другое сечение"),
         pytest.param(("Краска серая", "КУ-1", 9, "кг"), ("Краска серая", "ПУ-2", 9, "кг"), id="другая марка"),
+        pytest.param(("Аппарат 7 кВ ФЫЦ", None, 2, "шт"), ("Аппарат 7 кВ ЩЮЭ", None, 2, "шт"), id="буквенная марка"),
+        pytest.param(("Аппарат 7 кВ", "ФЫЦ", 9, "шт"), ("Аппарат 7 кВ", "ЩЮЭ", 2, "шт"), id="буквенная марка, меньше"),
+        pytest.param(("Зажим 12345", None, 2, "шт"), ("Зажим 67890", None, 2, "шт"), id="каталожные номера"),
+        pytest.param(("Зажим", "12345 ZZ", 9, "шт"), ("Зажим", "67890 ZZ", 2, "шт"), id="каталожные номера, меньше"),
         pytest.param(("Щиток 20 А", None, 5, "шт"), ("Щиток 20 А", None, 6, "шт"), id="на чертеже больше"),
         pytest.param(("Щиток", None, 5, "шт"), ("Щиток уличный", None, 5, "шт"), id="уточнение на чертеже"),
         pytest.param(("Болт анкерный", None, 5, "шт"), ("Болт", None, 5, "шт"), id="слишком общее название"),
@@ -110,6 +114,31 @@ def test_nearest_quantity_wins_and_row_is_used_once() -> None:
 def test_mark_from_drawing_is_kept() -> None:
     (position,) = _fold([("Стойка медная", None, 16, "шт")], [("Стойка медная", "АБ-7", 16, None)])
     assert position.mark == "АБ-7"
+
+
+@pytest.mark.parametrize(
+    ("statement", "drawing", "mark", "note"),
+    [
+        (("Кабель гибкий", None, 90, "м"), ("Кабель гибкий ФЫЦ 3х7", None, 90, "м"), "ФЫЦ 3х7", None),
+        (("Кабель гибкий", None, 90, "м"), ("Кабель гибкий ФЫЦ 3 х 7", None, 90, "м"), "ФЫЦ 3х7", None),
+        (("Лампа белая", None, 9, "шт"), ("Лампа белая 7 Вт", None, 9, "шт"), None, "на чертеже (с. 9): Лампа белая 7 Вт"),
+        (("Лампа", "ЛУЧ-1 0", 2, "шт"), ("Лампа", "ЛУЧ-10", 2, "шт"), "ЛУЧ-1 0", None),
+        (("Кабель гибкий", "ФЫЦ", 90, "м"), ("Кабель гибкий ФЫЦ 3х7", None, 90, "м"), "ФЫЦ", "на чертеже (с. 9): 3х7"),
+        (("Хомут белый", "3х90", 8, "уп"), ("Хомут белый", "12345", 1, None), "3х90", "на чертеже (с. 9): 12345, 1"),
+    ],
+)
+def test_designation_from_drawing_is_not_lost(statement: Row, drawing: Row, mark: str, note: str | None) -> None:
+    (position,) = _fold([statement], [drawing])
+    assert (position.name, position.mark, position.note) == (statement[0], mark, note)
+
+
+def test_drawings_with_different_marks_do_not_share_one_row() -> None:
+    """В ведомости общее название, а два чертежа называют разные марки."""
+    rows = _table([*_COMMON, ("Реле", None, 2, "шт")], 1, False)
+    for page, mark in ((8, "АБ-7"), (9, "АБ-9")):
+        rows += _table([*_COMMON, ("Реле", mark, 2, "шт")], page, True)
+    result, _ = fold_drawing_repeats(rows)
+    assert [p.mark for p in result if p.name == "Реле"] == ["АБ-7", "АБ-9"]
 
 
 def test_two_drawings_or_two_text_tables_are_separate_needs() -> None:

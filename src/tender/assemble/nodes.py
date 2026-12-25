@@ -13,6 +13,7 @@ from collections import defaultdict
 from tender.assemble.compare import mass_kg
 from tender.normalize import norm_text
 from tender.schema import QTY_MIXED, Category, NodeDetail, Position, RejectedPosition
+from tender.sites import differ
 
 __all__ = ["apply_nodes"]
 
@@ -94,9 +95,9 @@ def _group_pages(positions: list[Position]) -> dict[tuple[str, int], list[Positi
 
 
 def _node_count(
-    key: tuple[str, int], positions: list[Position], code: str
+    key: tuple[str, int], positions: list[Position], code: str, site: str | None
 ) -> float | None:
-    """Первое найденное количество узлов с кодом ``code`` вне текущей страницы.
+    """Первое найденное количество узлов с кодом ``code`` вне текущей страницы, на том же объекте.
 
     Перебираются все переданные позиции в исходном порядке: количество может быть
     задано в любом документе, в том числе в позиции без источников.
@@ -104,7 +105,7 @@ def _node_count(
     for other in positions:
         if _page_key(other) == key:
             continue
-        if other.quantity is None or _node_code(other) != code:
+        if other.quantity is None or _node_code(other) != code or differ(site, other.site):
             continue
         if other.quantity > 0 and other.quantity == int(other.quantity):
             return other.quantity
@@ -129,7 +130,7 @@ def _headings(
         code = _node_code(position)
         if code is None:
             continue
-        count = _node_count(key, positions, code)
+        count = _node_count(key, positions, code, position.site)
         if count is None:
             continue
         found.append((index, code, count))

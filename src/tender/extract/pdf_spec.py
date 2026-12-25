@@ -45,6 +45,7 @@ from tender.pdf.table import (
 )
 from tender.pdf.spec_pages import ForeignTables, is_spec_table
 from tender.schema import QTY_MIXED
+from tender.sites import names_site
 from tender.work_words import JobKind
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
@@ -1028,6 +1029,8 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
     group: str | None = None
     group_category: str | None = None
+    # Текст, где назван объект строк: подпись таблицы, ниже — строка-раздел.
+    site: str | None = table.caption if names_site(table.caption) else None
     parent: str | None = None  # номер раздела, подпункты которого идут сейчас
     last: Any = None
     # Название последней позиции как в таблице, пока ниже может идти его продолжение.
@@ -1089,6 +1092,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         if qty_index is not None and _is_parent_row(table, offset):
             parent = number.rstrip(".")
             group = name.strip(_GROUP_EDGES) or None
+            site = name if names_site(name) else site
             group_category = _group_category(name)
             continue
         if qty_index is not None and not others:
@@ -1098,6 +1102,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
                 continue
             parent = None
             group = name.strip(_GROUP_EDGES) or None
+            site = name if names_site(name) else site
             group_category = _group_category(name)
             continue
 
@@ -1163,6 +1168,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             source=_source_ref(table, ctx, row_no, row, ctx.ocr),
             confidence=_confidence(ctx.ocr, base),
         )
+        position.site = site
         if _COUNTED_UNIT_RE.match(unit_cell):
             position.unit_raw = unit_cell
         if mixed:

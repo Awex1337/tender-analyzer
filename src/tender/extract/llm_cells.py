@@ -198,6 +198,7 @@ def _to_position(pos: CellPos, cell: HardCell) -> Position:
         category=_CATEGORIES.get((pos.category or "").lower()),
         group=cell.sheet,
         section=cell.section,
+        site=cell.site,
         sources=[
             SourceRef(
                 file=cell.file,

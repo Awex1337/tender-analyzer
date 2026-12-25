@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from docx import Document
 from docx.table import Table, _Row
@@ -31,11 +31,14 @@ from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.quantity_rows import is_quantity_row
 from tender.schema import REQUIREMENTS_ONLY, Category, Position, SourceRef
+from tender.sites import names_site
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
 
 __all__ = ["extract"]
+
+_SiteRow = TypeVar("_SiteRow", Position, WorkItem, MachineItem)
 
 # Ключевые слова ролей колонок: это стемы, чтобы подходили любые словоформы.
 # Порядок проверки закреплён в ``_ROLE_ORDER`` и здесь не важен.
@@ -127,6 +130,9 @@ _DESIGNATION_LIMIT = 60
 # Роль колонки: ``dismantle`` — демонтируемое, ``name`` — наименование и так далее.
 _Role = str
 
+# Стиль заголовка: «Heading 1», «Заголовок 2».
+_HEADING_STYLE_RE = re.compile(r"(?:heading|заголовок)\s*(\d)", re.IGNORECASE)
+
 # Порядок проверки ролей: одна колонка получает ровно одну роль.
 _ROLE_ORDER: tuple[str, ...] = (
     "dismantle",
@@ -145,6 +151,8 @@ class _Table(BaseModel):
 
     number: int
     heading: str | None = None
+    #: Ближайший заголовок документа над таблицей, где назван объект: «3 ПС 110 кВ Луговая».
+    chapter: str | None = None
     rows: list[list[str]] = Field(default_factory=list)
     roles: dict[str, int] = Field(default_factory=dict)
     is_requirement: bool = False
@@ -972,23 +980,50 @@ def _works_from_row(
     ]
 
 
+def _heading_level(paragraph: Paragraph) -> int:
+    """Уровень заголовка Word; 0 — обычный абзац."""
+    style = paragraph.style
+    match = _HEADING_STYLE_RE.fullmatch((style.name if style is not None else None) or "")
+    return int(match.group(1)) if match else 0
+
+
+def _site_of(table: _Table) -> str | None:
+    """Текст над таблицей, где назван её объект: подпись, а без него — заголовок раздела."""
+    return table.heading if names_site(table.heading) else table.chapter
+
+
 def _read_tables(doc: Document, heading: str | None) -> list[_Table]:
     """Прочитать таблицы тела документа в порядке следования."""
     tables: list[_Table] = []
+    chapters: dict[int, str] = {}
     number = 0
     for child in doc.element.body.iterchildren():
         tag = _tag_name(child)
         if tag == "p":
-            text = Paragraph(child, doc).text.strip()
+            paragraph = Paragraph(child, doc)
+            text = paragraph.text.strip()
             if text:
                 heading = text
+                if level := _heading_level(paragraph):
+                    chapters = {above: title for above, title in chapters.items() if above < level}
+                    chapters[level] = text
         elif tag == "tbl":
             # Вложенные таблицы (``tbl`` внутри ячейки) игнорируются.
             if any(_tag_name(parent) == "tc" for parent in child.iterancestors()):
                 continue
             number += 1
-            tables.append(_read_table(number, Table(child, doc), heading))
+            table = _read_table(number, Table(child, doc), heading)
+            named = [title for _, title in sorted(chapters.items()) if names_site(title)]
+            table.chapter = named[-1] if named else None
+            tables.append(table)
     return tables
+
+
+def _with_site(rows: list[_SiteRow], site: str | None) -> list[_SiteRow]:
+    """Записать строкам текст, где назван их объект."""
+    for row in rows:
+        row.site = site
+    return rows
 
 
 def _is_column_numbers(cells: list[str]) -> bool:
@@ -1122,14 +1157,14 @@ def extract(
         # строке-группе, закрытой колонкой категории.
         name_group: str | None = None
         if table.product_index is not None and table.is_requirement:
-            positions.extend(_required_products(doc, table))
+            positions.extend(_with_site(_required_products(doc, table), _site_of(table)))
             continue
         if table.is_requirement or "name" not in table.roles:
             continue
 
         if _is_machine_table(table.roles):
             table_machines = _read_machine_table(doc, table, warnings)
-            machines.extend(table_machines)
+            machines.extend(_with_site(table_machines, _site_of(table)))
             continue
 
         if "qty" not in table.roles:
@@ -1138,6 +1173,7 @@ def extract(
         table_positions: list[Position] = []
         titles = size_titles(table.rows, table.roles)
         title_rows = set(titles.values())
+        site = _site_of(table)
         for offset, cells in enumerate(table.rows):
             row_index = table.first_row_index + offset
             if offset in title_rows:
@@ -1148,6 +1184,8 @@ def extract(
             if _is_group_row(cells, table.roles.get("name")):
                 text = _group_text(cells, table.roles.get("name"))
                 group = text
+                if names_site(text):
+                    site = text
                 category = _group_category(text)
                 name_group = (
                     text
@@ -1165,8 +1203,8 @@ def extract(
                 name_group,
                 table.rows[titles[offset]] if offset in titles else None,
             )
-            table_positions.extend(row_positions)
-            works.extend(row_works)
+            table_positions.extend(_with_site(row_positions, site))
+            works.extend(_with_site(row_works, site))
             if row_works:
                 done.add((table.number, row_index))
             if warning is not None:

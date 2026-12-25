@@ -32,6 +32,7 @@ from tender.schema import (
     RejectedPosition,
     SourceRef,
 )
+from tender.sites import differ
 from tender.work_words import (
     JobKind,
     is_supply_title,
@@ -217,6 +218,7 @@ def _work_position(work: WorkItem) -> Position:
         snippet=work.snippet,
     )
     position = Position(
+        site=work.site,
         name=work.name,
         unit=work.unit,
         quantity=work.quantity,
@@ -238,6 +240,7 @@ def _machine_position(machine: MachineItem) -> Position:
         mark=machine.mark,
         quantity=machine.quantity,
         note=machine.purpose,
+        site=machine.site,
         sources=[source] if machine.file else [],
     )
     return as_job(position, JobKind.MACHINE)
@@ -253,7 +256,7 @@ def _fold_plain(jobs: list[Position]) -> list[Position]:
     seen: dict[tuple, Position] = {}
     result: list[Position] = []
     for job in jobs:
-        key = (norm_text(job.name), norm_text(job.mark or ""), job.group, job.sources[0].file if job.sources else "")
+        key = (norm_text(job.name), norm_text(job.mark or ""), job.group, job.site, job.sources[0].file if job.sources else "")
         if job.quantity is None and key in seen:
             seen[key].sources.extend(job.sources)
             continue
@@ -286,6 +289,8 @@ def _mark_repeats(jobs: list[Position]) -> None:
 
 def _is_repeat(job: Position, other: Position, words: frozenset[str], others: frozenset[str]) -> bool:
     if job.group != other.group or not job.sources or not other.sources:
+        return False
+    if differ(job.site, other.site):
         return False
     if job.sources[0].file == other.sources[0].file:
         return False

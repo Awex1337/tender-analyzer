@@ -114,6 +114,12 @@ _GROUPS: tuple[tuple[Category | None, str], ...] = (
 _TOTAL_LABEL = "ИТОГО"
 
 
+def _note(position: Position) -> str | None:
+    """Примечание строки; первым стоит объект, если их в тендере несколько."""
+    site = f"объект: {position.site}" if position.site else ""
+    return "; ".join(filter(None, (site, note_text(position)))) or None
+
+
 def _add_sheet(book: openpyxl.Workbook, title: str, columns: dict[str, int]) -> Worksheet:
     """Новый лист с заголовками ``columns`` в первой строке."""
     sheet = book.create_sheet(title)
@@ -162,7 +168,7 @@ def _write_mat_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None
                     unit_or_dash(position),
                     position.quantity,
                     None,
-                    note_text(position) or None,
+                    _note(position),
                 ]
             )
         sheet.append([None, _TOTAL_LABEL, None, sum(p.quantity or 0 for p in group)])
@@ -242,7 +248,7 @@ def _write_works_sheet(book: openpyxl.Workbook, works: list[Position]) -> None:
                 unit_or_dash(work),
                 work.quantity,
                 plain_text(work.section or "") or None,
-                plain_text(note_text(work)) or None,
+                plain_text(_note(work) or "") or None,
                 "; ".join(check_reasons(work)) or None,
             ]
         )
@@ -258,7 +264,7 @@ def _write_machines_sheet(book: openpyxl.Workbook, machines: list[Position]) -> 
                 plain_text(machine.name),
                 machine.mark,
                 machine.quantity,
-                plain_text(note_text(machine)) or None,
+                plain_text(_note(machine) or "") or None,
                 "; ".join(check_reasons(machine)) or None,
             ]
         )

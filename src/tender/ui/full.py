@@ -10,7 +10,7 @@ import streamlit as st
 
 from tender.config import work_dir
 from tender.full_list import FullRow, State, load_full_rows
-from tender.review import name_with_mark, source_files, unit_or_dash
+from tender.review import name_with_mark, site_text, source_files, unit_or_dash
 from tender.safe_store import check_ready
 from tender.ui.places import first_place, open_column, open_labels
 from tender.ui.rows import format_quantity, in_file, matches
@@ -29,12 +29,14 @@ _OLD_TEXT = (
 )
 
 _OPEN = "Документ"
+_SITE = "Объект"
 
 #: Столбцы таблицы и их ширина в точках. Файл и причина видны без прокрутки.
 COLUMNS: dict[str, int] = {
     "Наименование": 300,
     "Ед.": 50,
     "Кол-во": 70,
+    _SITE: 130,
     "Файл": 170,
     _OPEN: 100,
     "Что со строкой": 140,
@@ -70,7 +72,7 @@ def visible_rows(
         for row in rows
         if (state is None or row.state is state)
         and in_file(row.position, file)
-        and matches(text, name_with_mark(row.position), row.position.note, row.reason)
+        and matches(text, name_with_mark(row.position), row.position.note, row.position.site, row.reason)
     ]
 
 
@@ -82,6 +84,7 @@ def _frame(rows: list[FullRow], labels: list[str]) -> pd.DataFrame:
                 name_with_mark(row.position),
                 unit_or_dash(row.position),
                 format_quantity(row.position.quantity),
+                site_text(row.position),
                 source_files(row.position),
                 label,
                 row.state.value,
@@ -115,8 +118,8 @@ def _filters(slug: str, rows: list[FullRow]) -> list[FullRow]:
     return visible_rows(rows, None if state == _ALL else state, file, text)
 
 
-def _table(slug: str, rows: list[FullRow]) -> FullRow | None:
-    """Таблица строк; возвращает выбранную."""
+def _table(slug: str, rows: list[FullRow], sites: bool) -> FullRow | None:
+    """Таблица строк; возвращает выбранную. ``sites`` — в тендере несколько объектов."""
     # Ключ зависит от отбора: иначе выбранный номер указал бы на другую строку.
     key = f"full-table-{slug}-{hash(tuple((row.place, row.position.name) for row in rows))}"
     places = [first_place(row.position, name_with_mark(row.position)) for row in rows]
@@ -124,6 +127,7 @@ def _table(slug: str, rows: list[FullRow]) -> FullRow | None:
         _frame(rows, open_labels(places)),
         key=key,
         hide_index=True,
+        column_order=[name for name in COLUMNS if sites or name != _SITE],
         on_select="rerun",
         selection_mode=["single-row", "single-cell"],
         row_height=_ROW_HEIGHT,
@@ -161,7 +165,7 @@ def render(slug: str | None) -> None:
         st.info("Нет строк по этим условиям.")
         return
     muted(f"Показано строк: {len(found)}. Нажмите на строку, чтобы увидеть её в документе.")
-    row = _table(slug, found)
+    row = _table(slug, found, any(row.position.site for row in rows))
     if row is not None:
         with st.container(border=True, key="table-full-source"):
             if row.reason:

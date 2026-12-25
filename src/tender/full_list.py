@@ -150,22 +150,40 @@ class _Pool:
         return fuzz.token_set_ratio(_name_key(read), _name_key(self.positions[number]))
 
 
-def _joined_reason(read: Position, holder: FullRow) -> str:
-    """В какой строке перечня учтена эта и отличается ли там количество."""
+def _joined_reason(read: Position, holder: FullRow, sites: _Sites | None) -> str:
+    """В какой строке перечня учтена эта, отличается ли там количество и ясен ли объект."""
     main = holder.position
     text = f"Учтена в строке «{name_with_mark(main)}»"
     if holder.state is State.DROPPED:
         return f"{text}, которую удалили вы"
+    unclear = "" if sites is None else sites.doubt(read, main)
     if read.quantity is None and read.sources and _name_key(read) == _name_key(main):
         # Название бывает общим на всю таблицу, тогда строку отличает только её текст.
         cells = (read.sources[0].snippet or "").split(" | ")
         own = _own_text(read.sources[0], read.name)
         common = any(norm_text(cell) == norm_text(read.name) for cell in cells)
-        return f"{text}. Текст этой: {own}" if common and own else text
+        return (f"{text}. Текст этой: {own}" if common and own else text) + unclear
     ours, theirs = _amount(read), _amount(main)
     if theirs and ours != theirs:
         text += f", там {theirs}"
-    return text
+    return text + unclear
+
+
+class _Sites:
+    """Объекты прочитанных строк; нужны, когда объектов в тендере несколько."""
+
+    def __init__(self, read: list[Position]) -> None:
+        self._by_place = {_place(source): position.site for position in read for source in position.sources[:1]}
+
+    def doubt(self, read: Position, main: Position) -> str:
+        """Предупреждение, если строки объединены, а объект одной из них в документах не назван."""
+        # В перечне объект мог достаться строке от повтора, поэтому берётся её собственный.
+        own = self._by_place.get(_place(main.sources[0]), main.site) if main.sources else main.site
+        if read.site and own:
+            return ""
+        which = "той строки" if read.site else "этой строки"
+        place = source_place(first_source(main))
+        return f". Место той строки: {place}. Объект {which} не ясен, проверьте, повтор ли это"
 
 
 def _own_text(source: SourceRef, name: str) -> str:
@@ -305,6 +323,7 @@ def full_rows(
     in_nodes = _Pool(detail.position for detail in details)
     dropped = _Pool(item.position for item in rejected)
 
+    sites = _Sites(read) if any(position.site for position in read) else None
     folded = _folded_rows(listed)
     shown = {_place(source) for row in folded for source in row.position.sources}
 
@@ -321,13 +340,13 @@ def full_rows(
         elif in_supply.take(position, exact=False) is not None:
             continue
         elif (number := in_supply.holder(position)) is not None:
-            reason = _joined_reason(position, listed[supply[number]])
+            reason = _joined_reason(position, listed[supply[number]], sites)
             rows.append(FullRow(position, State.JOINED, reason))
         elif in_jobs.take(position, exact=False, likeness=_SAME_NAME) is not None:
             continue
         elif (number := in_jobs.namesake(position)) is not None:
             if not any(_place(source) in shown for source in position.sources):
-                rows.append(FullRow(position, State.JOINED, _joined_reason(position, listed[jobs[number]])))
+                rows.append(FullRow(position, State.JOINED, _joined_reason(position, listed[jobs[number]], sites)))
         else:
             rows.append(FullRow(position, State.DROPPED, "Пропала при сборке, причина не записана"))
 

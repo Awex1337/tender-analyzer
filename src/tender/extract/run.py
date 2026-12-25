@@ -39,8 +39,10 @@ from tender.extract.vor_xlsx import extract as extract_vor
 from tender.leftovers import LEFTOVERS_NAME
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, Inventory, load_inventory
+from tender.ingest.textinfo import extract_head
 from tender.normalize import norm_text
 from tender.schema import Position, PositionList, SourceRef, save_positions
+from tender.sites import assign_sites
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
@@ -242,6 +244,14 @@ def _dedup(positions: list[Position]) -> list[Position]:
             seen.add(key)
             result.append(position)
     return result
+
+
+def _head(path: Path) -> str:
+    """Начало текста документа; по нему узнаётся объект, поэтому ошибка чтения не мешает разбору."""
+    try:
+        return extract_head(path)
+    except Exception:  # noqa: BLE001 - о нечитаемом файле уже сказала опись.
+        return ""
 
 
 def _write_json_list(path: Path, items: list[BaseModel]) -> None:
@@ -488,6 +498,11 @@ def run_extract(
 
         summary.per_doc[doc.path] = len(doc_positions)
         summary.report.append(f"{doc.path}: {len(doc_positions)} позиций")
+
+    files = {row.file for row in [*works, *machines]}
+    files |= {source.file for position in [*positions, *dismantled] for source in position.sources}
+    heads = {file: _head(files_dir / file) for file in sorted(files)}
+    assign_sites([*positions, *works, *machines, *dismantled], heads)
 
     summary.positions = len(positions)
     summary.works = len(works)

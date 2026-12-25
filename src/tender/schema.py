@@ -96,6 +96,8 @@ class Position(BaseModel):
     category: Category | None = None
     group: str | None = None
     section: str | None = None
+    #: Объект (подстанция, здание), если их в тендере несколько и он ясен: см. :mod:`tender.sites`.
+    site: str | None = None
     customer_supplied: bool = False
     note: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)

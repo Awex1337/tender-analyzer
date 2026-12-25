@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from tender.assemble.compare import quantity_variants
 from tender.schema import Position
+from tender.sites import differ
 from tender.word_match import NameParts, WordMatch, compare_names, split_name
 
 __all__ = ["fold_drawing_repeats"]
@@ -190,6 +191,8 @@ def _same_mark_text(row: _Row, target: _Row) -> bool:
 
 def _link(row: _Row, target: _Row) -> _Link | None:
     """Повторяет ли строка чертежа строку ведомости."""
+    if differ(row.position.site, target.position.site):
+        return None
     match = _compare_words(row, target)
     if match is None:
         return None
@@ -276,7 +279,12 @@ def _joined(main: Position, link: _Link) -> Position:
         added = f"на чертеже (с. {row.sources[0].page}): {', '.join(details)}"
         note = f"{note}; {added}" if note else added
     return main.model_copy(
-        update={"sources": [*main.sources, *row.sources], "note": note, "mark": mark}
+        update={
+            "sources": [*main.sources, *row.sources],
+            "note": note,
+            "mark": mark,
+            "site": main.site or row.site,
+        }
     )
 
 

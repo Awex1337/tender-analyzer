@@ -38,6 +38,7 @@ def _work(position: Position, kind: JobKind | None) -> WorkItem:
         table=source.table,
         row=source.row,
         section=position.group,
+        site=position.site,
         kind=kind.value if kind else None,
         snippet=source.snippet,
     )
@@ -55,6 +56,7 @@ def _machine(position: Position) -> MachineItem:
         table=source.table,
         row=source.row,
         snippet=source.snippet,
+        site=position.site,
     )
 
 

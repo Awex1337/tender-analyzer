@@ -1,0 +1,294 @@
+"""Тесты объектов тендера: одинаковые позиции разных подстанций и зданий не склеиваются."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from docx import Document
+
+from tender.assemble.pipeline import run_assemble
+from tender.config import work_dir
+from tender.extract.base import MachineItem, WorkItem
+from tender.extract.docx_tables import extract as extract_docx
+from tender.extract.pdf_spec import TableContext, table_positions
+from tender.full_list import State, load_full_rows
+from tender.ingest.inventory import DocumentRecord
+from tender.pdf.table import RawTable
+from tender.schema import Category, Position, PositionList, SourceRef, load_positions, save_positions
+from tender.sites import assign_sites, differ, names_site
+
+_A = "ПС 110 кВ Луговая"
+_B = "ПС 110 кВ Заречная"
+
+
+def _row(
+    name: str = "Кабель ВВГнг 4х2,5",
+    quantity: float | None = 100,
+    file: str = "тч.docx",
+    *,
+    section: str | None = None,
+    site: str | None = None,
+    page: int | None = None,
+    table: int = 1,
+    row: int = 1,
+    title: str | None = None,
+) -> Position:
+    source = SourceRef(file=file, page=page, table=table, row=row, sheet_title=title)
+    return Position(name=name, quantity=quantity, unit="м", section=section, site=site, sources=[source])
+
+
+def _sites(*rows, heads: dict[str, str] | None = None) -> list[str | None]:
+    assign_sites(rows, heads or {})
+    return [row.site for row in rows]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _A,
+        "Состав поставки на ПС\xa0110/10 кВ «Луговая»",
+        "реконструкция подстанции Луговой",
+        "СХЕМА ПС 110 КВ ЛУГОВАЯ. ТОМ 1",
+        "ПС № 14",
+        "ТП-123",
+        "РП-5",
+        "Корпус 2",
+        "Жилой дом № 5",
+        "Отопление. Здание ОПУ",
+        "ПС 110 кВ Планерная",
+    ],
+)
+def test_names_site(text: str) -> None:
+    assert names_site(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        "Оборудование ПС",
+        "ПС 110 кВ. Спецификация",
+        "ПС 110 кВ Спецификация оборудования",
+        "ПС ОРУ 110 кВ",
+        "подстанция Заказчика",
+        "КТП-630",
+        "КТП-250/10/0,4",
+        "РП 10 кВ",
+        "корпус 2 шт",
+        "Корпус IP54",
+        "в зданиях (ОПУ, ЗРУ)",
+        "Пожарная сигнализация",
+    ],
+)
+def test_other_text_is_not_a_site(text: str | None) -> None:
+    assert not names_site(text)
+
+
+def test_site_comes_from_caption_in_any_case() -> None:
+    """Падеж, кавычки и напряжение названия не меняют, лишние слова шапки отбрасываются."""
+    rows = [
+        _row(section=f"Поставка на {_A}"),
+        _row(section="Кабели подстанции «Луговой»"),
+        _row(section="ПС 110 кВ Луговая Формула Ссылка"),
+        _row(section=f"Поставка на {_B}."),
+    ]
+    assert _sites(*rows) == [_A, _A, _A, _B]
+
+
+def test_single_site_is_not_shown() -> None:
+    assert _sites(_row(section=_A), _row(section=None), _row(section=_A)) == [None, None, None]
+
+
+def test_site_of_file_name_and_folder() -> None:
+    """В имени файла слова «ПС» часто нет: ищется название, известное по другим документам."""
+    rows = [
+        _row(section=_A),
+        _row(section=_B),
+        _row(file="проект/Том 1 (Луговая)_изм1.pdf", page=3),
+        _row(file="Заречная/спецификация.pdf", page=3),
+        _row(file="проект/общий том.pdf", page=3),
+        _row(file="проект/Луговая и Заречная.pdf", page=3),
+    ]
+    assert _sites(*rows) == [_A, _B, _A, _B, None, None]
+
+
+def test_site_of_title_page_and_stamp() -> None:
+    """Титул и штамп берутся, если объект назван один: в имени проекта бывают все сразу."""
+    both = f"Замена защит на {_A}, {_B}"
+    rows = [
+        _row(file="1.pdf", page=5),
+        _row(file="2.pdf", page=5),
+        _row(file="3.pdf", page=5),
+        _row(file="4.pdf", page=5, title=f"{_B}. План"),
+    ]
+    heads = {"1.pdf": f"Том 1\n{_A}\nПояснительная записка", "2.pdf": f"Том 2 {_B}", "3.pdf": both, "4.pdf": both}
+    assert _sites(*rows, heads=heads) == [_A, _B, None, _B]
+
+
+def test_address_on_title_is_not_a_building() -> None:
+    rows = [_row(file="1.pdf", page=5), _row(file="2.pdf", page=5)]
+    assert _sites(*rows, heads={"1.pdf": "ул. Садовая, дом 5", "2.pdf": "ул. Садовая, дом 7"}) == [None, None]
+
+
+def test_caption_beats_file_and_shared_table_is_unclear() -> None:
+    rows = [
+        _row(file="Луговая.docx", section=_A),
+        _row(file="Луговая.docx", section=f"Поставка на {_B}"),
+        _row(file="Луговая.docx", section=f"{_A} и Заречная"),
+    ]
+    assert _sites(*rows) == [_A, _B, None]
+
+
+def test_building_and_station_do_not_argue() -> None:
+    assert differ(_A, _B)
+    assert differ("Корпус 1", "Корпус 2")
+    assert not differ(_A, "Здание ОПУ")
+    assert not differ(_A, None)
+    rows = [_row(section=f"{_A}. Корпус 1"), _row(section=f"{_A}. Корпус 2"), _row(section=_B)]
+    assert _sites(*rows) == [f"{_A}, Корпус 1", f"{_A}, Корпус 2", _B]
+
+
+def test_numbered_names_are_different() -> None:
+    rows = [_row(section="ПС 35 кВ Озеро-1"), _row(section="ПС 35 кВ Озеро-2")]
+    assert _sites(*rows) == ["ПС 35 кВ Озеро-1", "ПС 35 кВ Озеро-2"]
+
+
+def test_heading_continues_on_next_page() -> None:
+    """Раздел объекта действует на продолжение таблицы, но не через пропущенные страницы."""
+    rows = [
+        _row(file="1.pdf", page=1, site=_A),
+        _row(file="1.pdf", page=2, table=2),
+        _row(file="1.pdf", page=3, table=3, site=_B),
+        _row(file="1.pdf", page=9, table=4),
+    ]
+    assert _sites(*rows) == [_A, _A, _B, None]
+
+
+def _read_docx(tmp_path: Path, build) -> object:
+    document = Document()
+    build(document)
+    path = tmp_path / "тч.docx"
+    document.save(path)
+    return extract_docx(DocumentRecord(path="тч.docx", ext=".docx", size=0, sha256="0" * 64), path)
+
+
+def _fill(document, rows: list[tuple[str, ...]]) -> None:
+    table = document.add_table(rows=len(rows), cols=len(rows[0]))
+    for number, cells in enumerate(rows):
+        for column, text in enumerate(cells):
+            table.cell(number, column).text = text
+
+
+_HEADER = ("№", "Наименование", "Ед. изм.", "Кол-во")
+_CABLE = ("1", "Кабель ВВГнг 4х2,5", "м", "100")
+
+
+def test_docx_heading_inside_table_survives_next_group(tmp_path: Path) -> None:
+    """Под строкой с объектом бывают свои разделы: они его не отменяют."""
+
+    def build(document) -> None:
+        document.add_paragraph("Спецификация")
+        _fill(
+            document,
+            [_HEADER, ("", _A, "", ""), ("", "Кабели", "", ""), _CABLE, ("", _B, "", ""), ("", "Кабели", "", ""), _CABLE],
+        )
+
+    rows = _read_docx(tmp_path, build).positions
+    assert _sites(*rows) == [_A, _B]
+
+
+def test_docx_chapter_names_the_site(tmp_path: Path) -> None:
+    """Объект назван в заголовке раздела, а подпись таблицы о нём молчит."""
+
+    def build(document) -> None:
+        for name in (_A, _B):
+            document.add_heading(f"Поставка для {name}", level=1)
+            document.add_heading("Кабели", level=2)
+            document.add_paragraph("Таблица. Кабели")
+            _fill(document, [_HEADER, _CABLE])
+        document.add_heading("Общие требования", level=1)
+        document.add_paragraph("Таблица. Кабели")
+        _fill(document, [_HEADER, _CABLE])
+
+    rows = _read_docx(tmp_path, build).positions
+    assert _sites(*rows) == [_A, _B, None]
+
+
+def test_pdf_heading_inside_table() -> None:
+    table = RawTable(
+        page=1,
+        header=list(_HEADER),
+        roles={"pos": 0, "name": 1, "unit": 2, "qty": 3},
+        rows=[["", _A, "", ""], ["", "Кабели", "", ""], list(_CABLE), ["", _B, "", ""], list(_CABLE)],
+    )
+    rows = table_positions(table, TableContext(doc_path="1.pdf", page=1, table_no=1)).positions
+    assert _sites(*rows) == [_A, _B]
+
+
+def _assemble(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[Position], works=(), machines=()
+) -> tuple[Path, list[Position]]:
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    folder = work_dir("t")
+    folder.mkdir(parents=True)
+    assign_sites([*rows, *works, *machines], {})
+    save_positions(folder / "positions.json", PositionList(tender="t", origin="pipeline", positions=rows))
+    for name, items in (("works", works), ("machines", machines)):
+        text = ",".join(item.model_dump_json() for item in items)
+        (folder / f"{name}.json").write_text(f"[{text}]", encoding="utf-8")
+    run_assemble("t")
+    return folder, load_positions(folder / "result.json").positions
+
+
+def test_same_positions_of_two_sites_stay_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Повторы одного объекта сводятся, а такая же строка другого объекта остаётся."""
+    rows = [
+        _row(section=_A, table=1),
+        _row(section=_B, table=2),
+        _row(file="Том Луговая.pdf", page=1),
+        _row(file="Том Заречная.pdf", page=1),
+    ]
+    _, result = _assemble(tmp_path, monkeypatch, rows)
+    assert [(p.site, p.quantity, [s.file for s in p.sources]) for p in result] == [
+        (_A, 100, ["тч.docx", "Том Луговая.pdf"]),
+        (_B, 100, ["тч.docx", "Том Заречная.pdf"]),
+    ]
+
+
+def test_unclear_row_does_not_join_two_sites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Неясная строка склеивается как раньше, но с одним объектом, и это видно в полном перечне."""
+    rows = [
+        _row(table=1),
+        _row(file="Том Луговая.pdf", page=1, section=_A),
+        _row(file="Том Заречная.pdf", page=1, section=_B),
+    ]
+    folder, result = _assemble(tmp_path, monkeypatch, rows)
+    assert [p.site for p in result] == [_A, _B]
+    joined = [row for row in load_full_rows(folder) if row.state is State.JOINED]
+    assert len(joined) == 1
+    assert "Объект той строки не ясен" in joined[0].reason
+    assert "тч.docx, таблица 1, строка 1" in joined[0].reason
+
+
+def test_clear_repeat_has_plain_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [_row(section=_A), _row(section=_B, table=2), _row(file="Том Луговая.pdf", page=1)]
+    folder, _ = _assemble(tmp_path, monkeypatch, rows)
+    joined = [row.reason for row in load_full_rows(folder) if row.state is State.JOINED]
+    assert joined == ["Учтена в строке «Кабель ВВГнг 4х2,5»"]
+
+
+def test_works_and_machines_have_sites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Такая же работа на другом объекте не повтор, а на том же — повтор."""
+    name = "Прокладка кабеля в траншее"
+
+    def work(file: str, section: str) -> WorkItem:
+        return WorkItem(name=name, unit="м", quantity=50, file=file, table=1, row=1, section=section)
+
+    works = [work("1.pdf", _A), work("2.pdf", _B), work("3.pdf", _A)]
+    machines = [MachineItem(name="Автокран", quantity=1, file=f"{n}.docx", table=1, row=1, site=s) for n, s in ((4, _A), (5, _B))]
+    _, result = _assemble(tmp_path, monkeypatch, [_row(name="Насос")], works, machines)
+    found = [p for p in result if p.category is Category.WORK]
+    assert [(p.site, "maybe_repeat" in p.flags) for p in found] == [(_A, False), (_B, False), (_A, True)]
+    assert [p.site for p in result if p.category is Category.MACHINE] == [_A, _B]

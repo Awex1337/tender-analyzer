@@ -127,12 +127,12 @@ def matches(text: str, *fields: str | None) -> bool:
 
 
 def matches_position(position: Position, text: str) -> bool:
-    """Поиск по наименованию, марке и примечанию.
+    """Поиск по наименованию, марке, примечанию и объекту.
 
     Имя файла не ищется: запрос «кабель» нашёл бы все строки файла «Кабельный журнал».
     Для файла есть свой отбор.
     """
-    return matches(text, name_with_mark(position), position.note)
+    return matches(text, name_with_mark(position), position.note, position.site)
 
 
 def in_file(position: Position, file: str | None) -> bool:

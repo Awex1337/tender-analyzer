@@ -24,6 +24,7 @@ __all__ = [
     "name_with_mark",
     "unit_or_dash",
     "note_text",
+    "site_text",
     "first_source",
     "sheet_page",
     "source_files",
@@ -35,6 +36,8 @@ __all__ = [
 
 # Пустая единица измерения показывается длинным тире.
 NO_UNIT = "—"
+# У тендера несколько объектов, а к какому относится строка, документы не говорят.
+NO_SITE = "не ясен"
 CUSTOMER_NOTE = "оборудование Заказчика"
 
 # Флаги, которые не считаются признаком необходимости ручной проверки.
@@ -97,6 +100,11 @@ def note_text(position: Position) -> str:
     if position.customer_supplied:
         parts.append(CUSTOMER_NOTE)
     return "; ".join(parts)
+
+
+def site_text(position: Position) -> str:
+    """Объект строки; пишется, только когда объектов в тендере несколько."""
+    return position.site or NO_SITE
 
 
 def first_source(position: Position) -> Any:

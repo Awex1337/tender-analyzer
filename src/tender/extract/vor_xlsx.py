@@ -21,6 +21,7 @@ from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.quantity_rows import is_quantity_row
 from tender.schema import Position, SourceRef
+from tender.sites import names_site
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
@@ -166,6 +167,7 @@ def _read_sheet(
     formula_col = columns["formula"]
 
     section: str | None = None
+    site: str | None = None
     for row in ws.iter_rows(min_row=header_row + 1):
         texts = [
             "" if cell.value is None else str(cell.value).strip() for cell in row
@@ -184,6 +186,8 @@ def _read_sheet(
         filled = [text for text in texts if text]
         if len(filled) == 1 and not _to_float(qty_text):
             section = filled[0]
+            if names_site(section):
+                site = section
             continue
 
         if not name or not (qty_text or formula):
@@ -198,6 +202,7 @@ def _read_sheet(
             file=doc.path,
             sheet=ws.title,
             section=section,
+            site=site,
             row=row_number,
         )
 
@@ -216,6 +221,7 @@ def _read_sheet(
                     category=None,
                     group=ws.title,
                     section=section,
+                    site=site,
                     sources=[
                         SourceRef(
                             file=doc.path,
@@ -237,6 +243,7 @@ def _read_sheet(
                     file=doc.path,
                     sheet=ws.title,
                     section=section,
+                    site=site,
                     work_name=name,
                     row=row_number,
                 )
@@ -249,6 +256,7 @@ def _read_sheet(
                     file=doc.path,
                     sheet=ws.title,
                     section=section,
+                    site=site,
                     work_name=name,
                     row=row_number,
                 )

@@ -23,7 +23,7 @@ from tender.ingest.inventory import load_inventory
 from tender.leftovers import view_leftovers
 from tender.origin import Origin, TechFiles, load_tech_files, position_origin
 from tender.problems import Problems, find_problems
-from tender.review import check_reasons, first_source, name_with_mark, needs_check, note_text, source_files, source_place, unit_or_dash
+from tender.review import check_reasons, first_source, name_with_mark, needs_check, note_text, site_text, source_files, source_place, unit_or_dash
 from tender.safe_store import check_ready
 from tender.schema import SUPPLY_CATEGORIES, Position
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
@@ -56,6 +56,7 @@ COLUMNS: tuple[str, ...] = (
     "Марка",
     "Кол-во",
     "Ед.",
+    "Объект",
     "Файл",
     "Документ",
     "Откуда",
@@ -73,6 +74,7 @@ _WIDTHS: dict[str, int] = {
     "Марка": 95,
     "Кол-во": 70,
     "Ед.": 55,
+    "Объект": 130,
     "Файл": 150,
     "Документ": 100,
     "Откуда": 105,
@@ -160,6 +162,7 @@ def table_frame(rows: list[Row], tech: TechFiles = TechFiles()) -> pd.DataFrame:
                 row.position.mark or "",
                 format_quantity(row.position.quantity),
                 unit_or_dash(row.position),
+                site_text(row.position),
                 source_files(row.position),
                 label,
                 position_origin(row.position, tech).value,
@@ -445,8 +448,8 @@ def _remember(row: Row) -> None:
     )
 
 
-def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles) -> list[Row]:
-    """Таблица отобранных строк; возвращает выбранные."""
+def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles, sites: bool) -> list[Row]:
+    """Таблица отобранных строк; возвращает выбранные. ``sites`` — в тендере несколько объектов."""
     table_no = st.session_state.get("table-no", 0)
     if f"positions-{table_no}" not in st.session_state:
         # Таблица создаётся заново: на экран вернулись. Открыть ту же строку, что была.
@@ -458,7 +461,7 @@ def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles) -> list[R
     state = st.session_state.get(f"positions-{table_no}", {"selection": default})
     selection = state["selection"]
     clicked = _clicked(selection, table_no)
-    hidden = {*_HIDDEN[part], *(() if tech.found else ("Откуда",))}
+    hidden = {*_HIDDEN[part], *(() if tech.found else ("Откуда",)), *(() if sites else ("Объект",))}
     opener = open_column(
         slug, f"positions-open-{table_no}", _places(visible), lambda number: _remember(visible[number])
     )
@@ -524,6 +527,7 @@ def render(slug: str | None) -> None:
         return
     edits = Edits(base=saved.base) if stale else saved
     rows = build_rows(positions, edits)
+    sites = any(row.position.site for row in rows)
     part = _part(slug, rows)
     rows = part_rows(rows, part)
     checked = sum(needs_check(row.position) for row in rows)
@@ -557,7 +561,7 @@ def render(slug: str | None) -> None:
     toolbar = st.container()
     chosen: list[Row] = []
     if visible:
-        chosen = _table(slug, visible, part, tech)
+        chosen = _table(slug, visible, part, tech, sites)
     else:
         st.info("Нет строк по этим условиям." if rows else _EMPTY_TEXTS[part])
     with toolbar:

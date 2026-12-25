@@ -17,6 +17,7 @@ from tender.assemble.compare import (
 )
 from tender.normalize import norm_text
 from tender.schema import QTY_MIXED, Position, SourceRef
+from tender.sites import differ
 
 __all__ = [
     "Item",
@@ -148,7 +149,7 @@ def link_by_code(positions: list[Position]) -> dict[int, int]:
         if code is None:
             continue
         for row_index, row in rows:
-            if row_index in used:
+            if row_index in used or differ(p.site, row.site):
                 continue
             suitable = _matches_quest(p, row, code) if kind == "quest" else _matches(p, row, code)
             if suitable:
@@ -214,7 +215,7 @@ def _other_sheet_note(item: Item, others: list[Item]) -> tuple[str, list[str]]:
     own_sheet = _sheet(first)
     parts: list[str] = []
     for other in others:
-        if other is item:
+        if other is item or differ(first.site, other.members[0].site):
             continue
         if _sheet(other.members[0]) == own_sheet:
             continue
@@ -259,7 +260,7 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
         if _kind(p) == "vor" and index in linked_rows:
             key = ("vor", index)
         else:
-            key = (_area(p), sum_key(p), p.unit)
+            key = (_area(p), sum_key(p), p.unit, p.site)
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -281,10 +282,11 @@ def sum_within(positions: list[Position], links: dict[int, int]) -> list[Item]:
         items.append(Item(members=item_members, rows=rows))
 
     for group in _vor_groups(items).values():
-        sheets = {_sheet(item.members[0]) for item in group}
-        if len(sheets) < 2:
-            continue
         for item in group:
+            first = item.members[0]
+            sheets = {_sheet(other.members[0]) for other in group if not differ(first.site, other.members[0].site)}
+            if len(sheets) < 2:
+                continue
             note, flags = _other_sheet_note(item, group)
             if "other_sheets" not in flags:
                 flags = [*flags, "other_sheets"]
@@ -365,7 +367,9 @@ def _separate_needs(item: Item, group: Item, summaries: set[str]) -> bool:
 
 
 def _can_merge(item: Item, group: Item, summaries: set[str]) -> bool:
-    """Можно ли добавить предмет в группу: разные области, книги ВОР и одна потребность."""
+    """Можно ли добавить предмет в группу: один объект, разные области, книги ВОР и одна потребность."""
+    if any(differ(own.site, other.site) for own in item.members for other in group.members):
+        return False
     if _shares_area(item, group) or _separate_needs(item, group, summaries):
         return False
     return not (_vor_files(item) & _vor_files(group))
@@ -691,6 +695,7 @@ def build_positions(item: Item) -> list[Position]:
         "characteristics": characteristics,
         "category": category,
         "section": section,
+        "site": _first_field(members, "site"),
         "group": group,
         "confidence": confidence,
         "quantity_by_source": by_source,

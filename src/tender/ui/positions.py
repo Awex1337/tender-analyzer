@@ -586,10 +586,12 @@ def _tree(slug: str, rows: list[Row], visible: list[Row]) -> list[TreeRow]:
     return tree
 
 
-def _details(slug: str, row: Row, stale: bool) -> None:
-    """Содержимое окна: слева правка строки, справа её место в документе."""
+def _details(slug: str, row: Row, stale: bool, sites: bool) -> None:
+    """Содержимое окна: слева объект, если их несколько, и правка строки, справа её место в документе."""
     left, right = st.columns([2, 3])
     with left:
+        if sites:
+            muted(f"Объект: {site_text(row.position)}")
         if stale:
             st.info("Сначала решите, что делать с правками к прежней сборке: над таблицей есть кнопки.")
         else:
@@ -685,6 +687,6 @@ def _screen(slug: str | None) -> None:
     row_window(
         _memory(slug),
         [_ident(row) for row in real],
-        lambda number: _details(slug, real[number], stale),
+        lambda number: _details(slug, real[number], stale, sites),
         moved="Прежней строки в таблице уже нет, показана следующая.",
     )

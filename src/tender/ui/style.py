@@ -21,7 +21,11 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _CSS = """
 <style>
-[data-testid="stMainBlockContainer"] {padding: 1.5rem 1.5rem 1rem 2rem; max-width: 1700px;}
+/* Сверху лежит полоса Streamlit. Пока меню открыто, она пустая, а при скрытом закрыла бы кнопки экрана. */
+[data-testid="stMainBlockContainer"] {padding: 4rem 1.5rem 1rem 2rem; max-width: 1700px;}
+@media (min-width: 769px) {
+  .stApp:has([data-testid="stSidebar"][data-collapsed="false"]) [data-testid="stMainBlockContainer"] {padding-top: 1.5rem;}
+}
 [data-testid="stSidebarUserContent"] .st-key-menu {gap: .25rem;}
 .st-key-menu button {justify-content: flex-start; min-height: 3rem; padding: 0 1rem;
   border: 0; font-size: 1rem;}

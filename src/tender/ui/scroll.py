@@ -16,7 +16,7 @@ _RUN_KEY = "scroll-run"
 
 _JS = """
 const WAIT = 6000;
-const LOWEST = 300;
+const LOWEST = 240;
 const BELOW = 18;
 const HEADER = 36;
 const main = () => document.querySelector('[data-testid="stMain"]');
@@ -47,7 +47,7 @@ function fit(keys) {
 
 function setup() {
   if (window.__tenderScroll) return window.__tenderScroll;
-  const memory = { page: null, pages: {}, tables: {}, rows: {}, fitted: [], data: null, task: 0 };
+  const memory = { page: null, pages: {}, tables: {}, rows: {}, fitted: [], data: null, task: 0, header: 0 };
   // Уйти с экрана можно только нажатием, поэтому место запоминается перед каждым.
   const save = () => {
     memory.task += 1;
@@ -67,6 +67,18 @@ function setup() {
   // Человек прокручивает сам: не мешать ему.
   document.addEventListener('wheel', moved, { capture: true, passive: true });
   document.addEventListener('touchmove', moved, { capture: true, passive: true });
+  // После нажатия на заголовок столбца таблица получила бы фокус и сама выбрала бы первую видимую ячейку.
+  document.addEventListener('pointerdown', (event) => {
+    const scroller = event.target.closest?.('[data-testid="stDataFrame"]')?.querySelector('.dvn-scroller');
+    memory.header = scroller && event.clientY - scroller.getBoundingClientRect().top < HEADER ? Date.now() : 0;
+  }, true);
+  document.addEventListener('focusin', (event) => {
+    if (Date.now() - memory.header < 1000 && event.target.closest?.('[data-testid="stDataFrame"]')) {
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  // Меню слева скрыли или открыли: высота над таблицей другая.
+  document.addEventListener('pointerup', () => setTimeout(() => fit(memory.fitted), 500), true);
   // Окно строки, закрываясь, вернуло бы фокус таблице, а она сама выбрала бы ячейку и открыла окно снова.
   document.addEventListener('pointerup', (event) => {
     const table = event.target.closest?.('[data-testid="stDataFrame"]');

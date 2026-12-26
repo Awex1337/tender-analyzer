@@ -316,12 +316,16 @@ def _toolbar(
             )
 
 
-def _details(slug: str, row: FullRow, can_return: dict[tuple[str, int], RejectedRow], stale: bool) -> None:
-    """Содержимое окна: слева что со строкой и возврат, справа её место в документе."""
+def _details(
+    slug: str, row: FullRow, can_return: dict[tuple[str, int], RejectedRow], stale: bool, sites: bool
+) -> None:
+    """Содержимое окна: слева объект, если их несколько, что со строкой и возврат, справа её место в документе."""
     left, right = st.columns([2, 3])
     amount = " ".join(filter(None, (format_quantity(row.position.quantity), row.position.unit)))
     group = _group(row, can_return)
     with left:
+        if sites:
+            muted(f"Объект: {site_text(row.position)}")
         st.html(
             f'<div class="ta-name">{html.escape(name_with_mark(row.position))}</div>'
             f"<div>{html.escape(amount or 'Без количества')}</div>"
@@ -355,14 +359,15 @@ def _rows_tab(
         return
     # Действия стоят над таблицей, а выбранные строки известны только после неё.
     toolbar = st.container()
-    numbers = _table(slug, found, any(row.position.site for row in rows))
+    sites = any(row.position.site for row in rows)
+    numbers = _table(slug, found, sites)
     with toolbar:
         _toolbar(slug, found, numbers, can_return)
     stale = open_edits(work_dir(slug))[2]
     row_window(
         _memory(slug),
         _idents(found),
-        lambda number: _details(slug, found[number], can_return, stale),
+        lambda number: _details(slug, found[number], can_return, stale, sites),
         moved="Прежней строки в таблице уже нет, показана следующая.",
     )
 

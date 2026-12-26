@@ -488,3 +488,21 @@ def test_part_is_taken_out_and_returned(app: tuple[AppTest, Path]) -> None:
     at.button(key="rows-apart").click().run()
     assert open_edits(work)[1].rows == []
     assert "Реле" not in _shown(at)
+
+
+@pytest.mark.parametrize("sites", [("Полевая", "Озёрная"), ("", "")])
+def test_window_names_the_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sites: tuple[str, str]
+) -> None:
+    """Когда объектов несколько, в окне строки написано, к какому она относится."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    work = _make_tender(tmp_path)
+    rows = [Position(name="Насос", quantity=1, unit="шт", site=site) for site in sites]
+    save_positions(work / "result.json", PositionList(tender=_SLUG, origin="pipeline", positions=rows))
+    at = AppTest.from_file(Path(tender.ui.__file__).with_name("app.py"), default_timeout=30)
+    at.run()
+    at.session_state[f"positions-{_SLUG}-window"] = 0
+    _open_screen(at)
+    text = " ".join(str(item.proto.body) for item in at.get("html"))
+    assert ("Объект: Полевая" in text) == bool(sites[0])
+    assert ("Объект:" in text) == bool(sites[0])

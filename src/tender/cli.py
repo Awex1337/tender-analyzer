@@ -25,6 +25,7 @@ from tender.config import (
 )
 from tender.assemble.pipeline import AssembleSummary, NoPositionsError, run_assemble
 from tender.bench import print_metrics, run_bench
+from tender.control.cli import add_commands as add_control_commands
 from tender.evaluate import evaluate, report_markdown
 from tender.extract.run import NoInventoryError, run_extract, validate_only
 from tender.gold import load_gold
@@ -395,6 +396,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     bench.set_defaults(handler=_run_bench)
 
+    add_control_commands(subcommands)
     add_commands(subcommands)
 
     return parser

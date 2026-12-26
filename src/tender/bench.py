@@ -18,10 +18,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from tender.assemble.pipeline import run_assemble
+from tender.assemble.pipeline import AssembleSummary, run_assemble
 from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, work_dir
 from tender.evaluate import EvalReport, evaluate
-from tender.extract.run import run_extract
+from tender.extract.run import ExtractSummary, run_extract
 from tender.full_list import full_positions, load_full_rows
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
@@ -140,6 +140,9 @@ class BenchTender:
     error: str = ""
     #: Предыдущий прогон того же тендера с той же моделью и настройками OCR.
     previous: BenchRow | None = None
+    # Для технической проверки. Форматы CSV и JSON сверки не меняются.
+    extraction: ExtractSummary | None = None
+    assembly: AssembleSummary | None = None
 
 
 @dataclass(slots=True)
@@ -588,6 +591,7 @@ def run_bench(
     tag: str = "",
     ocr_dpi: int = _DEFAULT_OCR_DPI,
     ocr_psm: int = _DEFAULT_OCR_PSM,
+    commit_id: str | None = None,
 ) -> BenchResult:
     """Замерить качество пайплайна по списку тендеров.
 
@@ -606,6 +610,7 @@ def run_bench(
         tag: Метка прогона, попадает в колонку ``tag`` журнала.
         ocr_dpi: Разрешение рендера страницы для OCR; берётся из ``ocr_info``, если оно передано.
         ocr_psm: Режим разметки страницы Tesseract; берётся из ``ocr_info``, если оно передано.
+        commit_id: Короткий хеш из родительского процесса, когда Git не смонтирован.
 
     Returns:
         :class:`BenchResult` с итогами, путями журнала и каталога отчётов.
@@ -615,7 +620,7 @@ def run_bench(
     root = data_dir()
     report_dir = root / BENCH_DIR_NAME / date
     csv_path = root / BENCH_CSV_NAME
-    commit = _git_commit()
+    commit = _git_commit() if commit_id is None else commit_id
 
     names = list(tenders) if tenders else _default_tenders()
     # Без ``ocr_info`` в журнал попадают настройки по умолчанию: те же, что и в CLI.
@@ -702,9 +707,9 @@ def _run_one(
         _ensure_inventory(slug)
 
         if not assemble_only:
-            run_extract(slug, llm=llm, only=None, ocr=ocr)
+            item.extraction = run_extract(slug, llm=llm, only=None, ocr=ocr)
 
-        run_assemble(slug, llm=llm)
+        item.assembly = run_assemble(slug, llm=llm)
 
         positions_path = wd / POSITIONS_NAME
         result_path = wd / RESULT_NAME

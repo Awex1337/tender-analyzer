@@ -45,6 +45,7 @@ _WORD = r"[А-ЯЁ][А-Яа-яЁё]+(?:-[А-ЯЁ][А-Яа-яЁё]+)*"
 _NAME = rf"{_WORD}(?:[ \t]+{_WORD}){{0,2}}(?:\s?-\s?\d{{1,2}}(?!\d))?"
 _QUOTED = r"[«\"“„][^«»\"“”„\n]{2,40}[»\"”“]"
 
+_QUOTED_RE = re.compile(_QUOTED)
 _STATION_RE = re.compile(
     r"(?<![А-Яа-яЁёA-Za-z\d/])(?:ПС|[Пп]одстанци[а-яё]+|ПОДСТАНЦИ[А-ЯЁ]+|[Пп]/ст?)(?![А-Яа-яЁё])"
     rf"[\s-]*{_VOLTAGE}(?:(?P<quoted>{_QUOTED})|№\s*(?P<number>\d{{1,4}})|(?P<name>{_NAME}))"
@@ -77,7 +78,7 @@ _VOLTAGES = frozenset({6, 10, 20, 35, 110, 150, 220, 330, 500, 750})
 #: Слова с большой буквы, которые названием не бывают: предлоги и части подстанции,
 _NOT_NAMES = frozenset(
     "для на по от до из при или и в с со к о об не ору зру опу кру крун крн рза сспи асу тп рп "
-    "апс пс ссо пао оао ооо ао изм инв".split()
+    "апс пс ссо пао оао ооо ао изм инв ат сш тсн кв".split()
 )
 #: слова документа с любым окончанием («Реконструкция», «Техническая»)
 _NOT_NAME_STEMS_RE = re.compile(
@@ -104,17 +105,32 @@ _BARE_MIN = 4
 _TOKEN_RE = re.compile(r"[А-ЯЁа-яёA-Za-z]+|\d+")
 
 #: Номер после названия: «Полевая №1», «Полевая 1», «Полевая II». Без дефиса он бывает и чужим:
-#: номер страницы, «1 этап», «10 кВ», поэтому после него не должно стоять слово или число.
+#: номер страницы, «1Т», «10 кВ», поэтому вплотную к нему не должно стоять буквы или числа.
 _ROMAN = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5"}
 _NUMBER_RE = re.compile(
     r"\s?-\s?(?P<dashed>\d{1,2})(?!\d)|"
-    r"[ \t]*(?:(?<=[ \t])|№[ \t]*)(?P<number>\d{1,2}|III|II|IV|I|V)(?![A-Za-z\d]|\s?[.,/xх×-]\s?\d|-\s?[а-я]|"
-    r"[ \t]*(?:(?:,|и)[ \t]*(?:№[ \t]*)?\d|\d|[кК][Вв])|[ \t]*(?!(?:и|в|во|на|с|со|для|по|от|до|к|из)[ \t])[а-яё])"
+    r"[ \t]*(?:(?<=[ \t])|№[ \t]*)(?P<number>\d{1,2}|III|II|IV|I|V)"
+    r"(?![A-Za-zА-Яа-яЁё\d]|\s?[.,/xх×–-]\s?\d|-\s?[А-Яа-яЁё]|"
+    r"[ \t]*(?:(?:,|[иИ])[ \t]*(?:№[ \t]*)?\d|\d|[кК][Вв]))"
+)
+_NEXT_WORD_RE = re.compile(r"[ \t]+(?P<word>[A-Za-zА-Яа-яЁё]+)(?P<space>[ \t]?)")
+_PREPOSITIONS = frozenset("и в во на с со для по от до к".split())
+#: Слова, к которым относится число перед ними: «1 Т», «2 СШ», «1 ЭТАП».
+_COUNTED_RE = re.compile(
+    r"т|ат|тн|тт|тсн|сш|с|из|шт|(?:сек|этап|очеред|пусков|компл|яче|лист|том|част|раздел|книг|стади|"
+    r"трансформатор|автотрансформатор|цеп|ввод|фидер|линии|линия)[а-я]*"
 )
 #: Второе слово названия с маленькой буквы: «Сосновый бор».
 _TAIL_RE = re.compile(r"[ \t]+(?P<word>[а-яё]{3,})(?![А-Яа-яЁёA-Za-z\d])")
 _TAIL_END_RE = re.compile(
     r"[ \t]*(?:$|[^а-яё \t]|(?:и|в|во|на|с|со|для|по|от|до|к|из)[ \t])|[ \t]+(?P<next>[а-яё]+)"
+)
+#: Обычные слова после названия, которые с ним согласованы: «ПС Восточный склад».
+_COMMON_RE = re.compile(
+    r"(?:склад|щит|шкаф|цех|узел|узл|пункт|насос|привод|корпус|блок|бокс|ввод|вывод|фидер|участ|комплекс|портал|"
+    r"ремонт|резерв|трансформатор|автотрансформатор|выключател|разъединител|реактор|провод|шинопровод|контур|"
+    r"фундамент|забор|перечень|объект|секци|ячейк|лини|цеп|установк|защит|автоматик|сигнализаци|вентиляци|"
+    r"отоплени|освещени|заземлени|устройств|сет[ьи]|связ|част|площадк)[а-я]*"
 )
 #: Глаголы и краткие причастия после названия: «ПС Восточный подлежит», «выполнен».
 _VERB_RE = re.compile(r"[а-яё]{2,}(?:[аеиоуыя]ть|[аеиуюя]т|[ае]н[аоы]?)")
@@ -162,6 +178,8 @@ class _Mention:
     #: Номер без дефиса и слово с маленькой буквы: часть названия или нет, решают все документы.
     number: str = ""
     number_text: str = ""
+    #: За номером нет слова, к которому он мог бы относиться.
+    number_firm: bool = False
     second: str = ""
     second_text: str = ""
     #: Слово согласовано с названием, и фраза на нём кончается.
@@ -208,6 +226,27 @@ def _ending(word: str, endings: Iterable[str]) -> str:
     return max(fit, key=len, default="")
 
 
+def _number_of(rest: str) -> tuple[str, str, bool] | None:
+    """Номер сразу после названия, его запись и то, что он не относится к следующему слову."""
+    match = _NUMBER_RE.match(rest)
+    if match is None:
+        return None
+    text = " ".join(match[0].split())
+    if match["dashed"]:
+        return match["dashed"].lstrip("0"), text, True
+    value = match["number"]
+    if value.isdigit() and int(value) in _VOLTAGES:
+        return None
+    firm = True
+    if following := _NEXT_WORD_RE.match(rest, match.end()):
+        word = following["word"].lower()
+        if word not in _PREPOSITIONS or not following["space"]:
+            if following["word"][0].islower() or _COUNTED_RE.fullmatch(word):
+                return None
+            firm = False
+    return _ROMAN.get(value, value.lstrip("0")), text, firm
+
+
 def _details(mention: _Mention, names: Sequence[str], rest: str) -> _Mention:
     """Дополнить запись тем, что стоит сразу после названия, и его родом.
 
@@ -220,7 +259,8 @@ def _details(mention: _Mention, names: Sequence[str], rest: str) -> _Mention:
     mention = replace(mention, gender=_GENDERS.get(_ending(first, _GENDERS), ""))
     if mention.key.number:
         return mention
-    if (tail := _TAIL_RE.match(rest)) and _is_name(tail["word"]) and not mention.exact:
+    tail = None if mention.exact else _TAIL_RE.match(rest)
+    if tail and _is_name(tail["word"]) and _COMMON_RE.fullmatch(tail["word"]) is None:
         word = tail["word"]
         after = _TAIL_END_RE.match(rest, tail.end())
         ends = after is not None and (after["next"] is None or not _is_name(after["next"]))
@@ -230,11 +270,11 @@ def _details(mention: _Mention, names: Sequence[str], rest: str) -> _Mention:
         mention = replace(mention, second=_stem(word), second_text=word, second_firm=firm)
         if firm:
             rest = rest[tail.end() :]
-    if number := _NUMBER_RE.match(rest):
-        value = number["dashed"] or number["number"]
-        if not (value.isdigit() and int(value) in _VOLTAGES):
-            value = _ROMAN.get(value, value.lstrip("0"))
-            mention = replace(mention, number=value, number_text=" ".join(number[0].split()))
+    if number := _number_of(rest):
+        value, text, firm = number
+        # После «Красная горка» номер может относиться ко второму слову, как в «Луговая камера 1».
+        firm = firm and (not mention.second_firm or _FEMALE not in mention.gender)
+        mention = replace(mention, number=value, number_text=text, number_firm=firm)
     if mention.second_firm and len(names) == 1 and _FEMALE not in mention.gender:
         # «Подстанция» женского рода, поэтому «ПС Сосновый бор» — название из двух слов.
         key = replace(mention.key, words=(*mention.key.words, mention.second))
@@ -346,6 +386,8 @@ class _Group:
     numbers: frozenset[str] = frozenset()
     seconds: frozenset[str] = frozenset()
     genders: frozenset[str] = frozenset()
+    #: Объекты, которые названы со словом «ПС»; пусто, если все такие записи неоднозначны.
+    known: frozenset[_Key] = frozenset()
 
 
 class _Registry:
@@ -408,6 +450,9 @@ class _Registry:
                 if key.kind == _STATION and key.words:
                     self._tell_apart(key, group)
             self._groups = dict(groups)
+            for group in groups.values():
+                options = [self._options(mention) for mention in group.mentions]
+                group.known = frozenset(key for keys in options if len(keys) == 1 for key in keys)
         return self._groups.get(main) or _Group()
 
     def _tell_apart(self, main: _Key, group: _Group) -> None:
@@ -420,7 +465,9 @@ class _Registry:
             return frozenset().union(*found)
 
         if not main.number:
-            group.numbers = told([item.number for item in items] for items in (strong, *lines))
+            group.numbers = told(
+                [item.number for item in items if self._number_firm(item, main)] for items in (strong, *lines)
+            )
         group.genders = told([item.gender for item in items if len(item.gender) == 1] for items in (strong, *lines))
         named = [self._second(item, main) for item in group.mentions if item.exact]
         group.seconds = told([named, *([self._firm_second(item, main) for item in line] for line in lines)])
@@ -430,6 +477,11 @@ class _Registry:
             if len(seconds) > 1 and "" in seconds:
                 group.seconds |= seconds
 
+    @staticmethod
+    def _number_firm(mention: _Mention, main: _Key) -> bool:
+        """True, если номер стоит после самого названия, а не после слова документа."""
+        return mention.number_firm and (len(mention.key.words) == len(main.words) or mention.exact or mention.adjective)
+
     def _firm_second(self, mention: _Mention, main: _Key) -> str:
         """Второе слово, если оно похоже на часть названия, а не на слово документа."""
         if len(mention.key.words) > len(main.words):
@@ -438,7 +490,20 @@ class _Registry:
         return mention.second if mention.second_firm else ""
 
     def resolve(self, mention: _Mention) -> frozenset[_Key]:
-        """Объекты, которые может означать запись; больше одного, если она неоднозначна."""
+        """Объекты, которые может означать запись; не один, если она неоднозначна."""
+        options = self._options(mention)
+        if len(options) != 1:
+            return options
+        group = self._group(self.main(mention.key))
+        if options <= group.known or not group.mentions:
+            return options
+        (key,) = options
+        if key in self._group(replace(key, second="", gender="")).known:
+            return options
+        # Папка «Сосновый», а в документах только «Сосновый бор» и «Сосновая»: не угадываем.
+        return group.known if len(group.known) > 1 else frozenset()
+
+    def _options(self, mention: _Mention) -> frozenset[_Key]:
         key = self.main(mention.key)
         if key.kind != _STATION or not key.words:
             return frozenset({key})
@@ -561,6 +626,32 @@ class _Registry:
         doubt = self._doubts[key]
         variant = doubt.variant(mention, self)
         return doubt.texts.get(variant) if variant is not None else None
+
+    def _shaky(self, key: _Key) -> bool:
+        """True, если объект отличает от соседнего только номер без дефиса, второе слово или род."""
+        for mention in self._mentions_of(key):
+            quoted = _QUOTED_RE.search(mention.text) is not None
+            if key.gender or (key.number and not mention.key.number):
+                return True
+            if not quoted and (mention.second_text or mention.text.split()[-1].islower()):
+                return True
+        return False
+
+    def split(self, keys: Iterable[_Key]) -> list[list[_Key]]:
+        """Объекты с похожими именами, которые нигде не перечислены вместе: это мог быть и один."""
+        groups: dict[str, list[_Key]] = defaultdict(list)
+        for key in keys:
+            if key.kind == _STATION and key.words:
+                groups[key.words[0]].append(key)
+        listed = [
+            {key for mention in line if len(found := self.resolve(mention)) == 1 for key in found}
+            for line in self._lines
+        ]
+        return [
+            group
+            for group in groups.values()
+            if len(group) > 1 and any(map(self._shaky, group)) and not any(set(group) <= line for line in listed)
+        ]
 
     def _doubt(self, key: _Key) -> _Doubt:
         mentions = self._mentions_of(key)
@@ -769,12 +860,18 @@ def assign_sites(rows: Sequence[Row], heads: Mapping[str, str]) -> list[str]:
             row.site_written = reader.registry.written(key, mention)
             if row.site_written:
                 written[key].add(row.site_written)
-    return [
+    warnings = [
         f"Похожие названия сочтены одним объектом: {', '.join(sorted(texts))}. Если это разные объекты, "
         "одинаковые строки могли склеиться: проверьте их в «Полном перечне»"
         for texts in written.values()
         if len(texts) > 1
     ]
+    warnings += [
+        f"Похожие названия сочтены разными объектами: {', '.join(sorted(labels[key] for key in keys))}. "
+        "Если это один объект, его строки могут стоять в перечне дважды"
+        for keys in reader.registry.split(by_kind.get(_STATION, ()))
+    ]
+    return warnings
 
 
 def path_sites(heads: Mapping[str, str]) -> dict[str, str]:

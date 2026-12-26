@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 
 import pytest
@@ -360,6 +361,16 @@ def test_alike_names_are_different_sites(first: str, second: str) -> None:
         ("ПС Восточный", "подстанции Восточного"),
         ("ПС Восточный шкаф управления", "ПС Восточный подлежит реконструкции"),
         ("ПС 220/110 кВ Полевая", "ПС 110 кВ Полевая"),
+        ("ПС Полевая 1Т", "ПС Полевая 2Т"),
+        ("ПС Полевая 1 АТ", "ПС Полевая 2 АТ"),
+        ("ПС Полевая 1 СШ", "ПС Полевая 2 СШ"),
+        ("ПС Полевая I СШ", "ПС Полевая II СШ"),
+        ("ПС Полевая СШ 1", "ПС Полевая СШ 2"),
+        ("ПС Полевая ячейка 1", "ПС Полевая ячейка 2"),
+        ("ПС ПОЛЕВАЯ 1 ЭТАП", "ПС ПОЛЕВАЯ 2 ЭТАП"),
+        ("ПС ПОЛЕВАЯ 1-Я ОЧЕРЕДЬ", "ПС ПОЛЕВАЯ 2-Я ОЧЕРЕДЬ"),
+        ("ПС Полевая 1 из 2", "ПС Полевая 2 из 2"),
+        ("ПС Восточный склад", "ПС Восточный щит"),
     ],
 )
 def test_one_site_written_differently(first: str, second: str) -> None:
@@ -376,15 +387,18 @@ def test_one_site_written_differently(first: str, second: str) -> None:
         ("ПС Полевая", "ПС Полевая Новая"),
         ("ПС Красная горка", "ПС Красная поляна"),
         ("ПС 110 кВ Полевая", "ПС 220 кВ Полевая"),
+        ("ПС Полевая 1 Шкафы", "ПС Полевая 2 Кабели"),
     ],
 )
 def test_unsure_names_are_one_site_with_warning(first: str, second: str) -> None:
     rows = [_row(section=first), _row(section=second), _row(section=_B)]
     warnings = assign_sites(rows, {})
     assert rows[0].site == rows[1].site
-    assert [row.site_written for row in rows] == [first, second, None]
+    written = [row.site_written for row in rows]
+    assert written[2] is None and written[0] != written[1]
+    assert first.startswith(written[0]) and second.startswith(written[1])
     assert len(warnings) == 1
-    assert first in warnings[0] and second in warnings[0]
+    assert "сочтены одним объектом" in warnings[0]
 
 
 def test_names_listed_in_one_line_are_different() -> None:
@@ -435,3 +449,47 @@ def test_sites_named_only_in_file_without_tables(tmp_path: Path, monkeypatch: py
     run_assemble("t")
     cables = [p for p in load_positions(work_dir("t") / "result.json").positions if p.name.startswith("Кабель")]
     assert sorted(p.site or "" for p in cables) == ["ПС 110 кВ Овражная", "ПС 110 кВ Полевая"]
+
+
+def test_split_of_alike_names_is_reported() -> None:
+    """Номера стоят только в подписях: объекта два, но это мог быть и номер таблицы."""
+    rows = [_row(section="ПС Полевая 1"), _row(section="ПС Полевая 2", table=2)]
+    (warning,) = assign_sites(rows, {})
+    assert "сочтены разными объектами: ПС Полевая 1, ПС Полевая 2" in warning
+
+
+@pytest.mark.parametrize(
+    ("task", "folders"),
+    [
+        ("ПС 110 кВ Сосновый бор и ПС 110 кВ Сосновая", ("Сосновый", "Сосновая")),
+        ("ПС Красная горка и ПС Красный яр", ("Красная", "Красный яр")),
+        ("ПС Полевая-2, ПС Полевая 2", ("Полевая", "Полевая 2")),
+        ("ПС Полевая Новая и ПС Полевое", ("Полевая", "Полевое")),
+    ],
+)
+def test_folder_shorter_than_name_is_unclear(task: str, folders: tuple[str, str]) -> None:
+    """Такой записи в документах нет: объект папки не угадывается, а обработка не падает."""
+    rows = [_row(file=f"{folder}/1.pdf") for folder in folders]
+    assign_sites(rows, {"тз.docx": f"Реконструкция {task}"})
+    assert rows[0].site is None
+
+
+def test_any_mix_of_alike_names_is_read() -> None:
+    names = [
+        "Полевая", "Полевое", "Полевой", "Полевая-2", "Полевая 1", "Полевая 2", "Полевая №1", "Полевая Новая",
+        "Полевая II", "ПОЛЕВАЯ 1 ЭТАП", "«Полевая Новая»", "Полевый бор", "Полевый лог", "Полевого бора",
+        "Полевая горка", "Полевая горка 1", "«Полевая горка»", "Полевая поляна", "Заречная",
+    ]  # fmt: skip
+    choice = random.Random(1)
+    for _ in range(1500):
+        few = choice.sample(names, choice.randint(2, 6))
+        rows = []
+        for number in range(choice.randint(2, 6)):
+            folder, title = choice.choice(few), choice.choice(few)
+            prefix = choice.choice(("", "ПС "))
+            section = choice.choice((None, f"ПС {choice.choice(few)}", choice.choice(few)))
+            rows.append(_row(file=f"{prefix}{folder}/{title}.pdf", section=section, page=number * 5 + 1))
+        heads = {"тз.docx": " и ".join(f"ПС {name}" for name in choice.sample(few, 2))}
+        assign_sites(rows, heads)
+        shown = {row.site for row in rows if row.site}
+        assert all(differ(one, other) for one in shown for other in shown if one != other)

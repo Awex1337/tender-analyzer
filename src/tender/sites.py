@@ -494,10 +494,12 @@ class _Registry:
         options = self._options(mention)
         if len(options) != 1:
             return options
-        group = self._group(self.main(mention.key))
-        if options <= group.known or not group.mentions:
-            return options
         (key,) = options
+        if key.kind != _STATION or not key.words:
+            return options
+        group = self._group(self.main(mention.key))
+        if key in group.known:
+            return options
         if key in self._group(replace(key, second="", gender="")).known:
             return options
         # Папка «Сосновый», а в документах только «Сосновый бор» и «Сосновая»: не угадываем.

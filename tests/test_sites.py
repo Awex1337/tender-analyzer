@@ -465,6 +465,7 @@ def test_split_of_alike_names_is_reported() -> None:
         ("ПС Красная горка и ПС Красный яр", ("Красная", "Красный яр")),
         ("ПС Полевая-2, ПС Полевая 2", ("Полевая", "Полевая 2")),
         ("ПС Полевая Новая и ПС Полевое", ("Полевая", "Полевое")),
+        ("ПС 110 кВ Сосновая-1 и ПС 110 кВ Полевая-1", ("Сосновый бор 1", "Полевая 1")),
     ],
 )
 def test_folder_shorter_than_name_is_unclear(task: str, folders: tuple[str, str]) -> None:
@@ -474,11 +475,13 @@ def test_folder_shorter_than_name_is_unclear(task: str, folders: tuple[str, str]
     assert rows[0].site is None
 
 
-def test_any_mix_of_alike_names_is_read() -> None:
+@pytest.mark.parametrize("task_names", [None, ["Полевая-1", "Полевый-1", "Полевая-2", "Заречная-1"]])
+def test_any_mix_of_alike_names_is_read(task_names: list[str] | None) -> None:
+    """Обработка не падает; ``task_names`` — в документах названия только с дефисом."""
     names = [
         "Полевая", "Полевое", "Полевой", "Полевая-2", "Полевая 1", "Полевая 2", "Полевая №1", "Полевая Новая",
         "Полевая II", "ПОЛЕВАЯ 1 ЭТАП", "«Полевая Новая»", "Полевый бор", "Полевый лог", "Полевого бора",
-        "Полевая горка", "Полевая горка 1", "«Полевая горка»", "Полевая поляна", "Заречная",
+        "Полевый бор 1", "Полевая горка", "Полевая горка 1", "«Полевая горка»", "Полевая поляна", "Заречная",
     ]  # fmt: skip
     choice = random.Random(1)
     for _ in range(1500):
@@ -486,10 +489,10 @@ def test_any_mix_of_alike_names_is_read() -> None:
         rows = []
         for number in range(choice.randint(2, 6)):
             folder, title = choice.choice(few), choice.choice(few)
-            prefix = choice.choice(("", "ПС "))
-            section = choice.choice((None, f"ПС {choice.choice(few)}", choice.choice(few)))
+            prefix = "" if task_names else choice.choice(("", "ПС "))
+            section = None if task_names else choice.choice((None, f"ПС {choice.choice(few)}", choice.choice(few)))
             rows.append(_row(file=f"{prefix}{folder}/{title}.pdf", section=section, page=number * 5 + 1))
-        heads = {"тз.docx": " и ".join(f"ПС {name}" for name in choice.sample(few, 2))}
+        heads = {"тз.docx": " и ".join(f"ПС {name}" for name in choice.sample(task_names or few, 2))}
         assign_sites(rows, heads)
         shown = {row.site for row in rows if row.site}
         assert all(differ(one, other) for one in shown for other in shown if one != other)

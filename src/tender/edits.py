@@ -32,6 +32,7 @@ __all__ = [
     "save_edits",
     "set_row",
     "delete_rows",
+    "take_apart",
     "insert_position",
     "row_order",
     "applied",
@@ -51,6 +52,8 @@ class RowEdit(BaseModel):
     after: Position | None = None
     checked: bool = False
     deleted: bool = False
+    #: Строку вынесли из состава изделия: в укрупнённом перечне она стоит отдельно.
+    apart: bool = False
 
 
 class AddedPosition(Position):
@@ -134,8 +137,8 @@ def save_edits(path: str | Path, edits: Edits) -> None:
 
 
 def _is_empty(row: RowEdit) -> bool:
-    """Запись без изменения, галочки и удаления — её можно убрать."""
-    return row.after is None and not row.checked and not row.deleted
+    """Запись без изменения, галочки, удаления и выноса — её можно убрать."""
+    return row.after is None and not row.checked and not row.deleted and not row.apart
 
 
 def set_row(
@@ -146,6 +149,7 @@ def set_row(
     after: Position | None = None,
     checked: bool | None = None,
     deleted: bool | None = None,
+    apart: bool | None = None,
 ) -> Edits:
     """Вернуть глубокую копию правок с одной записью по ``index``.
 
@@ -157,7 +161,7 @@ def set_row(
     )):
         raise ValueError("Сначала согласуйте расхождение количества с книгой.")
     result = edits.model_copy(deep=True)
-    _update_row(result, index, before, after=after, checked=checked, deleted=deleted)
+    _update_row(result, index, before, after=after, checked=checked, deleted=deleted, apart=apart)
     return result
 
 
@@ -169,6 +173,7 @@ def _update_row(
     after: Position | None = None,
     checked: bool | None = None,
     deleted: bool | None = None,
+    apart: bool | None = None,
 ) -> None:
     """Изменить запись строки прямо в ``result``."""
     row = next((item for item in result.rows if item.index == index), None)
@@ -182,6 +187,8 @@ def _update_row(
         row.checked = checked
     if deleted is not None:
         row.deleted = deleted
+    if apart is not None:
+        row.apart = apart
 
     if row.after is not None and row.after == row.before:
         row.after = None
@@ -216,6 +223,18 @@ def delete_rows(
         _update_row(result, index, positions[index], deleted=deleted)
     for number in added:
         result.added[number].deleted = deleted
+    return result
+
+
+def take_apart(
+    edits: Edits, positions: list[Position], indices: list[int], *, apart: bool = True
+) -> Edits:
+    """Вынести строки собранного перечня из состава изделия или вернуть обратно (``apart=False``)."""
+    if any(not 0 <= number < len(positions) for number in indices):
+        raise ValueError("Строк уже нет в перечне. Обновите страницу.")
+    result = edits.model_copy(deep=True)
+    for index in indices:
+        _update_row(result, index, positions[index], apart=apart)
     return result
 
 
@@ -283,6 +302,8 @@ def applied(before: Position, row: RowEdit) -> Position:
     Количество не затрагивается: строка без количества остаётся спорной.
     """
     result = (row.after or before).model_copy(deep=True)
+    # Состав берётся из свежей сборки: правка названия или количества его не меняет.
+    result.branch = None if row.apart else before.branch
     if "drawing_hold" in before.flags:
         # Правка названия или примечания не является решением по количеству.
         result.quantity = None
@@ -436,7 +457,8 @@ def transfer_edits(
             continue
         index = indices[place]
         fresh = positions[index]
-        changed = fresh != before
+        # Во что входит строка, на её правку не влияет.
+        changed = fresh.model_copy(update={"branch": None}) != before.model_copy(update={"branch": None})
         delta = {}
         if row.after is not None:
             delta = {k: getattr(row.after, k) for k in EDITABLE
@@ -456,7 +478,7 @@ def transfer_edits(
             lost.append(row.model_copy(deep=True))
         new_row = RowEdit(index=index, before=fresh.model_copy(deep=True),
                           after=fresh.model_copy(deep=True, update=delta) if delta else None,
-                          checked=row.checked and not changed, deleted=row.deleted)
+                          checked=row.checked and not changed, deleted=row.deleted, apart=row.apart)
         if not _is_empty(new_row):
             result.rows.append(new_row)
     result.rows.sort(key=lambda r: r.index)

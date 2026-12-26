@@ -16,7 +16,7 @@ from tender.assemble.compare import (
     sum_key,
 )
 from tender.normalize import norm_text
-from tender.schema import QTY_MIXED, Position, SourceRef
+from tender.schema import QTY_MIXED, Branch, Position, SourceRef
 from tender.sites import differ
 
 __all__ = [
@@ -638,6 +638,18 @@ def _mixed_note(rows: list[Position]) -> str | None:
     return "; ".join(parts) or None
 
 
+def _agreed_branch(row: Position, others: list[Position]) -> Branch | None:
+    """Во что входит строка, если таблицы других документов с этим согласны.
+
+    Когда в другой таблице та же вещь стоит отдельной позицией, состав под вопросом:
+    строка остаётся отдельной.
+    """
+    if row.branch is None or row.branch.kind != "kit":
+        return row.branch
+    listed = [other for other in others if other.sources and other.sources[0].table is not None]
+    return row.branch if all(o.branch is not None and o.branch.kind == "kit" for o in listed) else None
+
+
 def build_positions(item: Item) -> list[Position]:
     """Собрать итоговые позиции перечня из одного предмета.
 
@@ -727,6 +739,7 @@ def build_positions(item: Item) -> list[Position]:
             main.model_copy(
                 update={
                     **common,
+                    "branch": _agreed_branch(main_rows[0], other_rows) if len(main_rows) == 1 else None,
                     "quantity": total if total is not None else quantity,
                     "note": note,
                     "flags": flags,
@@ -753,6 +766,7 @@ def build_positions(item: Item) -> list[Position]:
             row.model_copy(
                 update={
                     **common,
+                    "branch": _agreed_branch(row, other_rows),
                     "quantity": row.quantity if row.quantity is not None else fallback,
                     "note": row.note,
                     "flags": flags,

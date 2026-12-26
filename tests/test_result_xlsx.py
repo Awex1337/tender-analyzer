@@ -13,13 +13,14 @@ from tender.export.result_xlsx import (
     SHEET_MAT,
     SHEET_NODES,
     SHEET_REJECTED,
+    SHEET_TREE,
     SHEET_WORKS,
     export_result_xlsx,
 )
 from tender.extract.base import LeftGap
 from tender.gold import _is_empty, load_gold
 from tender.leftovers import LeftView
-from tender.schema import Category, NodeDetail, Position, RejectedPosition, SourceRef
+from tender.schema import Branch, Category, NodeDetail, Position, RejectedPosition, SourceRef
 
 
 def make_position(
@@ -56,6 +57,7 @@ def test_export_writes_all_sheets(tmp_path: Path) -> None:
     try:
         assert book.sheetnames == [
             SHEET_MAT,
+            SHEET_TREE,
             SHEET_WORKS,
             SHEET_MACHINES,
             SHEET_CHECK,
@@ -193,7 +195,7 @@ def test_sheets_are_readable(tmp_path: Path) -> None:
 
     book = openpyxl.load_workbook(path)
     try:
-        assert len(book.sheetnames) == 7
+        assert len(book.sheetnames) == 8
         for sheet in book:
             assert sheet.max_row > 1
             assert sheet.freeze_panes == "A2"
@@ -337,3 +339,32 @@ def test_name_with_mark_is_not_duplicated(tmp_path: Path, mark: str | None) -> N
     # Наименование — колонка B; заголовки групп и итоги пропускаем.
     names = [row[1] for row in rows if row[1] not in ("ОБОРУДОВАНИЕ 1", "МАТЕРИАЛ", "ИТОГО")]
     assert names == [expected]
+
+
+def test_tree_sheet_hides_parts(tmp_path: Path) -> None:
+    """На листе «Укрупнённый» все строки на месте, части спрятаны под изделием."""
+    def place(row: int) -> list[SourceRef]:
+        return [SourceRef(file="spec.docx", table=1, row=row)]
+
+    rows = [make_position(name) for name in ("Щит", "Реле", "Болт", "Труба 50", "Труба 80")]
+    for number, row in enumerate(rows, start=1):
+        row.sources = place(number)
+    rows[1].branch = Branch(title="Щит", table=1, row=1)
+    rows[1].category = Category.EQUIPMENT  # часть остаётся у изделия, в какой бы группе ни была
+    rows[3].branch = rows[4].branch = Branch(kind="sizes", title="Труба", table=1, row=9)
+    path = export_result_xlsx(positions=rows, rejected=[], details=[], path=tmp_path / "result.xlsx")
+
+    book = openpyxl.load_workbook(path)
+    try:
+        sheet = book[SHEET_TREE]
+        lines = [
+            (sheet.cell(row, 2).value, sheet.cell(row, 5).value, sheet.row_dimensions[row].hidden)
+            for row in range(2, sheet.max_row + 1)
+        ]
+        assert lines[-6:] == [
+            ("Щит", 1, False), ("Реле", None, True), ("Болт", None, False),
+            ("Труба", 2, False), ("Труба 50", None, True), ("Труба 80", None, True),
+        ]
+        assert sheet.sheet_properties.outlinePr.summaryBelow is False
+    finally:
+        book.close()

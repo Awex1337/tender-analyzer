@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from tender.edits import Edits, delete_rows, insert_position, set_row
+from tender.edits import Edits, delete_rows, insert_position, set_row, take_apart
 from tender.schema import Category, Position
 from tender.ui.edit_store import can_undo, change_edits, save_change, select_after, undo
 from tender.ui.rows import Part, Row, format_quantity, parse_quantity
@@ -189,6 +189,36 @@ def _delete(slug: str, rows: list[Row]) -> None:
     change_edits(slug, f"удаление {number}", change)
 
 
+def _take_apart(slug: str, rows: list[Row], apart: bool) -> None:
+    """Вынести строки из состава или вернуть обратно."""
+
+    def change(positions: list[Position], edits: Edits) -> Edits:
+        _require_same(edits, rows)
+        result = take_apart(
+            edits, positions, [row.index for row in rows if row.index is not None], apart=apart
+        )
+        for row in rows:
+            if row.added_no is not None:
+                result.added[row.added_no].branch = None
+        return result
+
+    if change_edits(slug, "вынос из состава" if apart else "возврат в состав", change) and len(rows) == 1:
+        select_after((rows[0].index, rows[0].added_no))
+
+
+def _apart_button(slug: str, chosen: list[Row], stale: bool) -> None:
+    """Кнопка укрупнённого перечня: выбранные строки вынести или вернуть, если их уже вынесли."""
+    back = bool(chosen) and all(row.apart for row in chosen)
+    st.button(
+        "Вернуть в состав" if back else "Вынести из состава",
+        key="rows-apart",
+        disabled=stale or not chosen or not (back or all(row.position.branch for row in chosen)),
+        help="Строка, которая входит в изделие или стоит под общим названием, встанет в перечне отдельно.",
+        on_click=_take_apart,
+        args=(slug, chosen, not back),
+    )
+
+
 @st.dialog("Новая строка", width="medium")
 def _insert_dialog(slug: str, anchor: Row | None, above: bool, part: Part) -> None:
     """Поля новой строки; после сохранения она встаёт рядом с выбранной."""
@@ -226,7 +256,7 @@ def _insert_dialog(slug: str, anchor: Row | None, above: bool, part: Part) -> No
 
 
 def render_toolbar(
-    slug: str, chosen: list[Row], edits: Edits, *, stale: bool, part: Part = Part.SUPPLY
+    slug: str, chosen: list[Row], edits: Edits, *, stale: bool, part: Part = Part.SUPPLY, folded: bool = False
 ) -> None:
     """Сколько строк выбрано и действия с ними.
 
@@ -236,6 +266,7 @@ def render_toolbar(
         edits: Сохранённые правки.
         stale: Правки относятся к прежней сборке: менять перечень пока нельзя.
         part: Открытая часть перечня: новая строка попадёт в неё.
+        folded: Перечень укрупнённый: строку можно вынести из состава.
     """
     with st.container(
         horizontal=True,
@@ -255,6 +286,8 @@ def render_toolbar(
                     _insert_dialog(slug, chosen[-1], False, part)
             elif st.button("Добавить строку", key="insert-end", disabled=stale):
                 _insert_dialog(slug, None, False, part)
+            if folded:
+                _apart_button(slug, chosen, stale)
             st.button(
                 "Удалить",
                 key="danger-rows-delete",

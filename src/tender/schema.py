@@ -86,6 +86,19 @@ class SourceRef(BaseModel):
     drawing: bool = False
 
 
+class Branch(BaseModel):
+    """Во что входит строка: изделие с составом или общее название с размерами под ним.
+
+    Место главной строки — таблица и строка того же файла, что у самой позиции; ``row`` равен 0,
+    когда изделие названо в подписи таблицы.
+    """
+
+    kind: Literal["kit", "sizes"] = "kit"
+    title: str
+    table: int | None = None
+    row: int
+
+
 class Position(BaseModel):
     """A single tender position (equipment or material)."""
 
@@ -101,6 +114,8 @@ class Position(BaseModel):
     section: str | None = None
     #: Объект (подстанция, здание), если их в тендере несколько и он ясен: см. :mod:`tender.sites`.
     site: str | None = None
+    #: Во что строка входит по документу: см. :mod:`tender.extract.branches`.
+    branch: Branch | None = None
     customer_supplied: bool = False
     note: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)

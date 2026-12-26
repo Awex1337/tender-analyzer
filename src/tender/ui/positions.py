@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,7 @@ from tender.problems import Problems, find_problems
 from tender.review import check_reasons, first_source, name_with_mark, needs_check, note_text, site_text, source_files, source_place, unit_or_dash
 from tender.safe_store import check_ready
 from tender.schema import SUPPLY_CATEGORIES, Position
+from tender.ui.branches import TreeRow, closed_all, fold_labels, open_all, opened_keys, toggle_clicked, tree_rows
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
 from tender.ui.edit_store import bump, update_journal
 from tender.ui.extra import rejected_rows
@@ -53,6 +55,7 @@ __all__ = ["render", "styled", "table_frame"]
 # ноутбука без прокрутки вправо, после него — сведения, видные при прокрутке.
 COLUMNS: tuple[str, ...] = (
     "Наименование",
+    "Состав",
     "Марка",
     "Кол-во",
     "Ед.",
@@ -71,6 +74,7 @@ COLUMNS: tuple[str, ...] = (
 # Ширина столбцов в точках.
 _WIDTHS: dict[str, int] = {
     "Наименование": 240,
+    "Состав": 110,
     "Марка": 95,
     "Кол-во": 70,
     "Ед.": 55,
@@ -89,6 +93,22 @@ _HIDDEN: dict[Part, tuple[str, ...]] = {
     Part.WORKS: ("Категория",),
     Part.MACHINES: ("Категория", "Группа"),
 }
+
+# Вид перечня: каждая строка отдельно или состав изделий свёрнут.
+_DETAILED = "Подробный"
+_FOLDED = "Укрупнённый"
+
+_FOLDED_TEXT = (
+    "Свёрнуто то, что по документам входит в изделие, и размеры под общим названием. "
+    "Ничего не удалено: нажмите «+» в столбце «Состав», чтобы увидеть строки."
+)
+_NO_BRANCHES_TEXT = (
+    "Сворачивать нечего: в документах не указано, что во что входит. "
+    "Если тендер обработан прежней версией программы, обработайте его заново."
+)
+
+# Отступ вложенной строки и заголовок, под которым стоят строки: самой позиции в перечне нет.
+_INSIDE = "\u2003↳ "
 
 # Как называется столбец «Группа» в части перечня.
 _GROUP_LABELS = {Part.SUPPLY: "Группа", Part.WORKS: "Вид работ", Part.MACHINES: "Группа"}
@@ -153,12 +173,18 @@ def _places(rows: list[Row]) -> list[Place | None]:
     return [first_place(row.position, name_with_mark(row.position)) for row in rows]
 
 
-def table_frame(rows: list[Row], tech: TechFiles = TechFiles()) -> pd.DataFrame:
-    """Таблица перечня из строк главного экрана; пропуски заменяются пустой строкой."""
-    return pd.DataFrame(
+def table_frame(
+    rows: list[Row], tech: TechFiles = TechFiles(), tree: list[TreeRow] | None = None
+) -> pd.DataFrame:
+    """Таблица перечня из строк главного экрана; пропуски заменяются пустой строкой.
+
+    ``tree`` — место тех же строк в дереве, когда перечень укрупнённый.
+    """
+    frame = pd.DataFrame(
         [
             (
                 row.position.name,
+                "",
                 row.position.mark or "",
                 format_quantity(row.position.quantity),
                 unit_or_dash(row.position),
@@ -177,6 +203,19 @@ def table_frame(rows: list[Row], tech: TechFiles = TechFiles()) -> pd.DataFrame:
         ],
         columns=list(COLUMNS),
     )
+    if tree is None:
+        return frame
+    frame["Состав"] = fold_labels(tree)
+    for number, item in enumerate(tree):
+        if item.fold.inside:
+            frame.loc[number, "Наименование"] = _INSIDE + item.row.position.name
+        if item.fold.heading:
+            frame.loc[number, ["Ед.", "Откуда", "Проверить", "Правка"]] = ""
+        if item.fold.checks:
+            own = frame.loc[number, "Проверить"]
+            inner = f"{'в' if own else 'В'} составе: {item.fold.checks}"
+            frame.loc[number, "Проверить"] = "; ".join(filter(None, (own, inner)))
+    return frame
 
 
 def styled(frame: pd.DataFrame, rows: list[Row], opened: int | None = None) -> pd.Styler:
@@ -448,8 +487,33 @@ def _remember(row: Row) -> None:
     )
 
 
-def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles, sites: bool) -> list[Row]:
-    """Таблица отобранных строк; возвращает выбранные. ``sites`` — в тендере несколько объектов."""
+def _fold_column(slug: str, table_no: int, tree: list[TreeRow]) -> object:
+    """Столбец с кнопкой, которая раскрывает и сворачивает ветку.
+
+    Таблица остаётся та же, иначе она прокрутилась бы к началу. Номера строк при этом
+    сдвигаются, поэтому прежний выбор снимается.
+    """
+    key = f"positions-fold-{table_no}"
+
+    def clicked() -> None:
+        toggle_clicked(slug, key, tree)
+        st.session_state[f"positions-{table_no}"] = {"selection": {"rows": [], "columns": [], "cells": []}}
+
+    return st.column_config.ButtonColumn("Состав", width=_WIDTHS["Состав"], type="tertiary", key=key, on_click=clicked)
+
+
+def _table(
+    slug: str,
+    visible: list[Row],
+    part: Part,
+    tech: TechFiles,
+    sites: bool,
+    tree: list[TreeRow] | None = None,
+) -> list[Row]:
+    """Таблица отобранных строк; возвращает выбранные.
+
+    ``sites`` — в тендере несколько объектов, ``tree`` — место строк в укрупнённом перечне.
+    """
     table_no = st.session_state.get("table-no", 0)
     if f"positions-{table_no}" not in st.session_state:
         # Таблица создаётся заново: на экран вернулись. Открыть ту же строку, что была.
@@ -462,11 +526,13 @@ def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles, sites: bo
     selection = state["selection"]
     clicked = _clicked(selection, table_no)
     hidden = {*_HIDDEN[part], *(() if tech.found else ("Откуда",)), *(() if sites else ("Объект",))}
+    if tree is None:
+        hidden.add("Состав")
     opener = open_column(
         slug, f"positions-open-{table_no}", _places(visible), lambda number: _remember(visible[number])
     )
     st.dataframe(
-        styled(table_frame(visible, tech), visible, clicked),
+        styled(table_frame(visible, tech, tree), visible, clicked),
         key=f"positions-{table_no}",
         hide_index=True,
         on_select="rerun",
@@ -478,6 +544,8 @@ def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles, sites: bo
         column_config={
             name: opener
             if name == "Документ"
+            else _fold_column(slug, table_no, tree)
+            if name == "Состав" and tree is not None
             else st.column_config.TextColumn(
                 _GROUP_LABELS[part] if name == "Группа" else name,
                 width=_WIDTHS.get(name), alignment="right" if name == "Кол-во" else None
@@ -486,12 +554,48 @@ def _table(slug: str, visible: list[Row], part: Part, tech: TechFiles, sites: bo
         },
     )
     numbers = sorted(selection["rows"]) or ([] if clicked is None else [clicked])
-    chosen = [visible[number] for number in numbers if number < len(visible)]
+    chosen = [
+        visible[number]
+        for number in numbers
+        if number < len(visible) and not (tree and tree[number].fold.heading)
+    ]
     if len(chosen) == 1:
         _remember(chosen[0])
     else:
         st.session_state.pop("table-last", None)
     return chosen
+
+
+def _tree(slug: str, rows: list[Row], visible: list[Row]) -> list[TreeRow] | None:
+    """Выбор вида перечня; строки укрупнённого или ``None``, если выбран подробный."""
+    with st.container(horizontal=True, vertical_alignment="center", key="positions-view"):
+        view = st.segmented_control(
+            "Вид перечня",
+            [_DETAILED, _FOLDED],
+            default=_DETAILED,
+            required=True,
+            key="positions-view-kind",
+            label_visibility="collapsed",
+            on_change=bump,
+            persist_state="session",
+        )
+        if view != _FOLDED:
+            return None
+        tree, keys = tree_rows(rows, visible, opened_keys(slug))
+        opened = opened_keys(slug) & keys
+
+        def change(action: Callable[..., None], *args: object) -> None:
+            action(slug, *args)
+            bump()
+
+        st.button("Раскрыть все", key="branches-open", disabled=opened == keys, on_click=change, args=(open_all, keys))
+        st.button("Свернуть все", key="branches-close", disabled=not opened, on_click=change, args=(closed_all,))
+    if keys:
+        inside = sum(item.fold.parts for item in tree if item.fold.key is not None)
+        muted(f"{_FOLDED_TEXT} Веток {len(keys)}, строк в них {inside}.")
+    else:
+        muted(_NO_BRANCHES_TEXT)
+    return tree
 
 
 def _details(slug: str, row: Row, stale: bool) -> None:
@@ -557,14 +661,16 @@ def render(slug: str | None) -> None:
     visible = _filters(slug, rows, part, tech)
     if rows and len(visible) < len(rows):
         muted(f"Показано строк: {len(visible)} из {len(rows)}.")
+    tree = _tree(slug, rows, visible) if part is Part.SUPPLY and rows else None
+    listed = visible if tree is None else [item.row for item in tree]
     # Действия стоят над таблицей, а выбранные строки известны только после неё.
     toolbar = st.container()
     chosen: list[Row] = []
-    if visible:
-        chosen = _table(slug, visible, part, tech, sites)
+    if listed:
+        chosen = _table(slug, listed, part, tech, sites, tree)
     else:
         st.info("Нет строк по этим условиям." if rows else _EMPTY_TEXTS[part])
     with toolbar:
-        render_toolbar(slug, chosen, edits, stale=stale, part=part)
+        render_toolbar(slug, chosen, edits, stale=stale, part=part, folded=tree is not None)
     if len(chosen) == 1:
         _details(slug, chosen[0], stale)

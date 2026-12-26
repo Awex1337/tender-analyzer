@@ -10,13 +10,14 @@ from streamlit.testing.v1 import AppTest
 
 import tender.ui
 from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory
-from tender.schema import Category, Position, PositionList, SourceRef, save_positions
+from tender.schema import Branch, Category, Position, PositionList, SourceRef, save_positions
 
 _SLUG = "test"
 
 # Ожидаемый порядок столбцов таблицы перечня.
 COLUMNS: tuple[str, ...] = (
     "Наименование",
+    "Состав",
     "Марка",
     "Кол-во",
     "Ед.",
@@ -346,3 +347,82 @@ def test_row_moves_to_other_part_by_category(app: tuple[AppTest, Path]) -> None:
     shown = build_rows(positions, edits)
     assert [row.index for row in part_rows(shown, Part.WORKS)] == []
     assert 4 in [row.index for row in part_rows(shown, Part.SUPPLY)]
+
+
+def _with_kit(work: Path) -> None:
+    """Перечень с изделием из двух частей и двумя размерами под общим названием."""
+    kit = Branch(title="Шкаф управления", table=1, row=1)
+    pipe = Branch(kind="sizes", title="Труба", table=1, row=5)
+
+    def row(name: str, number: int, **kwargs: object) -> Position:
+        source = SourceRef(file="spec.docx", table=1, row=number)
+        return Position(name=name, quantity=1.0, unit="шт", category=Category.EQUIPMENT, sources=[source], **kwargs)
+
+    rows = [
+        row("Шкаф управления", 1),
+        row("Реле", 2, branch=kit),
+        row("Автомат", 3, branch=kit),
+        row("Насос", 4),
+        row("Труба 50", 6, branch=pipe),
+        row("Труба 80", 7, branch=pipe),
+    ]
+    save_positions(work / "result.json", PositionList(tender=_SLUG, origin="pipeline", positions=rows))
+
+
+def _folded(at: AppTest) -> AppTest:
+    at.run()
+    at.button_group(key="positions-view-kind").set_value("Укрупнённый").run()
+    assert not at.exception
+    return at
+
+
+def test_folded_list_opens_and_closes(app: tuple[AppTest, Path]) -> None:
+    """Подробный перечень прежний, в укрупнённом части спрятаны и открываются одной кнопкой."""
+    at, work = app
+    _with_kit(work)
+    at.run()
+    assert len(_shown(at)) == 6
+    _folded(at)
+    assert _shown(at) == ["Шкаф управления", "Насос", "Труба"]
+    assert at.dataframe[0].value["Состав"].tolist() == ["+ 2 части", "", "+ 2 размера"]
+    at.button(key="branches-open").click().run()
+    assert [name.strip("\u2003↳ ") for name in _shown(at)] == [
+        "Шкаф управления", "Реле", "Автомат", "Насос", "Труба", "Труба 50", "Труба 80",
+    ]
+    at.button(key="branches-close").click().run()
+    assert not at.exception
+    assert len(_shown(at)) == 3
+
+
+def test_search_finds_hidden_part(app: tuple[AppTest, Path]) -> None:
+    """Часть находится поиском и в свёрнутой ветке, вместе со своим изделием."""
+    at, work = app
+    _with_kit(work)
+    _folded(at)
+    next(item for item in at.text_input if item.key == "filter-text").set_value("Реле").run()
+    assert [name.strip("\u2003↳ ") for name in _shown(at)] == ["Шкаф управления", "Реле"]
+
+
+def test_part_is_taken_out_and_returned(app: tuple[AppTest, Path]) -> None:
+    from tender.edits import open_edits
+
+    at, work = app
+    _with_kit(work)
+    _folded(at)
+    at.button(key="branches-open").click().run()
+
+    def choose(number: int) -> None:
+        key = f"positions-{at.session_state['table-no']}"
+        at.session_state[key] = {"selection": {"rows": [number], "columns": [], "cells": []}}
+        at.run()
+
+    choose(1)
+    at.button(key="rows-apart").click().run()
+    assert not at.exception
+    assert [row.apart for row in open_edits(work)[1].rows] == [True]
+    assert "Реле" in _shown(at)
+    choose(_shown(at).index("Реле"))
+    assert at.button(key="rows-apart").label == "Вернуть в состав"
+    at.button(key="rows-apart").click().run()
+    assert open_edits(work)[1].rows == []
+    assert "Реле" not in _shown(at)

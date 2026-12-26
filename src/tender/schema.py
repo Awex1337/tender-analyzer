@@ -114,8 +114,6 @@ class Position(BaseModel):
     section: str | None = None
     #: Объект (подстанция, здание), если их в тендере несколько и он ясен: см. :mod:`tender.sites`.
     site: str | None = None
-    #: Во что строка входит по документу: см. :mod:`tender.extract.branches`.
-    branch: Branch | None = None
     customer_supplied: bool = False
     note: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)
@@ -123,6 +121,8 @@ class Position(BaseModel):
     qty_conflict: bool = False
     quantity_by_source: dict[str, str] = Field(default_factory=dict)
     flags: list[Flag] = Field(default_factory=list)
+    #: Во что строка входит по документу: см. :mod:`tender.extract.branches`.
+    branch: Branch | None = None
 
     @field_validator("flags")
     @classmethod

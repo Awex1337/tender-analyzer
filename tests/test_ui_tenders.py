@@ -10,6 +10,7 @@ import tender.ui
 from streamlit.testing.v1 import AppTest
 
 from tender.jobs.queue import JobStatus, State
+from tender.trash import delete_tender, list_trash
 from tender.ui.tenders import tender_state
 from tender.workspace import TenderInfo
 
@@ -153,6 +154,29 @@ def test_delete_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     next(b for b in at.button if (b.key or "").startswith("restore-")).click().run()
     assert not at.exception
     assert (tmp_path / "tenders" / "a" / "raw").is_dir()
+
+
+def test_empty_trash_asks_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Корзина очищается только после подтверждения; у пустой кнопки нет."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    make_tender(tmp_path, "a", "Тендер А")
+    make_tender(tmp_path, "b", "Тендер Б")
+    at = run_app()
+    assert "danger-empty-trash" not in [b.key for b in at.button]
+    delete_tender("a")
+
+    at = run_app()
+    at.button(key="danger-empty-trash").click().run()
+    assert "Тендер А" in shown_text(at)
+    at.button(key="empty-cancel").click().run()
+    assert len(list_trash()) == 1
+
+    at.button(key="danger-empty-trash").click().run()
+    at.button(key="empty-confirm").click().run()
+    assert not at.exception
+    assert list_trash() == []
+    assert (tmp_path / "tenders" / "b" / "raw").is_dir()
+    assert "danger-empty-trash" not in [b.key for b in run_app().button]
 
 
 def test_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

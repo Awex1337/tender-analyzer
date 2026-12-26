@@ -159,6 +159,14 @@ def latest_processing(slug: str) -> JobStatus | None:
     return found
 
 
+def forget_jobs(slug: str) -> None:
+    """Стереть законченные задачи тендера, чтобы его имя можно было занять заново."""
+    for status in list_statuses():
+        if status.slug == slug and not status.active:
+            for ending in ("job.json", "stop", "status.json"):
+                (queue_dir() / f"{status.id}.{ending}").unlink(missing_ok=True)
+
+
 def stop_and_wait(slug: str, timeout: float = 20.0, poll: float = 0.25) -> None:
     """Остановить задачу тендера и дождаться, пока она освободит его файлы.
 

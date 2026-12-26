@@ -7,7 +7,7 @@ import html
 import streamlit as st
 
 from tender.tender_files import raw_files
-from tender.trash import delete_tender, edit_count, list_trash, restore_tender
+from tender.trash import TrashItem, delete_tender, edit_count, empty_trash, list_trash, restore_tender
 from tender.ui.rows import matches
 from tender.ui.search import search_box
 from tender.ui.state import DOCUMENTS, POSITIONS, PROCESSING, go, open_draft, set_error
@@ -101,6 +101,28 @@ def _delete_dialog(info: TenderInfo) -> None:
         st.rerun()
 
 
+@st.dialog("Очистить корзину?")
+def _empty_dialog(items: list[TrashItem]) -> None:
+    """Показать, что будет стёрто, и стереть ровно это."""
+    count = count_text(len(items), "тендер", "тендера", "тендеров")
+    st.write(f"Будет стёрто навсегда: {count}, вместе с документами, перечнем, правками и книгой.")
+    names = "".join(f"<li>{html.escape(item.title)}</li>" for item in items)
+    st.html(f'<ul class="ta-file">{names}</ul>')
+    st.write("**Вернуть их будет нельзя.** Тендеры из списка выше корзины не изменятся.")
+    with st.container(horizontal=True):
+        confirmed = st.button("Стереть навсегда", type="primary", key="empty-confirm")
+        if st.button("Отмена", key="empty-cancel"):
+            st.rerun()
+    if confirmed:
+        try:
+            with st.spinner("Стираю…"):
+                empty_trash([item.name for item in items])
+        except (ValueError, OSError) as error:
+            st.error(str(error))
+            return
+        st.rerun()
+
+
 def _cell(column: st.delta_generator.DeltaGenerator, title: str, below: str = "") -> None:
     """Название и строка сведений под ним."""
     column.html(
@@ -139,9 +161,14 @@ def _table(infos: list[TenderInfo]) -> None:
 
 
 def _trash() -> None:
-    """Корзина: удалённые тендеры и кнопка возврата."""
-    st.subheader("Корзина")
+    """Корзина: удалённые тендеры, возврат и очистка."""
     items = list_trash()
+    with st.container(
+        horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
+    ):
+        st.subheader("Корзина", width="content")
+        if items and st.button("Очистить корзину", key="danger-empty-trash", type="tertiary"):
+            _empty_dialog(items)
     if not items:
         muted("Пусто. Удалённые тендеры появятся здесь, их можно вернуть вместе с документами и правками.")
         return

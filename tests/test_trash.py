@@ -17,7 +17,7 @@ from tender.jobs.queue import (
     submit,
     write_status,
 )
-from tender.trash import delete_tender, list_trash, restore_tender
+from tender.trash import delete_tender, empty_trash, list_trash, restore_tender
 from tender.workspace import create_tender, list_tenders
 
 
@@ -127,3 +127,55 @@ def test_latest_processing_skips_checks(slug: str) -> None:
     write_status(JobStatus(id="2", slug=slug, state="done", steps=["ingest"]))
     found = latest_processing(slug)
     assert found is not None and found.id == "1"
+
+
+def test_empty_trash_erases_only_named(slug: str) -> None:
+    """Стираются только названные тендеры корзины, действующие не тронуты."""
+    late = create_tender("Поздний", [("а.txt", io.BytesIO(b"1"))])
+    alive = create_tender("Живой", [("а.txt", io.BytesIO(b"1"))])
+    delete_tender(slug)
+    names = [item.name for item in list_trash()]
+    delete_tender(late)
+    empty_trash([*names, "../tenders", alive])
+    assert [item.slug for item in list_trash()] == [late]
+    assert [info.slug for info in list_tenders()] == [alive]
+
+
+def test_empty_trash_does_not_follow_links(slug: str, tmp_path: Path) -> None:
+    """Ссылка внутри тендера стирается, а файлы, на которые она ведёт, нет."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "важное.txt").write_text("1", encoding="utf-8")
+    (gold_dir().parent / "tenders" / slug / "raw" / "ссылка").symlink_to(outside)
+    delete_tender(slug)
+    empty_trash([item.name for item in list_trash()])
+    assert list_trash() == []
+    assert (outside / "важное.txt").is_file()
+
+
+def test_erased_name_starts_clean(slug: str) -> None:
+    """Новый тендер с освободившимся именем не видит чужую обработку."""
+    job = submit(slug)
+    write_status(JobStatus(id=job.id, slug=slug, state="done"))
+    delete_tender(slug)
+    assert latest_status(slug) is not None
+    empty_trash([item.name for item in list_trash()])
+    assert create_tender("Щит", [("а.txt", io.BytesIO(b"1"))]) == slug
+    assert latest_status(slug) is None
+
+
+def test_failed_erase_stays_in_trash(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не стёрлось: тендер назван в ошибке и остаётся в списке, очистку можно повторить."""
+    delete_tender(slug)
+    names = [item.name for item in list_trash()]
+
+    def fail(path: Path) -> None:
+        raise PermissionError("нет прав")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("tender.trash.shutil.rmtree", fail)
+        with pytest.raises(ValueError, match="Щит"):
+            empty_trash(names)
+    assert [item.name for item in list_trash()] == names
+    empty_trash(names)
+    assert list_trash() == []

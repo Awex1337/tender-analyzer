@@ -1,4 +1,4 @@
-"""Корзина тендеров: удаление с возможностью вернуть.
+"""Корзина тендеров: удаление с возможностью вернуть, пока корзину не очистили.
 
 Удалённый тендер переезжает целиком в ``<данные>/trash/<слаг>__<время>``:
 документы с книгой, рабочая папка с перечнем и правками, эталон.
@@ -14,11 +14,18 @@ from pathlib import Path
 
 from tender.config import gold_dir, work_dir
 from tender.edits import load_edits
-from tender.jobs.queue import stop_and_wait
+from tender.jobs.queue import forget_jobs, stop_and_wait
 from tender.tender_files import raw_files
 from tender.workspace import TRASH_SEPARATOR, list_tenders, tenders_dir, trash_dir
 
-__all__ = ["TrashItem", "delete_tender", "edit_count", "list_trash", "restore_tender"]
+__all__ = [
+    "TrashItem",
+    "delete_tender",
+    "edit_count",
+    "empty_trash",
+    "list_trash",
+    "restore_tender",
+]
 
 _INFO_NAME = "info.json"
 _LEFTOVER_NAME = "leftover"
@@ -149,3 +156,46 @@ def restore_tender(name: str) -> str:
     if not any(folder.iterdir()):
         folder.rmdir()
     return item.slug
+
+
+def _erase(folder: Path) -> None:
+    """Стереть папку удалённого тендера; описание последним.
+
+    Если что-то не стёрлось, тендер остаётся в списке и очистку можно повторить.
+    """
+    for path in folder.iterdir():
+        if path.name == _INFO_NAME:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    (folder / _INFO_NAME).unlink()
+    folder.rmdir()
+
+
+def empty_trash(names: list[str]) -> None:
+    """Стереть тендеры ``names`` из корзины навсегда.
+
+    Стираются только перечисленные: тендер, который попал в корзину после
+    вопроса пользователю, остаётся. Уже возвращённые и стёртые пропускаются.
+
+    Raises:
+        ValueError: Часть тендеров стереть не удалось; остальные стёрты.
+    """
+    failed: list[str] = []
+    for item in list_trash():
+        if item.name not in names:
+            continue
+        try:
+            _erase(trash_dir() / item.name)
+        except OSError as error:
+            failed.append(f"«{item.title}»: {error}")
+            continue
+        # Имя тендера освободилось: новый не должен получить чужую обработку.
+        if not (tenders_dir() / item.slug).exists() and all(
+            other.slug != item.slug for other in list_trash()
+        ):
+            forget_jobs(item.slug)
+    if failed:
+        raise ValueError(f"Не удалось стереть: {'; '.join(failed)}")

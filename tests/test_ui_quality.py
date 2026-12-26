@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import openpyxl
 import pytest
 import tender.ui
 from streamlit.testing.v1 import AppTest
 
 from tender.bench import CSV_HEADER
+from tender.books import comparison_books
 from tender.edits import Edits, result_version, save_edits
 from tender.schema import (
     Category,
@@ -127,6 +129,47 @@ def test_no_gold_shows_info(data_dir: Path) -> None:
     at = _open_quality(_app())
     assert any(_NO_GOLD in info.value for info in at.info)
     assert "quality-run" not in [button.key for button in at.button]
+
+
+def _save_book(path: Path) -> None:
+    """Книга с листом «Мат»."""
+    book = openpyxl.Workbook()
+    book.active.title = "Мат"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    book.save(path)
+
+
+def _book_labels(at: AppTest) -> list[str]:
+    """Подписи кнопок скачивания книги."""
+    labels = [item.proto.label for item in at.get("download_button")]
+    return [label for label in labels if label != "Скачать журнал"]
+
+
+def test_book_can_be_downloaded(data_dir: Path) -> None:
+    """Книга скачивается ещё до сравнения; книга из документов рядом с ней не мешает."""
+    folder = data_dir / "tenders" / _SLUG
+    _save_book(folder / "книга.xlsx")
+    _save_book(folder / "raw" / "другая.xlsx")
+    assert _book_labels(_open_quality(_app())) == ["Скачать книгу «Расчет»"]
+    assert comparison_books(_SLUG) == [folder / "книга.xlsx"]
+
+
+def test_book_from_documents_and_several_books(data_dir: Path) -> None:
+    """Рядом книги нет: берётся из документов. Две книги подписаны именами."""
+    folder = data_dir / "tenders" / _SLUG
+    _save_book(folder / "raw" / "из пакета.xlsx")
+    assert comparison_books(_SLUG) == [folder / "raw" / "из пакета.xlsx"]
+    _save_book(folder / "а.xlsx")
+    _save_book(folder / "б.xlsx")
+    assert _book_labels(_open_quality(_app())) == ["Скачать «а.xlsx»", "Скачать «б.xlsx»"]
+
+
+def test_missing_book_file_is_explained(data_dir: Path) -> None:
+    """Файла книги нет: сравнение работает, об этом сказано."""
+    at = _open_quality(_app())
+    assert _book_labels(at) == []
+    assert "Файла книги в программе нет" in html_text(at)
+    assert at.button(key="quality-run")
 
 
 def test_run_shows_metrics(data_dir: Path) -> None:

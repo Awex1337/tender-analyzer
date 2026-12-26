@@ -15,7 +15,7 @@ from tender.ingest.names import is_service_path
 from tender.ingest.textinfo import is_answer_book
 from tender.workspace import tenders_dir
 
-__all__ = ["check_book", "find_books", "is_book", "old_books"]
+__all__ = ["check_book", "comparison_books", "find_books", "is_book", "old_books"]
 
 # Старый формат книги: рядом с ``raw`` программа его не конвертирует.
 _OLD_BOOK_EXT = ".xls"
@@ -78,6 +78,16 @@ def find_books(slug: str) -> list[Path]:
             seen.add(digest)
             result.append(path)
     return result
+
+
+def comparison_books(slug: str) -> list[Path]:
+    """Файлы книги, с которой сверяется тендер.
+
+    Программа хранит книгу рядом с ``raw``. Если там её нет, книгу могли взять
+    для сверки из документов тендера, тогда возвращаются найденные в них.
+    """
+    beside = [path for path in _files(tenders_dir() / slug, recursive=False) if is_book(path)]
+    return beside or find_books(slug)
 
 
 def old_books(slug: str) -> list[Path]:

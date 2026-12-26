@@ -18,7 +18,7 @@ from tender.ui.places import Place
 from tender.ui.source_view import show_fragment
 from tender.ui.style import muted
 
-__all__ = ["file_button", "view_place"]
+__all__ = ["download_file", "file_button", "view_place"]
 
 # Ширина картинки страницы: на листе А1 ещё читается основная надпись.
 _SHEET_WIDTH = 2400
@@ -32,10 +32,10 @@ def _sheet(path: str, mtime: float, page: int) -> bytes:
     return pdf_sheet(Path(path), page, _SHEET_WIDTH)
 
 
-def _download(path: Path, key: str, *, link: bool) -> None:
+def download_file(path: Path, key: str, *, label: str = "Скачать", link: bool = False) -> None:
     """Кнопка скачивания; файл читается с диска только после нажатия."""
     st.download_button(
-        "Скачать",
+        label,
         path.read_bytes,
         file_name=path.name,
         mime="application/octet-stream",
@@ -56,7 +56,7 @@ def _pages(path: Path) -> None:
         total = pdf_page_count(path)
     except Exception as error:
         st.warning(f"Не удалось показать файл, скачайте его: {error}")
-        _download(path, "file-download", link=False)
+        download_file(path, "file-download")
         return
     # Файл могли заменить более коротким: такой страницы в нём уже нет.
     page = min(st.session_state.get(_PAGE_KEY, 1), total)
@@ -67,7 +67,7 @@ def _pages(path: Path) -> None:
             f"Страница из {total}", min_value=1, max_value=total, key=_PAGE_KEY, width=160
         )
         st.button("Вперёд", key="file-next", disabled=page >= total, on_click=_turn, args=(1, total))
-        _download(path, "file-download", link=False)
+        download_file(path, "file-download")
     try:
         st.image(_sheet(str(path), path.stat().st_mtime, page), width=_SHEET_WIDTH)
     except Exception as error:
@@ -101,7 +101,7 @@ def _view_place(path: Path, place: Place) -> None:
     else:
         if not shown:
             muted("Здесь виден только текст строки. Чтобы посмотреть вокруг, скачайте файл.")
-    _download(path, "file-download", link=False)
+    download_file(path, "file-download")
 
 
 def view_place(slug: str, place: Place) -> None:
@@ -126,7 +126,7 @@ def file_button(slug: str, file: str, ident: str) -> None:
     if path is None:
         st.button("Нет файла", key=key, type="tertiary", disabled=True)
     elif path.suffix.lower() != ".pdf":
-        _download(path, key, link=True)
+        download_file(path, key, link=True)
     elif st.button("Открыть", key=key, type="tertiary"):
         st.session_state.pop(_PAGE_KEY, None)
         _view(path)

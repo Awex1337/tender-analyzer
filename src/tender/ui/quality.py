@@ -17,6 +17,7 @@ from pathlib import Path
 import streamlit as st
 
 from tender.bench import CSV_HEADER, BenchRow, read_bench_rows
+from tender.books import comparison_books
 from tender.config import gold_dir, work_dir
 from tender.edited_export import FEEDBACK_NAME, feedback_text, write_feedback
 from tender.edits import final_positions, open_edits
@@ -26,6 +27,7 @@ from tender.hints import Hint, find_hints
 from tender.origin import TechFiles, load_tech_files, position_origin
 from tender.review import first_source, name_with_mark, source_files, source_place, unit_or_dash
 from tender.schema import Position, PositionList, load_positions
+from tender.ui.file_view import download_file
 from tender.ui.places import first_place, open_column, open_labels
 from tender.ui.rows import format_quantity, in_file, matches, matches_position
 from tender.ui.search import file_box, search_box
@@ -452,11 +454,30 @@ def _developer(slug: str) -> None:
             )
 
 
+@st.cache_data(max_entries=50, show_spinner=False)
+def _books(slug: str, gold_mtime: int) -> list[Path]:
+    """Файлы книги; ``gold_mtime`` в ключе кэша, чтобы заметить замену книги."""
+    return comparison_books(slug)
+
+
+def _book_buttons(slug: str) -> None:
+    """Скачать книгу исходным файлом; если их несколько, кнопки названы по файлам."""
+    gold = gold_dir() / f"{slug}{_GOLD_SUFFIX}"
+    books = [path for path in _books(slug, gold.stat().st_mtime_ns) if path.is_file()]
+    if not books:
+        muted("Файла книги в программе нет, сохранились только её строки.")
+    for number, path in enumerate(books):
+        label = "Скачать книгу «Расчет»" if len(books) == 1 else f"Скачать «{path.name}»"
+        download_file(path, f"book-download-{number}", label=label)
+
+
 def _comparison(slug: str, place: st.delta_generator.DeltaGenerator) -> None:
     """Кнопка сравнения в ``place`` и его результат."""
     if not (gold_dir() / f"{slug}{_GOLD_SUFFIX}").is_file():
         st.info("Книга «Расчет» к тендеру не добавлена, сравнить не с чем. Её можно добавить на экране «Документы».")
         return
+    with place:
+        _book_buttons(slug)
     try:
         _, edits, _ = open_edits(work_dir(slug))
     except (ValueError, OSError) as error:

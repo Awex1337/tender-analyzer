@@ -511,10 +511,10 @@ def run_extract(
         summary.per_doc[doc.path] = len(doc_positions)
         summary.report.append(f"{doc.path}: {len(doc_positions)} позиций")
 
-    files = {row.file for row in [*works, *machines]}
-    files |= {source.file for position in [*positions, *dismantled] for source in position.sources}
-    heads = {file: _head(files_dir / file) for file in sorted(files)}
-    assign_sites([*positions, *works, *machines, *dismantled], heads)
+    # Объекты бывают названы только в файле без таблиц, например в техническом задании.
+    texts = [doc.path for doc in inventory.documents if doc.doc_type is not DocType.ANSWER_BOOK]
+    heads = {file: _head(files_dir / file) for file in texts}
+    summary.warnings.extend(assign_sites([*positions, *works, *machines, *dismantled], heads))
 
     summary.positions = len(positions)
     summary.works = len(works)

@@ -43,6 +43,7 @@ class HardCell(BaseModel):
     table: int | None = None
     section: str | None = None
     site: str | None = None
+    site_written: str | None = None
     work_name: str | None = None
     row: int | None = None
 
@@ -62,6 +63,7 @@ class WorkItem(BaseModel):
     sheet: str | None = None
     section: str | None = None
     site: str | None = None
+    site_written: str | None = None
     row: int | None = None
     page: int | None = None
     table: int | None = None
@@ -88,6 +90,7 @@ class MachineItem(BaseModel):
     row: int | None = None
     snippet: str | None = None
     site: str | None = None
+    site_written: str | None = None
 
 
 class LeftRow(BaseModel):

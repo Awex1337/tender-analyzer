@@ -12,6 +12,7 @@ from tender.config import work_dir
 from tender.extract.base import MachineItem, WorkItem
 from tender.extract.docx_tables import extract as extract_docx
 from tender.extract.pdf_spec import TableContext, table_positions
+from tender.extract.run import run_extract
 from tender.full_list import State, load_full_rows
 from tender.ingest.inventory import DocumentRecord
 from tender.ingest.pipeline import build_inventory
@@ -323,3 +324,114 @@ def test_estimate_of_another_site_is_not_a_repeat(tmp_path: Path, monkeypatch: p
     _, result = _assemble(tmp_path, monkeypatch, [_row(name="Насос")], works)
     found = {p.sources[0].file: "maybe_repeat" in p.flags for p in result if p.category is Category.WORK}
     assert found == {"1.pdf": False, "2.xlsx": False, "3.xlsx": True}
+
+
+def _captions(*texts: str) -> list[str | None]:
+    """Объекты таблиц с такими подписями в тендере, где есть и посторонняя подстанция."""
+    return _sites(*(_row(section=text, table=number) for number, text in enumerate((*texts, _B))))[:-1]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("ПС 110 кВ Полевая 1", "ПС 110 кВ Полевая 2"),
+        ("ПС Полевая №1", "ПС Полевая № 2"),
+        ("ПС Полевая I", "ПС Полевая II"),
+        ("ПС Сосновый бор", "ПС Сосновый лог"),
+        ("ПС «Красная горка»", "ПС «Красная поляна»"),
+        ("ПС Восточный", "ПС Восточная"),
+    ],
+)
+def test_alike_names_are_different_sites(first: str, second: str) -> None:
+    sites = _captions(first, second)
+    assert sites == [first, second]
+    assert differ(*sites)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("ПС Полевая №1", "подстанции Полевой 1"),
+        ("ПС Полевая 1 этап", "ПС Полевая 2 этап"),
+        ("ПС Полевая 10 кВ", "ПС Полевая 35 кВ"),
+        ("ПС Сосновый бор", "подстанции Соснового бора"),
+        ("ПС СОСНОВЫЙ БОР", "ПС Сосновый бор спецификация"),
+        ("ПС Восточная", "подстанции Восточной"),
+        ("ПС Восточный", "подстанции Восточного"),
+        ("ПС Восточный шкаф управления", "ПС Восточный подлежит реконструкции"),
+        ("ПС 220/110 кВ Полевая", "ПС 110 кВ Полевая"),
+    ],
+)
+def test_one_site_written_differently(first: str, second: str) -> None:
+    rows = [_row(section=first), _row(section=second), _row(section=_B)]
+    assert assign_sites(rows, {}) == []
+    assert rows[0].site == rows[1].site is not None
+    assert rows[0].site_written is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("ПС Полевая", "ПС Полевая 1"),
+        ("ПС Полевая", "ПС Полевая Новая"),
+        ("ПС Красная горка", "ПС Красная поляна"),
+        ("ПС 110 кВ Полевая", "ПС 220 кВ Полевая"),
+    ],
+)
+def test_unsure_names_are_one_site_with_warning(first: str, second: str) -> None:
+    rows = [_row(section=first), _row(section=second), _row(section=_B)]
+    warnings = assign_sites(rows, {})
+    assert rows[0].site == rows[1].site
+    assert [row.site_written for row in rows] == [first, second, None]
+    assert len(warnings) == 1
+    assert first in warnings[0] and second in warnings[0]
+
+
+def test_names_listed_in_one_line_are_different() -> None:
+    """В одной строке перечислены оба: значит, это два объекта, и папки их различают."""
+    pairs = (("Полевая", "Полевая Новая"), ("Красная горка", "Красная поляна"), ("Полевая 1", "Полевая 2"))
+    for first, second in pairs:
+        rows = [_row(file=f"{first}/1.pdf"), _row(file=f"{second}/1.pdf")]
+        assert assign_sites(rows, {"тз.docx": f"Реконструкция ПС {first} и ПС {second}"}) == []
+        assert [row.site for row in rows] == [f"ПС {first}", f"ПС {second}"]
+
+
+def test_plain_name_next_to_numbered_is_unclear() -> None:
+    assert _captions("ПС Полевая 1", "ПС Полевая 2", "ПС Полевая") == ["ПС Полевая 1", "ПС Полевая 2", None]
+
+
+def test_numbers_of_files_only_warn() -> None:
+    """Номер в имени файла бывает порядковым: объект один, но о номерах сказано."""
+    rows = [_row(file="Спецификация ПС Полевая 1.pdf"), _row(file="Спецификация ПС Полевая 2.pdf")]
+    assert len(assign_sites(rows, {})) == 1
+    assert [row.site for row in rows] == [None, None]
+
+
+def test_unsure_join_is_explained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """В тендере один объект, но записан по-разному: склеенная строка говорит об этом."""
+    rows = [_row(file="Спец ПС Полевая 1.pdf", page=1), _row(file="Спец ПС Полевая 2.pdf", page=1)]
+    folder, result = _assemble(tmp_path, monkeypatch, rows)
+    assert len(result) == 1
+    joined = [row.reason for row in load_full_rows(folder) if row.state is State.JOINED]
+    assert len(joined) == 1
+    assert "«ПС Полевая 1»" in joined[0] and "«ПС Полевая 2»" in joined[0]
+
+
+def test_sites_named_only_in_file_without_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Подстанции названы в техническом задании без таблиц, а папки — только именами."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    raw = tmp_path / "raw"
+    for number, name in enumerate(("Полевая", "Овражная")):
+        document = Document()
+        document.add_paragraph("Спецификация оборудования")
+        _fill(document, [_HEADER, _CABLE, ("2", f"Шкаф ШУ-{number}", "шт", "1")])
+        (raw / name).mkdir(parents=True)
+        document.save(raw / name / "Спецификация.docx")
+    task = Document()
+    task.add_paragraph("Техническое задание. Реконструкция ПС 110 кВ Полевая и ПС 110 кВ Овражная")
+    task.save(raw / "Техническое задание.docx")
+    build_inventory(raw, work_dir("t"), "t")
+    run_extract("t", None)
+    run_assemble("t")
+    cables = [p for p in load_positions(work_dir("t") / "result.json").positions if p.name.startswith("Кабель")]
+    assert sorted(p.site or "" for p in cables) == ["ПС 110 кВ Овражная", "ПС 110 кВ Полевая"]

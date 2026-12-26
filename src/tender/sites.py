@@ -6,16 +6,20 @@
 названий нет: названием считается то, что стоит после слова «ПС», «подстанция», «корпус».
 
 Если в тендере один объект или объект строки неясен, поле остаётся пустым.
+
+Похожие названия («Полевая 1» и «Полевая 2», «Восточный» и «Восточная») считаются разными
+объектами, только если документы сами их различают: перечисляют в одной строке или
+пишут в разделах таблиц и папках. Иначе объект один, а о разной записи программа предупреждает.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from itertools import groupby
+from itertools import groupby, product
 from pathlib import PurePosixPath
 from typing import Protocol
 
@@ -28,6 +32,7 @@ class Row(Protocol):
     """Строка документа: позиция, работа или машина."""
 
     site: str | None
+    site_written: str | None
 
 
 #: Виды объектов. Подстанция и здание на ней друг другу не противоречат.
@@ -35,7 +40,7 @@ _STATION = "подстанция"
 _POINT = "пункт"
 
 #: Напряжение между словом «ПС» и названием: «220 кВ», «110/35/10 кВ».
-_VOLTAGE = r"(?:\d{1,3}(?:[.,]\d+)?(?:\s*[/–-]\s*\d{1,3}(?:[.,]\d+)?)*\s*(?:к[Вв]|КВ)?\s*)?"
+_VOLTAGE = r"(?P<volts>\d{1,3}(?:[.,]\d+)?(?:\s*[/–-]\s*\d{1,3}(?:[.,]\d+)?)*\s*(?:к[Вв]|КВ)?\s*)?"
 _WORD = r"[А-ЯЁ][А-Яа-яЁё]+(?:-[А-ЯЁ][А-Яа-яЁё]+)*"
 _NAME = rf"{_WORD}(?:[ \t]+{_WORD}){{0,2}}(?:\s?-\s?\d{{1,2}}(?!\d))?"
 _QUOTED = r"[«\"“„][^«»\"“”„\n]{2,40}[»\"”“]"
@@ -98,6 +103,38 @@ _STEM_MIN = 3
 _BARE_MIN = 4
 _TOKEN_RE = re.compile(r"[А-ЯЁа-яёA-Za-z]+|\d+")
 
+#: Номер после названия: «Полевая №1», «Полевая 1», «Полевая II». Без дефиса он бывает и чужим:
+#: номер страницы, «1 этап», «10 кВ», поэтому после него не должно стоять слово или число.
+_ROMAN = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5"}
+_NUMBER_RE = re.compile(
+    r"\s?-\s?(?P<dashed>\d{1,2})(?!\d)|"
+    r"[ \t]*(?:(?<=[ \t])|№[ \t]*)(?P<number>\d{1,2}|III|II|IV|I|V)(?![A-Za-z\d]|\s?[.,/xх×-]\s?\d|-\s?[а-я]|"
+    r"[ \t]*(?:(?:,|и)[ \t]*(?:№[ \t]*)?\d|\d|[кК][Вв])|[ \t]*(?!(?:и|в|во|на|с|со|для|по|от|до|к|из)[ \t])[а-яё])"
+)
+#: Второе слово названия с маленькой буквы: «Сосновый бор».
+_TAIL_RE = re.compile(r"[ \t]+(?P<word>[а-яё]{3,})(?![А-Яа-яЁёA-Za-z\d])")
+_TAIL_END_RE = re.compile(
+    r"[ \t]*(?:$|[^а-яё \t]|(?:и|в|во|на|с|со|для|по|от|до|к|из)[ \t])|[ \t]+(?P<next>[а-яё]+)"
+)
+#: Глаголы и краткие причастия после названия: «ПС Восточный подлежит», «выполнен».
+_VERB_RE = re.compile(r"[а-яё]{2,}(?:[аеиоуыя]ть|[аеиуюя]т|[ае]н[аоы]?)")
+
+#: Род прилагательного по окончанию. «Луговой» бывает и «ПС Луговой», и «подстанции Луговой».
+_FEMALE, _MALE, _MIDDLE = "ж", "м", "с"
+_GENDERS = {
+    "ая": _FEMALE, "яя": _FEMALE, "ую": _FEMALE, "юю": _FEMALE,
+    "ый": _MALE, "ий": _MALE, "ое": _MIDDLE, "ее": _MIDDLE,
+    "ого": _MALE + _MIDDLE, "его": _MALE + _MIDDLE, "ому": _MALE + _MIDDLE, "ему": _MALE + _MIDDLE,
+    "ой": _FEMALE + _MALE, "ей": _FEMALE + _MALE,
+}  # fmt: skip
+#: Окончания существительного, которое согласовано с прилагательным этого рода.
+_AGREED = {
+    "ый": "бвгджзклмнпрстфхцчшщйь", "ий": "бвгджзклмнпрстфхцчшщйь", "ое": "ое", "ее": "ое",
+    "ого": "ая", "его": "ая", "ому": "ую", "ему": "ую",
+    "ая": "аяь", "яя": "аяь", "ую": "уюь", "юю": "уюь", "ой": "ыие",
+}  # fmt: skip
+_ADJECTIVE_ENDS = ("ая", "яя", "ый", "ий", "ой", "ое", "ее", "ого", "его", "ому", "ему", "ую", "юю")
+
 
 @dataclass(frozen=True)
 class _Key:
@@ -106,11 +143,36 @@ class _Key:
     kind: str
     words: tuple[str, ...]
     number: str = ""
+    #: Уточнение, без которого два объекта не различить: второе слово названия и род.
+    second: str = ""
+    gender: str = ""
 
     def within(self, other: _Key) -> bool:
         """True, если ``other`` — то же название с лишними словами: «Луговая» и «Луговая Схема»."""
         size = len(self.words)
         return (self.kind, self.number) == (other.kind, other.number) and self.words == other.words[:size]
+
+
+@dataclass(frozen=True)
+class _Mention:
+    """Объект, названный в тексте: ключ и подробности записи, которые в ключ не вошли."""
+
+    key: _Key
+    text: str
+    #: Номер без дефиса и слово с маленькой буквы: часть названия или нет, решают все документы.
+    number: str = ""
+    number_text: str = ""
+    second: str = ""
+    second_text: str = ""
+    #: Слово согласовано с названием, и фраза на нём кончается.
+    second_firm: bool = False
+    #: Слова ключа точно составляют название: оно в кавычках или «Сосновый бор».
+    exact: bool = False
+    #: Последнее слово ключа — прилагательное: «Полевая Новая».
+    adjective: bool = False
+    gender: str = ""
+    volts: frozenset[int] = frozenset()
+    line: int = 0
 
 
 def _stem(word: str) -> str:
@@ -140,16 +202,67 @@ def _named(kind: str, text: str) -> _Key | None:
     return _Key(kind, tuple(words), number) if words else None
 
 
-def _station(match: re.Match[str]) -> _Key | None:
+def _ending(word: str, endings: Iterable[str]) -> str:
+    word = word.lower().replace("ё", "е")
+    fit = [end for end in endings if word.endswith(end) and len(word) - len(end) >= _STEM_MIN]
+    return max(fit, key=len, default="")
+
+
+def _details(mention: _Mention, names: Sequence[str], rest: str) -> _Mention:
+    """Дополнить запись тем, что стоит сразу после названия, и его родом.
+
+    Args:
+        mention: Запись; номер в её ключе уже окончательный.
+        names: Слова названия, как они написаны.
+        rest: Текст документа после названия.
+    """
+    first = names[0]
+    mention = replace(mention, gender=_GENDERS.get(_ending(first, _GENDERS), ""))
+    if mention.key.number:
+        return mention
+    if (tail := _TAIL_RE.match(rest)) and _is_name(tail["word"]) and not mention.exact:
+        word = tail["word"]
+        after = _TAIL_END_RE.match(rest, tail.end())
+        ends = after is not None and (after["next"] is None or not _is_name(after["next"]))
+        agreed = _AGREED.get(_ending(names[-1], _AGREED), "")
+        whole = not _ending(word, _ADJECTIVE_ENDS) and _VERB_RE.fullmatch(word) is None
+        firm = ends and whole and word[-1] in agreed
+        mention = replace(mention, second=_stem(word), second_text=word, second_firm=firm)
+        if firm:
+            rest = rest[tail.end() :]
+    if number := _NUMBER_RE.match(rest):
+        value = number["dashed"] or number["number"]
+        if not (value.isdigit() and int(value) in _VOLTAGES):
+            value = _ROMAN.get(value, value.lstrip("0"))
+            mention = replace(mention, number=value, number_text=" ".join(number[0].split()))
+    if mention.second_firm and len(names) == 1 and _FEMALE not in mention.gender:
+        # «Подстанция» женского рода, поэтому «ПС Сосновый бор» — название из двух слов.
+        key = replace(mention.key, words=(*mention.key.words, mention.second))
+        text = f"{mention.text} {mention.second_text}"
+        mention = replace(mention, key=key, text=text, exact=True, second="", second_text="", second_firm=False)
+    return mention
+
+
+def _station(match: re.Match[str]) -> _Mention | None:
+    text = " ".join(match[0].split())
+    volts = frozenset(int(number) for number in re.findall(r"(?<![\d.,])\d+", match["volts"] or ""))
     if match["number"]:
-        return _Key(_STATION, (), match["number"])
+        return _Mention(_Key(_STATION, (), match["number"]), text)
     name = match["quoted"] or match["name"]
+    names = _TOKEN_RE.findall(name)
     if match["name"] and not match[0].isupper():
         # «ПС ОРУ 110 кВ»: сокращение среди обычных слов — часть подстанции, а не её имя.
-        first = _TOKEN_RE.findall(name)[0]
-        if first.isupper() and len(first) <= _BARE_MIN:
+        if names[0].isupper() and len(names[0]) <= _BARE_MIN:
             return None
-    return _named(_STATION, name)
+    key = _named(_STATION, name)
+    if key is None:
+        return None
+    mention = _Mention(key, text, exact=bool(match["quoted"]), volts=volts)
+    if len(key.words) + bool(key.number) < len(names):
+        # После названия уже стоят слова документа: номер и второе слово относятся к ним.
+        return replace(mention, gender=_details(mention, names, "").gender)
+    mention = replace(mention, adjective=bool(_ending(names[-1], _ADJECTIVE_ENDS)))
+    return _details(mention, names, match.string[match.end() :])
 
 
 def _point(match: re.Match[str]) -> _Key | None:
@@ -185,14 +298,17 @@ _TITLE_READERS = _READERS[:2]
 
 
 @lru_cache(maxsize=4096)
-def _mentions(text: str, title: bool = False) -> tuple[tuple[_Key, str], ...]:
+def _mentions(text: str, title: bool = False) -> tuple[_Mention, ...]:
     """Объекты, названные в тексте, и как они там записаны."""
     text = text.replace("_", " ").replace("\xa0", " ")
-    found: list[tuple[_Key, str]] = []
+    found: list[_Mention] = []
     for pattern, read in _TITLE_READERS if title else _READERS:
         for match in pattern.finditer(text):
-            if key := read(match):
-                found.append((key, " ".join(match[0].split())))
+            if (item := read(match)) is None:
+                continue
+            if isinstance(item, _Key):
+                item = _Mention(item, " ".join(match[0].split()))
+            found.append(replace(item, line=text.count("\n", 0, match.end())))
     return tuple(found)
 
 
@@ -202,28 +318,74 @@ def names_site(text: str | None) -> bool:
 
 
 @lru_cache(maxsize=1024)
-def _keys(site: str) -> dict[str, _Key]:
-    return {key.kind: key for key, _ in _mentions(site)}
+def _parts(site: str) -> dict[str, str]:
+    """Объекты из поля ``site`` по видам. В тендере у каждого объекта одна запись."""
+    return {found[0].key.kind: part for part in site.split(_JOINT) if (found := _mentions(part))}
 
 
 def differ(left: str | None, right: str | None) -> bool:
     """True, если строки относятся к разным объектам. Неясный объект никому не противоречит."""
     if not left or not right or left == right:
         return False
-    ours, theirs = _keys(left), _keys(right)
-    return any(kind in theirs and theirs[kind] != key for kind, key in ours.items())
+    ours, theirs = _parts(left), _parts(right)
+    return any(kind in theirs and theirs[kind] != text for kind, text in ours.items())
+
+
+#: Между объектами разного вида в поле ``site``.
+_JOINT = ", "
+
+
+@dataclass
+class _Group:
+    """Записи с одним основным названием: один объект или несколько с похожими именами.
+
+    В каждом множестве лежат значения, которые документы сами различают; меньше двух — пусто.
+    """
+
+    mentions: list[_Mention] = field(default_factory=list)
+    numbers: frozenset[str] = frozenset()
+    seconds: frozenset[str] = frozenset()
+    genders: frozenset[str] = frozenset()
 
 
 class _Registry:
     """Все объекты, названные в документах тендера."""
 
     def __init__(self) -> None:
-        self._written: dict[_Key, Counter[str]] = {}
+        self._written: dict[_Key, Counter[_Mention]] = {}
+        #: Названия из файлов, откуда прочитаны строки.
+        self._read: set[_Key] = set()
+        #: Записи одной строки текста и записи из разделов таблиц и папок.
+        self._lines: set[frozenset[_Mention]] = set()
+        self._strong: set[_Mention] = set()
+        #: Названия без слова «ПС» в путях: ничего не доказывают, но дают повод предупредить.
+        self._loose: Counter[_Mention] = Counter()
         self._main: dict[_Key, _Key] = {}
+        self._groups: dict[_Key, _Group] = {}
+        self._doubts: dict[_Key, _Doubt] = {}
 
-    def add(self, mentions: Iterable[tuple[_Key, str]]) -> None:
-        for key, text in mentions:
-            self._written.setdefault(key, Counter())[text] += 1
+    def add(self, mentions: Sequence[_Mention], *, strong: bool = False, read: bool = True) -> None:
+        """Запомнить записи одного текста.
+
+        Args:
+            mentions: Объекты текста.
+            strong: Текст — раздел таблицы, подпись или папка: разная запись там не случайна.
+            read: Из файла прочитаны строки; названия других файлов нужны только для путей.
+        """
+        for _, line in groupby(sorted(mentions, key=lambda item: item.line), key=lambda item: item.line):
+            if len(same := frozenset(replace(item, line=0) for item in line)) > 1:
+                self._lines.add(same)
+        for mention in mentions:
+            mention = replace(mention, line=0)
+            self._written.setdefault(mention.key, Counter())[mention] += 1
+            if strong:
+                self._strong.add(mention)
+            if read:
+                self._read.add(mention.key)
+
+    def add_path(self, part: str) -> None:
+        """Запомнить имя папки или файла, где известное название стоит без слова «ПС»."""
+        self._loose.update(self.bare(part, everywhere=True))
 
     def main(self, key: _Key) -> _Key:
         """Самая короткая запись того же названия."""
@@ -232,35 +394,223 @@ class _Registry:
             self._main[key] = min(same, key=lambda other: len(other.words), default=key)
         return self._main[key]
 
-    def bare(self, text: str) -> set[_Key]:
-        """Известные названия в тексте без слова «ПС»: «Схемы (Луговая)»."""
-        tokens = _TOKEN_RE.findall(text.replace("_", " "))
-        stems = [_stem(token) if token[0].isupper() else "" for token in tokens]
-        found: set[_Key] = set()
-        for key in self._written:
-            size = len(key.words)
-            if key.kind != _STATION or not size or len(key.words[0]) < _BARE_MIN:
-                continue
-            for start in range(len(stems) - size + 1):
-                after = tokens[start + size] if start + size < len(tokens) else ""
-                if tuple(stems[start : start + size]) == key.words and (not key.number or after == key.number):
-                    found.add(self.main(key))
-        # «Луговая-2» содержит и «Луговая»: остаётся более точное название.
-        return {
-            key
-            for key in found
-            if key.number or not any(other.number and other.words == key.words for other in found)
+    def _second(self, mention: _Mention, main: _Key) -> str:
+        """Слово записи сразу после основного названия."""
+        size = len(main.words)
+        return mention.key.words[size] if len(mention.key.words) > size else mention.second
+
+    def _group(self, main: _Key) -> _Group:
+        if not self._groups:
+            groups: dict[_Key, _Group] = defaultdict(_Group)
+            for key, written in self._written.items():
+                groups[self.main(key)].mentions.extend(written)
+            for key, group in groups.items():
+                if key.kind == _STATION and key.words:
+                    self._tell_apart(key, group)
+            self._groups = dict(groups)
+        return self._groups.get(main) or _Group()
+
+    def _tell_apart(self, main: _Key, group: _Group) -> None:
+        """Найти в записях номера, вторые слова и род, которыми документы различают объекты."""
+        strong = [mention for mention in group.mentions if mention in self._strong]
+        lines = [[item for item in line if self.main(item.key) == main] for line in self._lines]
+
+        def told(sets: Iterable[Iterable[str]]) -> frozenset[str]:
+            found = [values for items in sets if len(values := {item for item in items if item}) > 1]
+            return frozenset().union(*found)
+
+        if not main.number:
+            group.numbers = told([item.number for item in items] for items in (strong, *lines))
+        group.genders = told([item.gender for item in items if len(item.gender) == 1] for items in (strong, *lines))
+        named = [self._second(item, main) for item in group.mentions if item.exact]
+        group.seconds = told([named, *([self._firm_second(item, main) for item in line] for line in lines)])
+        # «ПС Полевая и ПС Полевая Новая» в одной строке: два объекта, хотя у первого слова нет.
+        for line in lines:
+            seconds = {self._firm_second(item, main) for item in line}
+            if len(seconds) > 1 and "" in seconds:
+                group.seconds |= seconds
+
+    def _firm_second(self, mention: _Mention, main: _Key) -> str:
+        """Второе слово, если оно похоже на часть названия, а не на слово документа."""
+        if len(mention.key.words) > len(main.words):
+            word = self._second(mention, main)
+            return word if (mention.exact or mention.adjective) and word != main.words[-1] else ""
+        return mention.second if mention.second_firm else ""
+
+    def resolve(self, mention: _Mention) -> frozenset[_Key]:
+        """Объекты, которые может означать запись; больше одного, если она неоднозначна."""
+        key = self.main(mention.key)
+        if key.kind != _STATION or not key.words:
+            return frozenset({key})
+        if mention.number and not key.number:
+            dashed = replace(key, number=mention.number)
+            if dashed in self._written:
+                key = dashed
+        group = self._group(key)
+        numbers, seconds, genders = {key.number}, {""}, {""}
+        if group.numbers:
+            numbers = {mention.number} & group.numbers or group.numbers
+        if group.seconds:
+            seconds = {self._second(mention, key)} & group.seconds or group.seconds - {""}
+            if "" in group.seconds and not self._firm_second(mention, key):
+                seconds = {self._second(mention, key)} & group.seconds or {""}
+        if group.genders:
+            genders = set(mention.gender) & group.genders or group.genders
+        options = product(numbers, seconds, genders)
+        return frozenset(replace(key, number=n, second=s, gender=g) for n, s, g in options)
+
+    def resolve_all(self, mentions: Iterable[_Mention]) -> dict[_Key, _Mention]:
+        """Объекты текста; неоднозначная запись не мешает, если рядом назван один из её объектов."""
+        found = sorted(((self.resolve(item), item) for item in mentions), key=lambda pair: len(pair[0]))
+        result: dict[_Key, _Mention] = {}
+        for keys, mention in found:
+            if len(keys) == 1 or not keys & result.keys():
+                for key in keys:
+                    result.setdefault(key, mention)
+        return result
+
+    def bare(self, text: str, *, everywhere: bool = False) -> list[_Mention]:
+        """Известные названия в тексте без слова «ПС»: «Схемы (Луговая)».
+
+        Args:
+            text: Раздел таблицы, имя файла или папки.
+            everywhere: Искать и названия из файлов, откуда строки не прочитаны.
+        """
+        text = text.replace("_", " ").replace("\xa0", " ")
+        tokens = list(_TOKEN_RE.finditer(text))
+        stems = [_stem(token[0]) for token in tokens]
+        known = self._written if everywhere else self._read
+        names = {
+            self.main(key).words
+            for key in known
+            if key.kind == _STATION and key.words and len(key.words[0]) >= _BARE_MIN
         }
+        found: list[_Mention] = []
+        for words in names:
+            size = len(words)
+            for start in range(len(stems) - size + 1):
+                if not tokens[start][0][0].isupper() or tuple(stems[start : start + size]) != words:
+                    continue
+                own = [token[0] for token in tokens[start : start + size]]
+                end = tokens[start + size - 1].end()
+                key = _Key(_STATION, words)
+                mention = _details(_Mention(key, " ".join(own)), own, text[end:])
+                following = tokens[start + size] if start + size < len(tokens) else None
+                if following is not None and following[0][0].isupper() and not mention.second:
+                    mention = replace(mention, second=stems[start + size], second_text=following[0])
+                if following is not None and following[0].isdigit() and not mention.number:
+                    # Номер, известный по записи с дефисом, узнаётся и в «Луговая (2)».
+                    if replace(key, number=following[0]) in known:
+                        mention = replace(mention, number=following[0], number_text=following[0])
+                if key in self._written or replace(key, number=mention.number) in self._written:
+                    found.append(mention)
+        return found
+
+    def _mentions_of(self, key: _Key) -> Counter[_Mention]:
+        plain = replace(key, second="", gender="")
+        mains = {plain, replace(plain, number="")}
+        found: Counter[_Mention] = Counter()
+        for written_key, written in self._written.items():
+            if self.main(written_key) in mains:
+                for mention, count in written.items():
+                    if self.resolve(mention) == {key}:
+                        found[mention] += count
+        return found
+
+    def _text(self, mention: _Mention, *, number: bool, second: bool, size: int) -> str:
+        """Запись объекта без слов документа, прилипших к названию."""
+        words = mention.text.split()
+        keep = min(len(mention.key.words), size + second)
+        while len(words) > 1:
+            shorter = _mentions(" ".join(words[:-1]))
+            if not shorter or shorter[0].key.number != mention.key.number:
+                break
+            if len(shorter[0].key.words) < keep or shorter[0].key.words[:keep] != mention.key.words[:keep]:
+                break
+            words.pop()
+        text = " ".join(words)
+        if second and mention.second_text and len(mention.key.words) == size:
+            text = f"{text} {mention.second_text}"
+        if number and mention.number_text and not mention.key.number:
+            text = f"{text}{'' if mention.number_text.startswith('-') else ' '}{mention.number_text}"
+        text = text.replace(_JOINT, " ")
+        return text[:1].upper() + text[1:]
+
+    def _best(self, mentions: Mapping[_Mention, int], key: _Key, *, number: bool, second: bool) -> str:
+        """Как объект чаще всего записан; полное «ПС 110 кВ …» понятнее, чем «подстанции …»."""
+        size = len(self.main(replace(key, second="", gender="")).words)
+        # Сначала записи без слов документа после названия.
+        least = min(len(mention.key.words) for mention in mentions)
+        written: Counter[str] = Counter()
+        for mention, count in mentions.items():
+            if len(mention.key.words) == least or second:
+                written[self._text(mention, number=number, second=second, size=size)] += count
+        return max(written, key=lambda item: (item.startswith("ПС"), written[item], -len(item)))
 
     def label(self, key: _Key) -> str:
-        """Как объект чаще всего записан; полное «ПС 110 кВ …» понятнее, чем «подстанции …»."""
-        written = self._written[key]
-        text = max(written, key=lambda item: (item.startswith("ПС"), written[item], -len(item)))
-        words = text.split()
-        while len(words) > 1 and _keys(" ".join(words[:-1])) == _keys(text):
-            words.pop()  # слова документа, прилипшие к названию
-        text = " ".join(words)
-        return text[:1].upper() + text[1:]
+        """Одна запись объекта на весь тендер."""
+        mentions = self._mentions_of(key)
+        return self._best(mentions, key, number=bool(key.number), second=bool(key.second))
+
+    def written(self, key: _Key, mention: _Mention) -> str | None:
+        """Как объект назван у строки, если его записывают по-разному и это могут быть разные объекты."""
+        if key.kind != _STATION or not key.words:
+            return None
+        if key not in self._doubts:
+            self._doubts[key] = self._doubt(key)
+        doubt = self._doubts[key]
+        variant = doubt.variant(mention, self)
+        return doubt.texts.get(variant) if variant is not None else None
+
+    def _doubt(self, key: _Key) -> _Doubt:
+        mentions = self._mentions_of(key)
+        mentions.update({item: count for item, count in self._loose.items() if self.resolve(item) == {key}})
+        main = self.main(replace(key, second="", gender=""))
+        strong = {mention for mention in mentions if mention in self._strong}
+        numbers = {mention.number for mention in mentions} - {""}
+        # Один номер бывает номером страницы, поэтому важно, где он стоит.
+        numbers_differ = len(numbers) > 1 or len({mention.number for mention in strong}) > 1
+        seconds = {self._firm_second(mention, main) for mention in mentions}
+        volts = [mention.volts for mention in mentions if mention.volts]
+        doubt = _Doubt(
+            main=main,
+            number=not key.number and numbers_differ,
+            second=not key.second and len(seconds) > 1,
+            gender=not key.gender and len({mention.gender for mention in mentions if len(mention.gender) == 1}) > 1,
+            volts=any(not left & right for left in volts for right in volts),
+        )
+        groups: dict[tuple[str, ...], Counter[_Mention]] = defaultdict(Counter)
+        for mention, count in mentions.items():
+            if (variant := doubt.variant(mention, self)) is not None:
+                groups[variant][mention] += count
+        if len(groups) > 1:
+            for variant, items in groups.items():
+                number, second = bool(key.number) or doubt.number, bool(key.second) or doubt.second
+                doubt.texts[variant] = self._best(items, key, number=number, second=second)
+        return doubt
+
+
+@dataclass
+class _Doubt:
+    """Чем отличаются записи одного объекта и как выглядит каждая."""
+
+    main: _Key
+    number: bool
+    second: bool
+    gender: bool
+    volts: bool
+    texts: dict[tuple[str, ...], str] = field(default_factory=dict)
+
+    def variant(self, mention: _Mention, registry: _Registry) -> tuple[str, ...] | None:
+        """Отличия этой записи; ``None``, если различать нечего."""
+        if not (self.number or self.second or self.gender or self.volts):
+            return None
+        return (
+            mention.number if self.number else "",
+            registry._firm_second(mention, self.main) if self.second else "",
+            mention.gender if self.gender else "",
+            str(max(mention.volts, default="")) if self.volts else "",
+        )
 
 
 def _source(row: Row) -> SourceRef | None:
@@ -293,31 +643,43 @@ def _continue_headings(rows: Sequence[Row]) -> None:
         last = (file, page, ending) if ending else None
 
 
+#: Объекты одного текста по видам и записи, по которым они узнаны.
+_Found = dict[str, dict[_Key, _Mention]]
+_Chosen = dict[str, tuple[_Key, _Mention]]
+
+
 class _Reader:
     """Определяет объект строки по словам документов."""
 
     def __init__(self, rows: Sequence[Row], heads: Mapping[str, str]) -> None:
         self._heads = heads
         self.registry = _Registry()
-        files = set(heads)
+        read: set[str] = set()
         for row in rows:
-            for text in self._own_texts(row):
-                self.registry.add(_mentions(text))
             source = _source(row)
+            for text in self._own_texts(row):
+                # Номера в названиях листов книги бывают порядковыми.
+                self.registry.add(_mentions(text), strong=source is None or text != source.sheet)
             if source is None:
                 continue
-            files.add(source.file)
+            read.add(source.file)
             self.registry.add(_mentions(source.sheet_title or "", title=True))
+        files = read | set(heads)
         for file in sorted(files):
+            *folders, name = PurePosixPath(file).parts
+            for folder in folders:
+                self.registry.add(_mentions(folder), strong=True, read=file in read)
+            self.registry.add(_mentions(name), read=file in read)
+            self.registry.add(_mentions(heads.get(file, ""), title=True), read=file in read)
+        for file in sorted(read or files):
             for part in PurePosixPath(file).parts:
-                self.registry.add(_mentions(part))
-            self.registry.add(_mentions(heads.get(file, ""), title=True))
-        self._files = {file: self._of_file(file) for file in files}
+                self.registry.add_path(part)
+        self._files = {file: self._of_file(file) for file in (read or files)}
 
     def path_site(self, file: str) -> str | None:
         """Объект, названный в имени файла или папки."""
-        keys = self._single(self._of_path(file)).values()
-        return ", ".join(sorted(self.registry.label(key) for key in keys)) or None
+        chosen = self._single(self._of_path(file)).values()
+        return _JOINT.join(sorted(self.registry.label(key) for key, _ in chosen)) or None
 
     @staticmethod
     def _own_texts(row: Row) -> list[str]:
@@ -326,75 +688,93 @@ class _Reader:
         texts = (row.site, getattr(row, "section", None), source.sheet if source else None)
         return [text for text in texts if text]
 
-    def _found(self, text: str, *, title: bool = False, bare: bool = False) -> dict[str, set[_Key]]:
-        """Объекты текста по видам. Имя без слова «ПС» считается рядом с другим объектом или при ``bare``."""
-        keys = {self.registry.main(key) for key, _ in _mentions(text, title)}
-        if bare or any(key.kind == _STATION for key in keys):
-            keys |= self.registry.bare(text)
-        result: dict[str, set[_Key]] = {}
-        for key in keys:
-            result.setdefault(key.kind, set()).add(key)
+    def _found(self, text: str, *, title: bool = False, path: bool = False) -> _Found:
+        """Объекты текста по видам. Имя без слова «ПС» считается рядом с другим объектом или в пути."""
+        mentions = list(_mentions(text, title))
+        if path or any(mention.key.kind == _STATION for mention in mentions):
+            mentions += self.registry.bare(text, everywhere=path)
+        result: _Found = {}
+        for key, mention in self.registry.resolve_all(mentions).items():
+            result.setdefault(key.kind, {})[key] = mention
         return result
 
-    def _of_file(self, file: str) -> dict[str, _Key]:
+    def _of_file(self, file: str) -> _Chosen:
         """Объект файла: по имени, затем по папкам, затем по первым страницам."""
         return self._single([*self._of_path(file), self._found(self._heads.get(file, ""), title=True)])
 
-    def _of_path(self, file: str) -> list[dict[str, set[_Key]]]:
-        return [self._found(part, bare=True) for part in reversed(PurePosixPath(file).parts)]
+    def _of_path(self, file: str) -> list[_Found]:
+        return [self._found(part, path=True) for part in reversed(PurePosixPath(file).parts)]
 
     @staticmethod
-    def _single(levels: list[dict[str, set[_Key]]]) -> dict[str, _Key]:
+    def _single(levels: list[_Found]) -> _Chosen:
         """Первый уровень, где назван ровно один объект вида: в общем заголовке их перечисляют."""
-        chosen: dict[str, _Key] = {}
+        chosen: _Chosen = {}
         for level in levels:
             for kind, keys in level.items():
                 if len(keys) == 1:
-                    chosen.setdefault(kind, next(iter(keys)))
+                    chosen.setdefault(kind, next(iter(keys.items())))
         return chosen
 
-    def read(self, row: Row) -> dict[str, _Key]:
+    def read(self, row: Row) -> _Chosen:
         """Объекты строки по видам; вид, который назван неоднозначно, пропущен."""
-        chosen: dict[str, _Key] = {}
+        chosen: _Chosen = {}
         shared: set[str] = set()
         for text in self._own_texts(row):
             for kind, keys in self._found(text).items():
                 if kind in chosen or kind in shared:
                     continue
                 if len(keys) == 1:
-                    chosen[kind] = next(iter(keys))
+                    chosen[kind] = next(iter(keys.items()))
                 else:
                     shared.add(kind)  # таблица сразу на несколько объектов
         source = _source(row)
         if source is not None:
             title = self._found(source.sheet_title or "", title=True)
-            for kind, key in (self._single([title]) | self._files[source.file]).items():
+            for kind, item in (self._single([title]) | self._files[source.file]).items():
                 if kind not in shared:
-                    chosen.setdefault(kind, key)
+                    chosen.setdefault(kind, item)
         return chosen
 
 
-def assign_sites(rows: Sequence[Row], heads: Mapping[str, str]) -> None:
+def assign_sites(rows: Sequence[Row], heads: Mapping[str, str]) -> list[str]:
     """Записать в ``site`` каждой строки её объект, если объектов в тендере несколько.
 
     До вызова в ``site`` лежит текст строки-раздела или подписи таблицы, где назван объект.
+    В ``site_written`` попадает запись объекта, если похожих записей несколько, а сочтены
+    они одним объектом.
 
     Args:
         rows: Все прочитанные строки в порядке документов; изменяются на месте.
-        heads: Начало текста каждого файла по его пути.
+        heads: Начало текста каждого файла по его пути, в том числе файлов без строк.
+
+    Returns:
+        Предупреждения о похожих названиях, которые программа не смогла различить.
     """
     _continue_headings(rows)
     reader = _Reader(rows, heads)
     found = [reader.read(row) for row in rows]
     by_kind: dict[str, set[_Key]] = {}
-    for keys in found:
-        for kind, key in keys.items():
+    for chosen in found:
+        for kind, (key, _) in chosen.items():
             by_kind.setdefault(kind, set()).add(key)
     several = [kind for kind, keys in by_kind.items() if len(keys) > 1]
     order = sorted(several, key=lambda kind: (kind != _STATION, kind != _POINT, kind))
     labels = {key: reader.registry.label(key) for kind in several for key in by_kind[kind]}
-    for row, keys in zip(rows, found):
-        row.site = ", ".join(labels[keys[kind]] for kind in order if kind in keys) or None
+    written: dict[_Key, set[str]] = defaultdict(set)
+    for row, chosen in zip(rows, found):
+        row.site = _JOINT.join(labels[chosen[kind][0]] for kind in order if kind in chosen) or None
+        row.site_written = None
+        if _STATION in chosen:
+            key, mention = chosen[_STATION]
+            row.site_written = reader.registry.written(key, mention)
+            if row.site_written:
+                written[key].add(row.site_written)
+    return [
+        f"Похожие названия сочтены одним объектом: {', '.join(sorted(texts))}. Если это разные объекты, "
+        "одинаковые строки могли склеиться: проверьте их в «Полном перечне»"
+        for texts in written.values()
+        if len(texts) > 1
+    ]
 
 
 def path_sites(heads: Mapping[str, str]) -> dict[str, str]:

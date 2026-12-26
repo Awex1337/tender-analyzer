@@ -170,19 +170,29 @@ def _joined_reason(read: Position, holder: FullRow, sites: _Sites | None) -> str
 
 
 class _Sites:
-    """Объекты прочитанных строк; нужны, когда объектов в тендере несколько."""
+    """Объекты прочитанных строк; нужны, когда объектов в тендере несколько или это не ясно."""
 
     def __init__(self, read: list[Position]) -> None:
+        self._several = any(position.site for position in read)
+        self._written = {
+            _place(source): position.site_written for position in read for source in position.sources[:1]
+        }
         self._by_place = {_place(source): position.site for position in read for source in position.sources[:1]}
 
     def doubt(self, read: Position, main: Position) -> str:
-        """Предупреждение, если строки объединены, а объект одной из них в документах не назван."""
+        """Предупреждение, если строки объединены, а объект одной из них не назван или записан иначе."""
         # В перечне объект мог достаться строке от повтора, поэтому берётся её собственный.
         own = self._by_place.get(_place(main.sources[0]), main.site) if main.sources else main.site
-        if read.site and own:
+        place = source_place(first_source(main))
+        written = self._written.get(_place(main.sources[0])) if main.sources else None
+        if read.site_written and written and read.site_written != written:
+            return (
+                f". Место той строки: {place}. Объект там записан «{written}», а здесь "
+                f"«{read.site_written}»: если это разные объекты, строка не повтор"
+            )
+        if not self._several or (read.site and own):
             return ""
         which = "той строки" if read.site else "этой строки"
-        place = source_place(first_source(main))
         return f". Место той строки: {place}. Объект {which} не ясен, проверьте, повтор ли это"
 
 
@@ -323,7 +333,7 @@ def full_rows(
     in_nodes = _Pool(detail.position for detail in details)
     dropped = _Pool(item.position for item in rejected)
 
-    sites = _Sites(read) if any(position.site for position in read) else None
+    sites = _Sites(read) if any(position.site or position.site_written for position in read) else None
     folded = _folded_rows(listed)
     shown = {_place(source) for row in folded for source in row.position.sources}
 

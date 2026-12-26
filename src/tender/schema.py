@@ -86,6 +86,19 @@ class SourceRef(BaseModel):
     drawing: bool = False
 
 
+class Branch(BaseModel):
+    """Во что входит строка: изделие с составом или общее название с размерами под ним.
+
+    Место главной строки — таблица и строка того же файла, что у самой позиции; ``row`` равен 0,
+    когда изделие названо в подписи таблицы.
+    """
+
+    kind: Literal["kit", "sizes"] = "kit"
+    title: str
+    table: int | None = None
+    row: int
+
+
 class Position(BaseModel):
     """A single tender position (equipment or material)."""
 
@@ -110,6 +123,8 @@ class Position(BaseModel):
     qty_conflict: bool = False
     quantity_by_source: dict[str, str] = Field(default_factory=dict)
     flags: list[Flag] = Field(default_factory=list)
+    #: Во что строка входит по документу: см. :mod:`tender.extract.branches`.
+    branch: Branch | None = None
 
     @field_validator("flags")
     @classmethod

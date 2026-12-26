@@ -89,8 +89,10 @@ def _feedback_rows(slug: str) -> list[dict]:
             action, after = "deleted", None
         elif row.after is not None:
             action, after = "changed", row.after
-        else:
+        elif row.checked:
             action, after = "checked", before
+        else:
+            action, after = "apart", before
         source = first_source(before if after is None else after)
         rows.append(
             {

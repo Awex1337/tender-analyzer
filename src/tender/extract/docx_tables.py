@@ -26,6 +26,8 @@ from tender.extract.left_rows import (
     left_row,
     lost_in_table,
 )
+from tender.extract.branches import BranchReader, Line, set_branches
+from tender.extract.numbering import label_of
 from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
 from tender.extract.vor_formula import U, fix_unit
 from tender.ingest.inventory import DocumentRecord
@@ -1221,6 +1223,8 @@ def extract(
         # жилами»). Даёт имя строкам без наименования; сбрасывается на каждой
         # строке-группе, закрытой колонкой категории.
         name_group: str | None = None
+        name_group_row: int | None = None
+        lines: list[Line] = []
         if table.product_index is not None and table.is_requirement:
             positions.extend(_with_site(_required_products(doc, table), _site_of(table)))
             continue
@@ -1261,6 +1265,8 @@ def extract(
                     if any(not cell for cell in cells) and category is None
                     else None
                 )
+                name_group_row = row_index
+                lines.append(_line(table, offset, heading=True))
                 continue
             row_positions, row_works, warning = _position_from_row(
                 doc,
@@ -1278,7 +1284,18 @@ def extract(
                 done.add((table.number, row_index))
             if warning is not None:
                 warnings.append(warning)
+            if row_positions:
+                # Название берётся из строки над размерами или над строками без названия.
+                title = titles.get(offset)
+                if title is not None:
+                    named = (table.first_row_index + title, table.rows[title][table.roles["name"]])
+                elif name_group is not None and not _flatten(_cell_at(cells, table.roles["name"])):
+                    named = (name_group_row, name_group)
+                else:
+                    named = (None, "")
+                lines.append(_line(table, offset, title=named[0], title_name=named[1]))
 
+        set_branches(table_positions, BranchReader().table(lines, table.number, table.heading or ""))
         built[table.number] = table_positions
         positions.extend(table_positions)
 
@@ -1291,6 +1308,26 @@ def extract(
         machines=machines,
         warnings=warnings,
         leftovers=Leftovers(rows=_left_rows(doc, tables, done)),
+    )
+
+
+def _line(
+    table: _Table, offset: int, heading: bool = False, title: int | None = None, title_name: str = ""
+) -> Line:
+    """Строка таблицы для поиска состава. Номер стоит в одной из граф левее названия."""
+    cells = table.rows[offset]
+    name_index = table.roles["name"]
+    number = next((cell for cell in cells[:name_index] if label_of(cell) is not None), "")
+    text = _group_text(cells, name_index) if heading else _flatten(_cell_at(cells, name_index))
+    return Line(
+        row=table.first_row_index + offset,
+        number=number,
+        name=text,
+        counted=any(char.isdigit() for char in _cell_at(cells, table.roles.get("qty"))),
+        filled=any(cell.strip() and _flatten(cell) != text for cell in cells[name_index + 1 :]),
+        heading=heading,
+        title=title,
+        title_name=title_name,
     )
 
 

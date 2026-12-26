@@ -67,7 +67,7 @@ class Row:
 
     ``index`` — номер позиции в ``result.json``, ``added_no`` — номер в
     ``edits.added``; у добавленной строки ``index`` равен ``None``, у
-    исходной — ``added_no`` равен ``None``.
+    исходной — ``added_no`` равен ``None``. ``apart`` — строку вынесли из состава.
     """
 
     index: int | None
@@ -75,6 +75,7 @@ class Row:
     position: Position
     edited: bool = False
     checked: bool = False
+    apart: bool = False
 
 
 def build_rows(positions: list[Position], edits: Edits) -> list[Row]:
@@ -105,6 +106,7 @@ def build_rows(positions: list[Position], edits: Edits) -> list[Row]:
                 position=applied(position, row),
                 edited=row.after is not None,
                 checked=row.checked,
+                apart=row.apart,
             )
         )
     return rows

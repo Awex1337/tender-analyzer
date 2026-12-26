@@ -14,11 +14,15 @@ import re
 from tender.schema import Position
 from tender.work_words import looks_verbal, name_kind, title_kind
 
-__all__ = ["add_title_mark", "full_name", "size_titles", "with_title_cells"]
+__all__ = ["add_title_mark", "full_name", "is_section_title", "size_titles", "with_title_cells"]
 
 #: Заголовки, под которыми идут самостоятельные изделия, а не размеры одного.
 _LIST_TITLE_RE = re.compile(
-    r"(?i)\bв\s+(?:составе|комплекте|том\s+числе)\b|^(?:оборудование|(?:\w+\s+)?материалы|изделия|состав|итого|всего)\s*(?::|$)"
+    r"(?i)\bв\s+(?:составе|комплекте|том\s+числе)\b"
+    r"|^(?:\w+\s+)?детали\b"
+    r"|^(?:\w+\s+)?(?:материалы|изделия)\s+(?:для|к|на)\b"
+    r"|^(?:оборудование|(?:\w+\s+)?(?:материалы|изделия)|состав|комплект\s+поставки|примечани[ея]"
+    r"|\w+\s+этаж|итого|всего)\s*(?::|$)"
 )
 
 #: Слово названия: по нему строка-название отличается от обозначения.
@@ -74,6 +78,11 @@ def _is_title(row: list[str], roles: dict[str, int]) -> bool:
         # Ячейка, слитая на всю строку, повторяет название во всех графах.
         and all(_cell(row, roles.get(role)) in ("", name if marked else "") for role in ("qty", "unit"))
     )
+
+
+def is_section_title(name: str) -> bool:
+    """Заголовок раздела с двоеточием: «Детали:», «Материалы для монтажа:»."""
+    return name.endswith(":") and name[:1].isupper() and _LIST_TITLE_RE.match(name) is not None
 
 
 def _is_size(name: str) -> bool:

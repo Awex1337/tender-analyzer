@@ -1,6 +1,7 @@
 """Экспорт сводного результата сверки в книгу ``result.xlsx``.
 
-Лист «Мат» можно загрузить обратно через :func:`tender.gold.load_gold`. Рядом
+Лист «Мат» — подробный перечень, его можно загрузить обратно через
+:func:`tender.gold.load_gold`. «Укрупнённый» — те же строки, но состав изделий свёрнут. Рядом
 листы «Работы» и «Машины» и рабочие листы: «Проверка» (спорные позиции),
 «Отброшено», «Состав узлов» и «Не разобрано». Из какого файла строка, пишется
 только на рабочих листах: в самом перечне этого нет намеренно.
@@ -31,11 +32,13 @@ from tender.review import (
     unit_or_dash,
 )
 from tender.schema import Category, NodeDetail, Position, RejectedPosition, is_supply
+from tender.tree import build_tree
 
 __all__ = ["export_result_xlsx"]
 
 # Листы книги результата.
 SHEET_MAT = "Мат"
+SHEET_TREE = "Укрупнённый"
 SHEET_CHECK = "Проверка"
 SHEET_REJECTED = "Отброшено"
 SHEET_NODES = "Состав узлов"
@@ -46,6 +49,14 @@ SHEET_LEFT = "Не разобрано"
 # Столбцы листов: заголовок и ширина в знаках. Высоту строк Excel подбирает по тексту сам.
 # Лист «Мат» своей книги загрузчик узнаёт по заголовкам, поэтому они заданы у него.
 _MAT_COLUMNS: dict[str, int] = dict(zip(RESULT_HEADERS, (6, 70, 11, 15, 13, 45), strict=True))
+_TREE_COLUMNS: dict[str, int] = {
+    "№": 6,
+    "Наименование": 70,
+    "Единица": 11,
+    "Количество": 15,
+    "Входит строк": 13,
+    "Примечание": 45,
+}
 _CHECK_COLUMNS: dict[str, int] = {
     "Наименование": 55,
     "Единица": 11,
@@ -103,6 +114,7 @@ _LINE = Side(style="thin", color="BFBFBF")
 _BORDER = Border(left=_LINE, right=_LINE, top=_LINE, bottom=_LINE)
 _HEADER_ALIGNMENT = Alignment(horizontal="center", vertical="center", wrap_text=True)
 _TEXT_ALIGNMENT = Alignment(vertical="top", wrap_text=True)
+_INSIDE_ALIGNMENT = Alignment(horizontal="left", vertical="top", wrap_text=True, indent=2)
 _NUMBER_ALIGNMENT = Alignment(horizontal="center", vertical="top", wrap_text=True)
 
 # Группы листа «Мат»: категория и подпись строки-заголовка группы.
@@ -180,6 +192,46 @@ def _write_mat_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None
             cell.font = _BOLD
             if row in titles:
                 cell.fill = _FILL
+
+
+def _write_tree_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None:
+    """Лист «Укрупнённый»: части и размеры спрятаны под главной строкой, их открывает «+» слева."""
+    sheet = _add_sheet(book, SHEET_TREE, _TREE_COLUMNS)
+    titles: list[int] = []
+    inside: list[int] = []
+    for category, title in _GROUPS:
+        equipment = category is Category.EQUIPMENT
+        sheet.append([None, title])
+        titles.append(sheet.max_row)
+        number = 0
+        for node in build_tree(positions):
+            # Ветка целиком стоит в группе своей первой строки, иначе часть оторвалась бы от изделия.
+            main = positions[node.rows[0]]
+            if (main.category == Category.EQUIPMENT) is not equipment:
+                continue
+            number += 1
+            parts = len(node.children) or None
+            if node.head is None:
+                sheet.append([number, plain_text(node.title), None, None, parts, None])
+            else:
+                sheet.append(
+                    [number, name_with_mark(main), unit_or_dash(main), main.quantity, parts, _note(main)]
+                )
+            for index in node.children:
+                part = positions[index]
+                sheet.append([None, name_with_mark(part), unit_or_dash(part), part.quantity, None, _note(part)])
+                inside.append(sheet.max_row)
+
+    _format_sheet(sheet, _TREE_COLUMNS)
+    for row in titles:
+        for cell in sheet[row]:
+            cell.font = _BOLD
+            cell.fill = _FILL
+    sheet.sheet_properties.outlinePr.summaryBelow = False
+    for row in inside:
+        sheet.row_dimensions[row].outlineLevel = 1
+        sheet.row_dimensions[row].hidden = True
+        sheet.cell(row, 2).alignment = _INSIDE_ALIGNMENT
 
 
 def _write_check_sheet(book: openpyxl.Workbook, positions: list[Position]) -> None:
@@ -298,7 +350,7 @@ def export_result_xlsx(
 ) -> Path:
     """Записать результат сверки в книгу ``result.xlsx`` и вернуть её путь.
 
-    Листы «Мат», «Работы» и «Машины» — сам перечень, остальные рабочие: спорные
+    Листы «Мат», «Укрупнённый», «Работы» и «Машины» — сам перечень, остальные рабочие: спорные
     позиции, отброшенные позиции и состав узлов.
     Лист «Не разобрано» есть, только когда учёт строк для тендера сделан.
     """
@@ -310,6 +362,7 @@ def export_result_xlsx(
     try:
         supply = [position for position in positions if is_supply(position)]
         _write_mat_sheet(book, supply)
+        _write_tree_sheet(book, supply)
         _write_works_sheet(book, [p for p in positions if p.category is Category.WORK])
         _write_machines_sheet(book, [p for p in positions if p.category is Category.MACHINE])
         _write_check_sheet(book, supply)

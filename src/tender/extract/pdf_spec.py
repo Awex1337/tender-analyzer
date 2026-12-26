@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field
 from tender.extract.base import ExtractResult, name_similarity, snippet
 from tender.extract.job_tables import JobTables, add_jobs, take_left_jobs
 from tender.extract.left_rows import SheetAccount, TableUse
-from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
+from tender.extract.branches import BranchReader, Line, set_branches
+from tender.extract.size_rows import add_title_mark, full_name, is_section_title, size_titles, with_title_cells
 from tender.extract.split_names import is_name_tail
 from tender.extract.vor_formula import U, fix_unit
 from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
@@ -347,6 +348,7 @@ class TableResult(BaseModel):
         dropped: Число отброшенных строк.
         llm_calls: Число обращений к LLM; в этом модуле всегда 0.
         used: Номера строк таблицы (с 1), которые стали позициями.
+        headings: Номера строк таблицы (с 1), которые оказались заголовками разделов.
     """
 
     positions: list[Any] = Field(default_factory=list)
@@ -355,6 +357,7 @@ class TableResult(BaseModel):
     dropped: int = 0
     llm_calls: int = 0
     used: set[int] = Field(default_factory=set)
+    headings: set[int] = Field(default_factory=set)
 
 
 def _cell(row: list[str], index: int | None) -> str:
@@ -1094,16 +1097,18 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
             group = name.strip(_GROUP_EDGES) or None
             site = name if names_site(name) else site
             group_category = _group_category(name)
+            result.headings.add(row_no)
             continue
         if qty_index is not None and not others:
             # Только наименование: продолжение предыдущей позиции или строка-группа.
-            if last is not None and _is_continuation(table, gap):
+            if last is not None and _is_continuation(table, gap) and not is_section_title(_cell(row, name_index)):
                 last.name = f"{last.name}{_NAME_SEP}{name}"
                 continue
             parent = None
             group = name.strip(_GROUP_EDGES) or None
             site = name if names_site(name) else site
             group_category = _group_category(name)
+            result.headings.add(row_no)
             continue
 
         data_rows += 1
@@ -1211,6 +1216,7 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
     if not clean:
         parsed = TableResult()
         if llm is not None and _llm_positions(table, ctx, llm, parsed):
+            parsed.headings = result.headings
             result = parsed
         else:
             fallback, _ = _rule_positions(table, ctx, _CONFIDENCE_UNCLEAN)
@@ -1575,6 +1581,32 @@ def _jobs_of(
     return add_jobs(result, parsed.positions, kind)
 
 
+def _lines(table: RawTable, parsed: TableResult) -> list[Line]:
+    """Строки таблицы, из которых вышли позиции и заголовки, для поиска состава."""
+    roles = table.roles
+    titles = size_titles(table.rows, roles)
+    lines: list[Line] = []
+    for offset, row in enumerate(table.rows):
+        row_no = offset + 1
+        if row_no not in parsed.used and row_no not in parsed.headings:
+            continue
+        title = titles.get(offset)
+        named = {roles.get("pos"), roles.get("name")}
+        lines.append(
+            Line(
+                row=row_no,
+                number=_cell(row, roles.get("pos")),
+                name=_clean_name(_cell(row, roles.get("name"))),
+                counted=any(char.isdigit() for char in _cell(row, roles.get("qty"))),
+                filled=any(cell.strip() for index, cell in enumerate(row) if index not in named),
+                heading=row_no in parsed.headings,
+                title=None if title is None else title + 1,
+                title_name="" if title is None else _cell(table.rows[title], roles.get("name")),
+            )
+        )
+    return lines
+
+
 def extract(
     doc: DocumentRecord,
     path: Path,
@@ -1609,6 +1641,7 @@ def extract(
     foreign = None if doc.doc_type == _VOR_TYPE else ForeignTables()
     account = SheetAccount(doc.path)
     jobs = JobTables()
+    branches = BranchReader()
     read: set[int] = set()
     pages = iter_pages(doc, path, ocr, result.warnings, stats)
 
@@ -1634,6 +1667,10 @@ def extract(
                 table, page_context(doc.path, page, table_no), llm, result.warnings
             )
             uses[-1].number, uses[-1].used = table_no, parsed.used
+            set_branches(
+                parsed.positions,
+                branches.table(_lines(table, parsed), table_no, table.caption, page.number),
+            )
             flag = foreign.flag(table, page.layout) if foreign is not None else None
             if flag is not None:
                 for position in parsed.positions:

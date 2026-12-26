@@ -23,14 +23,12 @@ COLUMNS: tuple[str, ...] = (
     "Ед.",
     "Объект",
     "Файл",
-    "Документ",
     "Откуда",
     "Проверить",
     "Правка",
     "Категория",
     "Группа",
     "Примечание",
-    "Источник",
 )
 
 # Сообщение, когда перечень ещё не собран.
@@ -161,36 +159,100 @@ def test_text_search_narrows_table(app: tuple[AppTest, Path]) -> None:
     assert frame["Наименование"].tolist() == ["Кабель"]
 
 
-def test_selection_shows_source_panel(app: tuple[AppTest, Path]) -> None:
-    """Выбор строки показывает форму правки и панель источника."""
+def test_click_shows_window(app: tuple[AppTest, Path]) -> None:
+    """Нажатие на строку показывает окно с правкой и источником; галочка окна не открывает."""
     at, _ = app
     at.session_state["positions-0"] = {
         "selection": {"rows": [1], "columns": [], "cells": []}
     }
     at.run()
     assert not at.exception
-    assert [element.value for element in at.subheader] == [
-        "Правка строки",
-        "Откуда взята",
-    ]
+    assert not any("Источника нет" in element.value for element in at.info)
+    at.session_state["positions-0"] = {
+        "selection": {"rows": [1], "columns": [], "cells": [[1, "Марка"]]}
+    }
+    at.run()
+    assert not at.exception
+    assert at.text_input(key="edit-name-0-1").value == "Кабель"
     assert any("Источника нет" in element.value for element in at.info)
 
 
 def test_click_on_cell_opens_row(app: tuple[AppTest, Path]) -> None:
-    """Нажатие на ячейку открывает строку; если есть галочки, выбраны они."""
+    """После нажатия на ячейку действия работают с этой строкой, а с галочками с отмеченными."""
     at, _ = app
     at.session_state["positions-0"] = {
         "selection": {"rows": [], "columns": [], "cells": [[1, "Марка"]]}
     }
     at.run()
     assert at.text_input(key="edit-name-0-1").value == "Кабель"
+    assert any("Выбрано строк: 1" in element.value for element in at.markdown)
+    # Выбор ячейки снят, поэтому на неё можно нажать ещё раз.
+    assert at.session_state["positions-0"]["selection"]["cells"] == []
     at.session_state["positions-0"] = {
         "selection": {"rows": [0, 2], "columns": [], "cells": [[1, "Марка"]]}
     }
     at.run()
     assert not at.exception
     assert any("Выбрано строк: 2" in element.value for element in at.markdown)
-    assert "edit-name-0-1" not in [field.key for field in at.text_input]
+
+
+def _window(at: AppTest) -> str:
+    return next(item.value for item in at.markdown if item.value.startswith("Строка "))
+
+
+def test_window_steps_to_neighbours(app: tuple[AppTest, Path]) -> None:
+    """В окне листают строки; после возврата на экран открыта та же."""
+    at, _ = app
+    at.session_state["positions-0"] = {"selection": {"rows": [], "columns": [], "cells": [[2, "Ед."]]}}
+    at.run()
+    assert _window(at) == "Строка 3 из 4"
+    at.button(key="window-next").click().run()
+    assert _window(at) == "Строка 4 из 4"
+    assert at.button(key="window-next").disabled
+    at.button(key="window-previous").click().run()
+    at.button(key="window-previous").click().run()
+    assert at.text_input(key="edit-name-0-1").value == "Кабель"
+    at.button(key="screen-Качество").click().run()
+    at.button(key="screen-Перечень").click().run()
+    assert not at.exception
+    assert _window(at) == "Строка 2 из 4"
+
+
+def test_window_shows_next_row_after_delete(app: tuple[AppTest, Path]) -> None:
+    """Строку удалили из окна: показана та, что встала на её место."""
+    at, _ = app
+    at.session_state["positions-0"] = {"selection": {"rows": [], "columns": [], "cells": [[1, "Ед."]]}}
+    at.run()
+    at.button(key="danger-delete-0-1").click().run()
+    assert not at.exception
+    assert _window(at) == "Строка 2 из 3"
+    assert at.text_input(key="edit-name-1-2").value == "Насос"
+
+
+def test_ticks_are_kept_after_other_screen(app: tuple[AppTest, Path]) -> None:
+    """Галочки и поиск на месте после ухода на другой экран."""
+    at, _ = app
+    at.text_input(key="filter-text").set_value("а").run()
+    key = f"positions-{at.session_state['table-no']}"
+    at.session_state[key] = {"selection": {"rows": [0, 1], "columns": [], "cells": []}}
+    at.run()
+    at.button(key="screen-Качество").click().run()
+    at.button(key="screen-Перечень").click().run()
+    assert not at.exception
+    assert at.text_input(key="filter-text").value == "а"
+    assert any("Выбрано строк: 2" in element.value for element in at.markdown)
+
+
+def test_new_assembly_forgets_choice(app: tuple[AppTest, Path]) -> None:
+    """Перечень собрали заново: прежний номер строки указал бы на другую."""
+    at, work = app
+    at.session_state["positions-0"] = {"selection": {"rows": [0, 1], "columns": [], "cells": []}}
+    at.run()
+    path = work / "result.json"
+    path.write_bytes(path.read_bytes() + b"\n")
+    at.run()
+    assert not at.exception
+    assert not any("Выбрано строк" in element.value for element in at.markdown)
 
 
 def test_nothing_is_chosen_after_last_tick_removed(app: tuple[AppTest, Path]) -> None:
@@ -215,12 +277,12 @@ def test_nothing_is_chosen_after_last_tick_removed(app: tuple[AppTest, Path]) ->
 
 
 def test_link_to_rejected(app: tuple[AppTest, Path]) -> None:
-    """Число отброшенных строк ведёт на экран «Не вошло в перечень»."""
+    """Число не вошедших строк ведёт к отсеянным в «Полном перечне»."""
     at, _ = app
     button = at.button(key="link-rejected")
     assert button.label == "Не вошло в перечень: 0"
     button.click().run()
-    assert at.header[0].value == "Не вошло в перечень"
+    assert at.header[0].value == "Полный перечень"
 
 
 def test_problems_summary(app: tuple[AppTest, Path]) -> None:
@@ -233,7 +295,7 @@ def test_problems_summary(app: tuple[AppTest, Path]) -> None:
     save_inventory(Inventory(tender=_SLUG, created_at="2026-01-01T00:00:00", documents=documents), work / "inventory.json")
     at.run()
     assert not at.exception
-    assert "не прочитано 1" in at.expander[0].label
+    assert "Не прочитаны: 1" in " ".join(str(block.proto.body) for block in at.get("html"))
 
 
 def test_without_result_shows_info(

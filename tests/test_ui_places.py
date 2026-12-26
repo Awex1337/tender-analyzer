@@ -118,10 +118,9 @@ def _names(at: AppTest) -> list[str]:
 
 
 def test_table_shows_file_and_origin(work: Path) -> None:
-    """У каждой строки видны файл, кнопка и источник."""
+    """У каждой строки видны файл и источник."""
     frame = _open("Перечень").dataframe[0].value
     assert frame["Файл"].tolist() == ["техзадание.docx", "чертёж.pdf"]
-    assert frame["Документ"].tolist() == [OPEN, OPEN]
     assert frame["Откуда"].tolist() == ["Из технического задания", "Из других документов"]
 
 
@@ -139,7 +138,7 @@ def test_no_tech_part_is_explained(work: Path) -> None:
     """Без технического задания строки не помечаются, и сказано почему."""
     _inventory(DocType.SPEC_DRAWING)
     at = _open("Перечень")
-    assert "Технического задания среди документов тендера нет" in _html(at)
+    assert any("Технического задания среди документов тендера нет" in item.value for item in at.warning)
     assert "filter-origin" not in [box.key for box in at.selectbox]
     assert "Откуда" not in at.dataframe[0].proto.column_order
 
@@ -159,13 +158,29 @@ def test_search_words_in_any_order_and_by_file(work: Path) -> None:
     assert _names(at) == ["Муфта концевая"]
 
 
-def test_open_place_and_go_back(work: Path) -> None:
-    """Из отброшенной строки открывается PDF на её странице; «Назад» возвращает поиск."""
-    at = _open("Не вошло в перечень")
-    at.text_input(key=f"search-rejected-{SLUG}").set_value("щит").run()
-    assert "link-open-file-1" not in [button.key for button in at.button]
-    at.button(key="link-open-file-0").click().run()
+def _open_window(at: AppTest, name: str) -> AppTest:
+    """Нажать на строку первой таблицы экрана."""
+    row = _names(at).index(name)
+    key = at.session_state["table-boxes"][0]
+    at.session_state[key] = {"selection": {"rows": [], "columns": [], "cells": [[row, "Ед."]]}}
+    at.run()
     assert not at.exception
+    return at
+
+
+def _go_to_place(at: AppTest) -> AppTest:
+    """Из окна отсеянной строки перейти к документу."""
+    _open_window(at, "Щит")
+    at.button(key="source-open-1").click().run()
+    assert not at.exception
+    return at
+
+
+def test_open_place_and_go_back(work: Path) -> None:
+    """Из отсеянной строки открывается PDF на её странице; «Назад» возвращает поиск и окно."""
+    at = _open("Полный перечень")
+    at.text_input(key=f"search-full-{SLUG}").set_value("щит").run()
+    _go_to_place(at)
     assert at.header[0].value == "Документы"
     assert at.number_input(key="file-page").value == 2
     # В списке остался только нужный файл.
@@ -174,41 +189,18 @@ def test_open_place_and_go_back(work: Path) -> None:
 
     at.button(key="place-back").click().run()
     assert not at.exception
-    assert at.header[0].value == "Не вошло в перечень"
-    assert at.text_input(key=f"search-rejected-{SLUG}").value == "щит"
+    assert at.header[0].value == "Полный перечень"
+    assert at.text_input(key=f"search-full-{SLUG}").value == "щит"
+    assert "window-restore" in [button.key for button in at.button]
 
 
 def test_all_files_after_place(work: Path) -> None:
     """«Все файлы» убирает место и показывает весь список."""
-    at = _open("Не вошло в перечень")
-    at.button(key="link-open-file-0").click().run()
+    at = _go_to_place(_open("Полный перечень"))
     at.button(key="place-close").click().run()
     assert not at.exception
     assert "письмо.pdf" in _html(at)
     assert "place-back" not in [button.key for button in at.button]
-
-
-def test_restore_updates_rejected_screen(work: Path) -> None:
-    """После «Вернуть» и перехода на другой экран строка здесь больше не стоит."""
-    at = _open("Не вошло в перечень")
-    at.button(key="link-restore-file-0").click().run()
-    assert "link-restore-file-0" not in [button.key for button in at.button]
-    at.button(key="screen-Перечень").click().run()
-    assert "Щит" in _names(at)
-    at.button(key="screen-Не вошло в перечень").click().run()
-    assert "link-restore-file-0" not in [button.key for button in at.button]
-    assert "link-restore-file-1" in [button.key for button in at.button]
-
-
-def test_restore_found_only(work: Path) -> None:
-    """При поиске кнопка группы возвращает только видимые строки."""
-    at = _open("Не вошло в перечень")
-    at.text_input(key=f"search-rejected-{SLUG}").set_value("щит").run()
-    button = at.button(key="restore-group-0")
-    assert button.label == "Вернуть найденные"
-    button.click().run()
-    at.text_input(key=f"search-rejected-{SLUG}").set_value("").run()
-    assert "Рубильник" in _html(at)
 
 
 def test_quality_shows_file_and_book_place(work: Path) -> None:
@@ -241,19 +233,17 @@ def test_click_in_table_opens_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_missing_file_is_named(work: Path) -> None:
     """Файл убрали из тендера: экран говорит об этом и не падает."""
-    at = _open("Не вошло в перечень")
-    _inventory(DocType.TECH_PART)
+    at = _open_window(_open("Полный перечень"), "Щит")
     inventory = (work / "inventory.json").read_text(encoding="utf-8").replace(DRAWING, "другой.pdf")
     (work / "inventory.json").write_text(inventory, encoding="utf-8")
-    at.button(key="link-open-file-0").click().run()
+    at.button(key="source-open-1").click().run()
     assert not at.exception
     assert "уже нет" in at.warning[0].value
 
 
 def test_back_restores_whole_file_list(work: Path) -> None:
     """После «Назад» «Документы» снова показывают все файлы, а не один."""
-    at = _open("Не вошло в перечень")
-    at.button(key="link-open-file-0").click().run()
+    at = _go_to_place(_open("Полный перечень"))
     at.button(key="place-back").click().run()
     at.button(key="screen-Документы").click().run()
     assert not at.exception

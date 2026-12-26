@@ -124,9 +124,9 @@ def _open_app(data_dir: Path) -> AppTest:
 
 
 def _select_row(at: AppTest, number: int) -> AppTest:
-    """Выбрать строку ``number`` в таблице перечня."""
+    """Нажать на строку ``number`` в таблице перечня: открывается её окно."""
     at.session_state["positions-0"] = {
-        "selection": {"rows": [number], "columns": [], "cells": []}
+        "selection": {"rows": [], "columns": [], "cells": [[number, "Наименование"]]}
     }
     return at.run()
 

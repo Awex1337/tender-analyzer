@@ -53,12 +53,16 @@ class FullRow:
         reason: Почему она не стоит в перечне отдельной строкой. У строк перечня пусто,
             кроме работы, в которой учтены соседние строки: там текст её собственной строки.
         places: Все места, где встретилась неразобранная строка.
+        origin: Где лежит строка, которую можно вернуть в перечень: ``file`` и номер в
+            ``rejected.json``, ``edit`` и номер в собранном перечне, ``added`` и номер
+            добавленной строки. ``None`` — возвращать нечего.
     """
 
     position: Position
     state: State
     reason: str = ""
     places: list[str] = field(default_factory=list)
+    origin: tuple[str, int] | None = None
 
     @property
     def place(self) -> str:
@@ -292,10 +296,13 @@ def _left_rows(left: LeftView) -> list[FullRow]:
     ]
 
 
+_DELETED = "Удалена вами"
+
+
 def _listed(position: Position, row: RowEdit | None) -> FullRow:
     """Строка перечня с правкой пользователя."""
     if row is not None and row.deleted:
-        return FullRow(position, State.DROPPED, "Удалена вами")
+        return FullRow(position, State.DROPPED, _DELETED, origin=("edit", row.index))
     current = applied(position, row) if row is not None else position
     return FullRow(current, State.LISTED if is_supply(current) else State.JOB)
 
@@ -360,18 +367,22 @@ def full_rows(
         else:
             rows.append(FullRow(position, State.DROPPED, "Пропала при сборке, причина не записана"))
 
-    for item in rejected:
+    for number, item in enumerate(rejected):
         key = item.position.model_dump_json()
         if key in returned:
             # Вернувшаяся строка стоит ниже, среди добавленных.
             returned.remove(key)
             continue
-        rows.append(FullRow(item.position, State.DROPPED, item.reason[:1].upper() + item.reason[1:]))
+        reason = item.reason[:1].upper() + item.reason[1:]
+        rows.append(FullRow(item.position, State.DROPPED, reason, origin=("file", number)))
     rows += listed
     rows += folded
-    for item in added:
+    for number, item in enumerate(added):
         position = item.plain()
-        rows.append(FullRow(position, State.DROPPED, "Удалена вами") if item.deleted else _listed(position, None))
+        if item.deleted:
+            rows.append(FullRow(position, State.DROPPED, _DELETED, origin=("added", number)))
+        else:
+            rows.append(_listed(position, None))
     if left is not None:
         rows += _left_rows(left)
     return _in_order(rows, read)

@@ -10,7 +10,6 @@ DOCUMENTS = "Документы"
 PROCESSING = "Обработка"
 POSITIONS = "Перечень"
 FULL = "Полный перечень"
-REJECTED = "Не вошло в перечень"
 QUALITY = "Качество"
 
 # Место в документе, к которому перешли от строки (см. ``ui/places.py``).
@@ -40,6 +39,20 @@ def go(screen: str, slug: str | None = None) -> None:
     close_draft()
     if slug is not None:
         st.session_state["slug"] = slug
+
+
+def _shown_now() -> tuple[str, str | None]:
+    return current_screen(), st.session_state.get("slug")
+
+
+def just_entered() -> bool:
+    """True, пока экран не показан целиком после перехода с другого экрана или тендера."""
+    return st.session_state.get("shown") != _shown_now()
+
+
+def mark_shown() -> None:
+    """Запомнить, что экран показан. Вызывать последней."""
+    st.session_state["shown"] = _shown_now()
 
 
 def current_screen() -> str:

@@ -62,6 +62,7 @@ def _select(at: AppTest, no: int) -> None:
         "selection": {"rows": [no], "columns": [], "cells": []}
     }
     at.run()
+    at.button(key="window-open").click().run()
     assert not at.exception
 
 

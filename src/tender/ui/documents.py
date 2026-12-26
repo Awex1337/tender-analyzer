@@ -294,6 +294,11 @@ def _kind_label(kind: str) -> str:
     return section_label(kind) or TYPE_LABELS[DocType(kind)]
 
 
+def _kind_option(kind: str) -> str:
+    """Название в списке: поиск Streamlit отличает «ё» от «е», а печатают обычно «е»."""
+    return _kind_label(kind).replace("ё", "е")
+
+
 def _kind_box(slug: str, item: FileCheck, key: str, active: bool) -> None:
     """Список «Что это»: сначала виды документов, затем разделы проектной документации."""
     current = item.section if item.section in _SECTION_KEYS else item.doc_type.value
@@ -303,8 +308,10 @@ def _kind_box(slug: str, item: FileCheck, key: str, active: bool) -> None:
         "Что это",
         options,
         index=options.index(current),
-        format_func=_kind_label,
+        format_func=_kind_option,
         key=key,
+        icon=":material/search:",
+        filter_mode="contains",
         label_visibility="collapsed",
         disabled=active or not item.usable,
         on_change=_on_type,
@@ -452,6 +459,7 @@ def _files_table(
     if found.files and not shown:
         st.info("Таких файлов нет.")
         return
+    muted("Чтобы не листать список «Что это», нажмите на него и начните печатать, например «смета».")
     with st.container(border=True, key="table-files"):
         for column, title in zip(st.columns(_WIDTHS), ("Файл", "", "Что это", "Учитывать", "Замечание")):
             column.html(f'<div class="ta-muted">{title}</div>')

@@ -8,7 +8,7 @@ import pytest
 
 from tender.assemble.pipeline import run_assemble
 from tender.config import work_dir
-from tender.edits import AddedPosition, Edits, delete_rows, open_edits, save_edits, set_row
+from tender.edits import AddedPosition, Edits, RowEdit, delete_rows, open_edits, save_edits, set_row
 from tender.extract.base import LeftRow, Leftovers
 from tender.full_list import FullRow, State, full_positions, full_rows, left_position, load_full_rows
 from tender.leftovers import LEFTOVERS_NAME, sort_leftovers
@@ -241,3 +241,21 @@ def test_folded_works_after_real_assembly(tmp_path: Path, monkeypatch: pytest.Mo
     assert len(open_edits(folder)[0]) == 1
     rows = load_full_rows(folder)
     assert [row.position.sources[0].row for row in rows] == [1, 2, 3]
+
+
+def test_origin_names_rows_that_can_return() -> None:
+    """Номер есть только у отсеянных и удалённых строк: у остальных возвращать нечего."""
+    result = [Position(name="Насос", quantity=1), Position(name="Лоток", quantity=2)]
+    rejected = [RejectedPosition(position=Position(name=name, quantity=3), reason="работа") for name in ("Итого", "Щит")]
+    edits = Edits(
+        base="b",
+        rows=[RowEdit(index=1, before=result[1], deleted=True)],
+        added=[
+            AddedPosition.of(rejected[0].position, origin=rejected[0].position),
+            AddedPosition(name="Своя", deleted=True),
+        ],
+    )
+    rows = full_rows([], result, rejected, [], None, edits)
+    assert {row.position.name: row.origin for row in rows} == {
+        "Насос": None, "Лоток": ("edit", 1), "Итого": None, "Щит": ("file", 1), "Своя": ("added", 1),
+    }

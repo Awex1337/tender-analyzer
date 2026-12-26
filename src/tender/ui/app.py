@@ -6,17 +6,19 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from tender.ui import documents, extra, full, positions, progress, quality, tenders
+from tender.ui import documents, full, positions, progress, quality, tenders
+from tender.ui.scroll import keep_scroll, start_run
 from tender.ui.state import (
     DOCUMENTS,
     FULL,
     POSITIONS,
     PROCESSING,
     QUALITY,
-    REJECTED,
     TENDERS,
     close_draft,
     go,
+    is_draft,
+    mark_shown,
     show_error,
 )
 from tender.ui.style import apply_style
@@ -29,7 +31,6 @@ SCREENS: dict[str, Callable[[str | None], None]] = {
     PROCESSING: progress.render,
     POSITIONS: positions.render,
     FULL: full.render,
-    REJECTED: extra.render,
     QUALITY: quality.render,
 }
 
@@ -76,7 +77,10 @@ def main() -> None:
         _menu(screen)
 
     show_error()
+    start_run()
     SCREENS[screen](slug)
+    keep_scroll(f"{screen}|{'' if is_draft() else slug}")
+    mark_shown()
 
 
 main()

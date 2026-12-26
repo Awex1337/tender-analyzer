@@ -65,12 +65,6 @@ def test_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not at.dataframe and "Нет строк" in at.info[0].value
 
 
-def test_open_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Кнопка есть у каждой строки, даже неразобранной: у всех известно место."""
-    at = _open(tmp_path, monkeypatch)
-    assert all("Открыть" in label for label in at.dataframe[0].value["Документ"])
-
-
 def test_without_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Необработанный тендер: подсказка вместо таблицы."""
     at = _open(tmp_path, monkeypatch, assembled=False)

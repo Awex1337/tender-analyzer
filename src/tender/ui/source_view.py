@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from tender.review import name_with_mark, source_place
 from tender.schema import Position, SourceRef
 from tender.ui.places import Place, open_place
 from tender.ui.style import muted
+from tender.ui.tabs import remembered_tabs
 
 __all__ = ["render_source", "show_fragment"]
 
@@ -105,7 +107,6 @@ def render_source(slug: str, position: Position) -> None:
         slug: Имя тендера; определяет рабочий каталог с файлами.
         position: Позиция перечня, источники которой нужно показать.
     """
-    st.subheader("Откуда взята")
     if not position.sources:
         st.info("Источника нет: строка добавлена вручную.")
         return
@@ -114,9 +115,9 @@ def render_source(slug: str, position: Position) -> None:
     if len(position.sources) == 1:
         _show_source(slug, position.sources[0], scanned, title, "source-open-1")
     else:
-        tabs = st.tabs(
-            [_tab_label(i, src) for i, src in enumerate(position.sources, 1)]
-        )
+        labels = [_tab_label(i, src) for i, src in enumerate(position.sources, 1)]
+        ident = hashlib.sha256(repr((slug, title, labels)).encode()).hexdigest()[:12]
+        tabs = remembered_tabs(labels, f"source-tabs-{ident}")
         for number, (tab, src) in enumerate(zip(tabs, position.sources), 1):
             with tab:
                 _show_source(slug, src, scanned, title, f"source-open-{number}")

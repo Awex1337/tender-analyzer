@@ -19,19 +19,35 @@ import streamlit as st
 from tender.composition import check_composition
 from tender.config import work_dir
 from tender.edited_export import build_edited_xlsx
-from tender.edits import Edits, open_edits, transfer_saved
+from tender.edits import Edits, open_edits, result_version
 from tender.ingest.inventory import load_inventory
 from tender.leftovers import view_leftovers
 from tender.origin import Origin, TechFiles, load_tech_files, position_origin
 from tender.problems import Problems, find_problems
-from tender.review import check_reasons, first_source, name_with_mark, needs_check, note_text, site_text, source_files, source_place, unit_or_dash
+from tender.review import (
+    check_reasons,
+    needs_check,
+    note_text,
+    site_text,
+    source_files,
+    unit_or_dash,
+)
 from tender.safe_store import check_ready
-from tender.schema import SUPPLY_CATEGORIES, Position
-from tender.ui.branches import TreeRow, closed_all, fold_labels, open_all, opened_keys, toggle_clicked, tree_rows
+from tender.schema import SUPPLY_CATEGORIES
+from tender.ui.branches import (
+    TreeRow,
+    closed_all,
+    fold_labels,
+    open_all,
+    opened_keys,
+    toggle_clicked,
+    tree_rows,
+)
 from tender.ui.edit_form import CATEGORY_LABELS, render_form, render_toolbar
-from tender.ui.edit_store import bump, update_journal
+from tender.ui.edit_store import bump
 from tender.ui.extra import rejected_rows
-from tender.ui.places import Place, first_place, open_column, open_labels
+from tender.ui.full import show_dropped, show_left
+from tender.ui.reset import render_reset
 from tender.ui.rows import (
     NEEDS_CHECK_COLOR,
     Part,
@@ -44,10 +60,20 @@ from tender.ui.rows import (
     row_group,
     row_mark,
 )
+from tender.ui.scroll import same_table
 from tender.ui.search import file_box, search_box
+from tender.ui.selection import (
+    chosen_numbers,
+    current_row,
+    forget_rows,
+    set_current,
+    start_selection,
+    take_click,
+)
 from tender.ui.source_view import render_source
-from tender.ui.state import DOCUMENTS, REJECTED, go, set_error
-from tender.ui.style import muted, page_title
+from tender.ui.state import DOCUMENTS, FULL, go
+from tender.ui.style import OPENED_COLOR, XLSX_MIME, muted, page_title
+from tender.ui.window import open_window, row_window
 
 __all__ = ["render", "styled", "table_frame"]
 
@@ -61,30 +87,34 @@ COLUMNS: tuple[str, ...] = (
     "Ед.",
     "Объект",
     "Файл",
-    "Документ",
     "Откуда",
     "Проверить",
     "Правка",
     "Категория",
     "Группа",
     "Примечание",
-    "Источник",
 )
 
 # Ширина столбцов в точках.
 _WIDTHS: dict[str, int] = {
-    "Наименование": 240,
+    "Наименование": 300,
     "Состав": 110,
     "Марка": 95,
     "Кол-во": 70,
     "Ед.": 55,
     "Объект": 130,
     "Файл": 150,
-    "Документ": 100,
     "Откуда": 105,
     "Проверить": 190,
     "Правка": 100,
     "Категория": 120,
+}
+
+# Когда видны столбцы «Объект» или «Состав», остальные уже: «Проверить» должно остаться на экране.
+_WIDTHS_ONE_MORE = _WIDTHS | {"Наименование": 240, "Объект": 110, "Файл": 130, "Проверить": 160}
+_WIDTHS_TWO_MORE = _WIDTHS_ONE_MORE | {
+    "Наименование": 200, "Состав": 100, "Марка": 80, "Кол-во": 65, "Ед.": 50, "Объект": 105, "Файл": 120,
+    "Откуда": 100, "Проверить": 150,
 }
 
 # Столбцы, которые в части перечня ничего не говорят: у всех строк там одно значение.
@@ -98,10 +128,7 @@ _HIDDEN: dict[Part, tuple[str, ...]] = {
 _DETAILED = "Подробный"
 _FOLDED = "Укрупнённый"
 
-_FOLDED_TEXT = (
-    "Свёрнуто то, что по документам входит в изделие, и размеры под общим названием. "
-    "Ничего не удалено: нажмите «+» в столбце «Состав», чтобы увидеть строки."
-)
+_FOLDED_TEXT = "Ничего не удалено: нажмите «+» в столбце «Состав», чтобы увидеть строки."
 _NO_BRANCHES_TEXT = (
     "Сворачивать нечего: в документах не указано, что во что входит. "
     "Если тендер обработан прежней версией программы, обработайте его заново."
@@ -145,13 +172,7 @@ _EMPTY_TECH_TEXT = "Техническое задание в тендере ес
 
 # Высота строки таблицы, на две строки текста, и сколько строк видно без прокрутки.
 _ROW_HEIGHT = 66
-_VISIBLE_ROWS = 10
-
-# Фон строки, на ячейку которой нажали: галочкой её Streamlit не отмечает.
-_OPENED_COLOR = "#263a5e"
-
-# MIME-тип книги Excel.
-XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_VISIBLE_ROWS = 20
 
 # Предупреждение о неперенесённых правках.
 LOST_TEXT = "Проверьте перенос. Изменилась строка или нет однозначной пары. История правок: "
@@ -166,11 +187,6 @@ _LLM_TEXTS = {
 def _sentence(text: str) -> str:
     """Текст с заглавной буквы."""
     return text[:1].upper() + text[1:]
-
-
-def _places(rows: list[Row]) -> list[Place | None]:
-    """Места строк в документах; у добавленной вручную места нет."""
-    return [first_place(row.position, name_with_mark(row.position)) for row in rows]
 
 
 def table_frame(
@@ -190,16 +206,14 @@ def table_frame(
                 unit_or_dash(row.position),
                 site_text(row.position),
                 source_files(row.position),
-                label,
                 position_origin(row.position, tech).value,
                 _sentence("; ".join(check_reasons(row.position))),
                 _sentence(row_mark(row)),
                 CATEGORY_LABELS.get(row.position.category, ""),
                 row_group(row.position),
                 note_text(row.position),
-                source_place(first_source(row.position)),
             )
-            for row, label in zip(rows, open_labels(_places(rows)))
+            for row in rows
         ],
         columns=list(COLUMNS),
     )
@@ -226,7 +240,7 @@ def styled(frame: pd.DataFrame, rows: list[Row], opened: int | None = None) -> p
 
     def paint(series: pd.Series) -> list[str]:
         row = rows[series.name]
-        base = f"background-color: {_OPENED_COLOR};" if series.name == opened else ""
+        base = f"background-color: {OPENED_COLOR};" if series.name == opened else ""
         color = row_color(row)
         whole = not needs_check(row.position)
 
@@ -259,14 +273,15 @@ def _part(slug: str, rows: list[Row]) -> Part:
     return chosen or Part.SUPPLY
 
 
-def _origin_note(rows: list[Row], tech: TechFiles) -> None:
-    """Сказать, если из технического задания нет ни одной строки: иначе неясно, почему."""
+def _origin_note(rows: list[Row], tech: TechFiles) -> str:
+    """Почему из технического задания нет ни одной строки; пусто, если они есть."""
     if not rows or not tech.known:
-        return
+        return ""
     if not tech.found:
-        muted(_NO_TECH_TEXT)
-    elif not any(position_origin(row.position, tech) is Origin.TECH for row in rows):
-        muted(_EMPTY_TECH_TEXT)
+        return _NO_TECH_TEXT
+    if any(position_origin(row.position, tech) is Origin.TECH for row in rows):
+        return ""
+    return _EMPTY_TECH_TEXT
 
 
 def _filters(slug: str, rows: list[Row], part: Part, tech: TechFiles) -> list[Row]:
@@ -342,27 +357,19 @@ def _filters(slug: str, rows: list[Row], part: Part, tech: TechFiles) -> list[Ro
     return [row for row in found if position_origin(row.position, tech) is chosen_origin]
 
 
-def _transfer(slug: str) -> None:
-    """Перенести сохранённые правки на заново собранный перечень."""
-    try:
-        transfer_saved(work_dir(slug))
-    except (ValueError, OSError) as error:
-        set_error(error)
-        return
-    update_journal(slug)
-    bump()
-
-
 def _lost_warning(slug: str) -> None:
-    """Предупреждение о строках, чьи правки не удалось перенести."""
+    """Кнопка со строками, чьи правки не удалось перенести или надо проверить."""
     path = work_dir(slug) / "edits_lost.json"
-    if path.exists():
-        rows = json.loads(path.read_bytes())
-        if rows:
-            st.warning(LOST_TEXT + "; ".join(
-                f"№{r['index'] + 1} {r['before']['name']} — {r.get('status', 'проверить')}" for r in rows))
-            with st.expander("Прежние значения и правки для сверки"):
-                st.json(rows)
+    rows = json.loads(path.read_bytes()) if path.exists() else []
+    if not rows:
+        return
+    with st.popover(
+        f"Проверьте перенос правок: {len(rows)}", type="tertiary", icon=":material/warning:", key="positions-lost"
+    ):
+        st.warning(LOST_TEXT + "; ".join(
+            f"№{r['index'] + 1} {r['before']['name']} — {r.get('status', 'проверить')}" for r in rows))
+        with st.expander("Прежние значения и правки для сверки"):
+            st.json(rows)
 
 
 def _download(slug: str, edits: Edits) -> None:
@@ -388,9 +395,15 @@ def _download(slug: str, edits: Edits) -> None:
 
 
 def _open_left() -> None:
-    """Перейти на вкладку «Не разобрано»."""
-    st.session_state["open-left"] = True
-    go(REJECTED)
+    """Перейти к неразобранному в «Полном перечне»."""
+    show_left()
+    go(FULL)
+
+
+def _open_dropped(slug: str) -> None:
+    """Перейти к отсеянным строкам в «Полном перечне»."""
+    show_dropped(slug)
+    go(FULL)
 
 
 def _left_link(folder: Path) -> None:
@@ -414,80 +427,59 @@ def _doubtful_link(folder: Path) -> None:
         return
     if count:
         st.button(
-            f"Проверьте файлы, из которых оборудование не взято: {count}",
+            f"Проверьте файлы: {count}",
             key="link-doubtful",
+            help="Из этих файлов оборудование не взято: посмотрите, не ошиблась ли программа",
             type="tertiary",
             on_click=go,
             args=(DOCUMENTS,),
         )
 
 
-def _problems(found: Problems) -> None:
-    """Сводка над перечнем: из каких документов ничего не взято и как работала модель."""
-    if found.llm != "ok":
-        st.warning(_LLM_TEXTS[found.llm])
+def _notes(found: Problems, origin: str) -> None:
+    """Кнопка с замечаниями: как работала модель, есть ли техническое задание, из чего ничего не взято.
+
+    Замечания спрятаны под кнопку, чтобы таблица помещалась на экран.
+    """
     parts = [
-        ("не прочитано", "Не прочитаны", found.unread),
-        ("прочитано, но позиций нет", "Прочитаны, но позиций в них не нашлось", found.empty),
-        ("пропущено как копии", "Пропущены: это копии других документов", found.copies),
+        ("Не прочитаны", found.unread),
+        ("Прочитаны, но позиций в них не нашлось", found.empty),
+        ("Пропущены: это копии других документов", found.copies),
     ]
-    counts = [f"{short} {len(items)}" for short, _, items in parts if items]
-    if not counts:
+    parts = [(title, items) for title, items in parts if items]
+    texts = [text for text in (_LLM_TEXTS.get(found.llm, ""), origin) if text]
+    if not parts and not texts:
         return
-    with st.expander(f"Документы, из которых ничего не взято: {', '.join(counts)}"):
-        for _, title, items in parts:
-            if not items:
-                continue
+    files = sum(len(items) for _, items in parts)
+    label = f"Ничего не взято из файлов: {files}" if files else "Замечания"
+    with st.popover(
+        label, type="tertiary", icon=":material/warning:" if texts else None, key="positions-notes"
+    ):
+        for text in texts:
+            st.warning(text)
+        for title, items in parts:
             lines = "".join(
                 f'<div class="ta-file">{html.escape(path)}'
                 f'<span class="ta-muted">{html.escape(f": {note}" if note else "")}</span></div>'
                 for path, note in items
             )
-            st.html(f'<div class="ta-name">{title}</div>{lines}')
+            st.html(f'<div class="ta-name">{title}: {len(items)}</div>{lines}')
 
 
-def _clicked(selection: dict, table_no: int) -> int | None:
-    """Номер строки, на ячейку которой нажали; ``None``, если работают галочки.
-
-    Streamlit помнит ячейку и после галочек. Когда последнюю галочку сняли,
-    старая ячейка выбором не считается: иначе «Удалить» убрало бы строку,
-    которую пользователь не выбирал.
-    """
-    cells = [tuple(cell) for cell in selection.get("cells", [])]
-    seen_table, had_rows, ignored = st.session_state.get("table-cell", (None, False, None))
-    if seen_table != table_no:
-        had_rows, ignored = False, None
-    has_rows = bool(selection.get("rows"))
-    if not has_rows:
-        if had_rows:
-            ignored = cells
-        elif cells != ignored:
-            ignored = None
-    st.session_state["table-cell"] = (table_no, has_rows, ignored)
-    return cells[0][0] if cells and not has_rows and cells != ignored else None
+def _memory(slug: str) -> str:
+    """Имя, под которым запомнены выбранные строки тендера."""
+    return f"positions-{slug}"
 
 
-def _default_selection(visible: list[Row], table_no: int) -> dict:
-    """Строка, которую надо открыть в новой таблице: её только что вставили или исправили.
-
-    Она открывается как по нажатию, без галочки: если галочку поставить здесь,
-    Streamlit после её снятия сам выбирает первую ячейку таблицы.
-    """
-    number, target = st.session_state.get("table-select", (None, None))
-    rows = [i for i, row in enumerate(visible) if (row.index, row.added_no) == target]
-    cells = [(rows[0], COLUMNS[0])] if number == table_no and rows else []
-    return {"rows": [], "columns": [], "cells": cells}
+# Заголовок размеров: такой строки в перечне нет, открывать нечего.
+_HEADING = (None, None)
 
 
-def _remember(row: Row) -> None:
-    """Запомнить открытую строку: на неё вернёмся из документа."""
-    st.session_state["table-last"] = (
-        st.session_state.get("table-no", 0),
-        (row.index, row.added_no),
-    )
+def _ident(row: Row) -> tuple[int | None, int | None]:
+    return row.index, row.added_no
 
 
-def _fold_column(slug: str, table_no: int, tree: list[TreeRow]) -> object:
+def _fold_column(slug: str, table_no: int, tree: list[TreeRow], width: int) -> object:
     """Столбец с кнопкой, которая раскрывает и сворачивает ветку.
 
     Таблица остаётся та же, иначе она прокрутилась бы к началу. Номера строк при этом
@@ -499,7 +491,7 @@ def _fold_column(slug: str, table_no: int, tree: list[TreeRow]) -> object:
         toggle_clicked(slug, key, tree)
         st.session_state[f"positions-{table_no}"] = {"selection": {"rows": [], "columns": [], "cells": []}}
 
-    return st.column_config.ButtonColumn("Состав", width=_WIDTHS["Состав"], type="tertiary", key=key, on_click=clicked)
+    return st.column_config.ButtonColumn("Состав", width=width, type="tertiary", key=key, on_click=clicked)
 
 
 def _table(
@@ -508,32 +500,32 @@ def _table(
     part: Part,
     tech: TechFiles,
     sites: bool,
+    shown: str,
     tree: list[TreeRow] | None = None,
 ) -> list[Row]:
     """Таблица отобранных строк; возвращает выбранные.
 
-    ``sites`` — в тендере несколько объектов, ``tree`` — место строк в укрупнённом перечне.
+    ``sites`` — в тендере несколько объектов, ``shown`` — какой отбор показан, ``tree`` — место строк в укрупнённом перечне.
     """
     table_no = st.session_state.get("table-no", 0)
-    if f"positions-{table_no}" not in st.session_state:
-        # Таблица создаётся заново: на экран вернулись. Открыть ту же строку, что была.
-        last = st.session_state.pop("table-last", (None, None))
-        if last[0] == table_no:
-            st.session_state["table-select"] = last
-    default = _default_selection(visible, table_no)
-    # Выбор берётся до таблицы: строку, на которую нажали, красит сама таблица.
-    state = st.session_state.get(f"positions-{table_no}", {"selection": default})
-    selection = state["selection"]
-    clicked = _clicked(selection, table_no)
+    key = f"positions-{table_no}"
+    name = _memory(slug)
+    idents = [_ident(row) for row in visible]
+    default = start_selection(name, key, idents)
+    if take_click(name, key, idents, default):
+        if current_row(name) == _HEADING:
+            set_current(name, None)
+        else:
+            open_window(name, current_row(name))
+    current = current_row(name)
+    painted = idents.index(current) if current in idents else None
     hidden = {*_HIDDEN[part], *(() if tech.found else ("Откуда",)), *(() if sites else ("Объект",))}
     if tree is None:
         hidden.add("Состав")
-    opener = open_column(
-        slug, f"positions-open-{table_no}", _places(visible), lambda number: _remember(visible[number])
-    )
-    st.dataframe(
-        styled(table_frame(visible, tech, tree), visible, clicked),
-        key=f"positions-{table_no}",
+    widths = (_WIDTHS, _WIDTHS_ONE_MORE, _WIDTHS_TWO_MORE)[sites + (tree is not None)]
+    event = st.dataframe(
+        styled(table_frame(visible, tech, tree), visible, painted),
+        key=key,
         hide_index=True,
         on_select="rerun",
         selection_mode=["multi-row", "single-cell"],
@@ -542,45 +534,43 @@ def _table(
         height=_ROW_HEIGHT * (min(len(visible), _VISIBLE_ROWS) + 1) + 3,
         column_order=[name for name in COLUMNS if name not in hidden],
         column_config={
-            name: opener
-            if name == "Документ"
-            else _fold_column(slug, table_no, tree)
-            if name == "Состав" and tree is not None
+            column: _fold_column(slug, table_no, tree, widths["Состав"])
+            if column == "Состав" and tree is not None
             else st.column_config.TextColumn(
-                _GROUP_LABELS[part] if name == "Группа" else name,
-                width=_WIDTHS.get(name), alignment="right" if name == "Кол-во" else None
+                _GROUP_LABELS[part] if column == "Группа" else column,
+                width=widths.get(column), alignment="right" if column == "Кол-во" else None
             )
-            for name in COLUMNS
+            for column in COLUMNS
         },
     )
-    numbers = sorted(selection["rows"]) or ([] if clicked is None else [clicked])
-    chosen = [
-        visible[number]
-        for number in numbers
-        if number < len(visible) and not (tree and tree[number].fold.heading)
-    ]
-    if len(chosen) == 1:
-        _remember(chosen[0])
-    else:
-        st.session_state.pop("table-last", None)
-    return chosen
+    same_table(key, shown, len(visible), painted)
+    return [visible[number] for number in chosen_numbers(name, event.selection, idents) if _is_row(visible, tree, number)]
 
 
-def _tree(slug: str, rows: list[Row], visible: list[Row]) -> list[TreeRow] | None:
-    """Выбор вида перечня; строки укрупнённого или ``None``, если выбран подробный."""
+def _is_row(rows: list[Row], tree: list[TreeRow] | None, number: int) -> bool:
+    """Не заголовок ли это: у общего названия размеров самой позиции в перечне нет."""
+    return tree is None or not tree[number].fold.heading
+
+
+def _view() -> bool:
+    """Выбор вида перечня; ``True`` — укрупнённый."""
+    view = st.segmented_control(
+        "Вид перечня",
+        [_DETAILED, _FOLDED],
+        default=_DETAILED,
+        required=True,
+        key="positions-view-kind",
+        label_visibility="collapsed",
+        width="content",
+        on_change=bump,
+        persist_state="session",
+    )
+    return view == _FOLDED
+
+
+def _tree(slug: str, rows: list[Row], visible: list[Row]) -> list[TreeRow]:
+    """Строки укрупнённого перечня и кнопки, которые раскрывают все ветки сразу."""
     with st.container(horizontal=True, vertical_alignment="center", key="positions-view"):
-        view = st.segmented_control(
-            "Вид перечня",
-            [_DETAILED, _FOLDED],
-            default=_DETAILED,
-            required=True,
-            key="positions-view-kind",
-            label_visibility="collapsed",
-            on_change=bump,
-            persist_state="session",
-        )
-        if view != _FOLDED:
-            return None
         tree, keys = tree_rows(rows, visible, opened_keys(slug))
         opened = opened_keys(slug) & keys
 
@@ -590,28 +580,48 @@ def _tree(slug: str, rows: list[Row], visible: list[Row]) -> list[TreeRow] | Non
 
         st.button("Раскрыть все", key="branches-open", disabled=opened == keys, on_click=change, args=(open_all, keys))
         st.button("Свернуть все", key="branches-close", disabled=not opened, on_click=change, args=(closed_all,))
-    if keys:
         inside = sum(item.fold.parts for item in tree if item.fold.key is not None)
-        muted(f"{_FOLDED_TEXT} Веток {len(keys)}, строк в них {inside}.")
-    else:
-        muted(_NO_BRANCHES_TEXT)
+        text = f"Веток {len(keys)}, строк в них {inside}. {_FOLDED_TEXT}" if keys else _NO_BRANCHES_TEXT
+        st.html(f'<div class="ta-muted">{text}</div>', width="content")
     return tree
 
 
 def _details(slug: str, row: Row, stale: bool) -> None:
-    """Карточки выбранной строки: слева форма правки, справа источник позиции."""
-    left, right = st.columns([3, 2])
-    with left.container(border=True, key="table-edit"):
+    """Содержимое окна: слева правка строки, справа её место в документе."""
+    left, right = st.columns([2, 3])
+    with left:
         if stale:
-            st.info("Сначала перенесите правки.")
+            st.info("Сначала решите, что делать с правками к прежней сборке: над таблицей есть кнопки.")
         else:
             render_form(slug, row, st.session_state.get("table-no", 0))
-    with right.container(border=True, key="table-source"):
+    with right:
         render_source(slug, row.position)
+
+
+def _forget_old(slug: str) -> None:
+    """Перечень собрали заново: номера строк в нём другие, прежний выбор и ветки не годятся."""
+    key = f"positions-version-{slug}"
+    version = result_version(work_dir(slug) / "result.json")
+    if st.session_state.get(key) not in (None, version):
+        forget_rows(_memory(slug))
+        closed_all(slug)
+        bump()
+    st.session_state[key] = version
+
+
+def _same_filter(slug: str, part: Part, tree: bool) -> str:
+    """Что показывает таблица: пока отбор тот же, место прокрутки сохраняется и после правки."""
+    keys = (*_FILTER_KEYS, f"filter-file-{slug}-{part.name}", f"filter-group-{slug}-{part.name}")
+    return repr((slug, part.name, tree, *(str(st.session_state.get(key) or "") for key in keys)))
 
 
 def render(slug: str | None) -> None:
     """Перечень тендера ``slug``: сводка, отбор, таблица и правка строки."""
+    with st.container(gap="xsmall"):
+        _screen(slug)
+
+
+def _screen(slug: str | None) -> None:
     title = page_title("Перечень", "positions")
     if not slug or not (work_dir(slug) / "result.json").is_file():
         st.info("Перечня ещё нет: сначала обработайте тендер.")
@@ -625,6 +635,7 @@ def render(slug: str | None) -> None:
 
     try:
         check_ready(work_dir(slug), for_export=True)
+        _forget_old(slug)
         positions, saved, stale = open_edits(work_dir(slug))
     except ValueError as error:
         st.warning(str(error))
@@ -632,8 +643,11 @@ def render(slug: str | None) -> None:
     edits = Edits(base=saved.base) if stale else saved
     rows = build_rows(positions, edits)
     sites = any(row.position.site for row in rows)
-    part = _part(slug, rows)
-    rows = part_rows(rows, part)
+    tech = load_tech_files(work_dir(slug))
+    with st.container(horizontal=True, horizontal_alignment="distribute", key="positions-parts"):
+        part = _part(slug, rows)
+        rows = part_rows(rows, part)
+        folded = _view() if part is Part.SUPPLY and rows else False
     checked = sum(needs_check(row.position) for row in rows)
     with st.container(horizontal=True, vertical_alignment="center", key="positions-summary"):
         st.markdown(f"{_COUNT_LABELS[part]} {len(rows)}, проверить {checked}.", width="content")
@@ -641,36 +655,36 @@ def render(slug: str | None) -> None:
             f"Не вошло в перечень: {len(rejected_rows(work_dir(slug)))}",
             key="link-rejected",
             type="tertiary",
-            on_click=go,
-            args=(REJECTED,),
+            on_click=_open_dropped,
+            args=(slug,),
         )
         _left_link(work_dir(slug))
         _doubtful_link(work_dir(slug))
+        _notes(find_problems(slug), _origin_note(rows, tech))
+        _lost_warning(slug)
 
-    if stale:
-        st.warning("Перечень собран заново, правки относятся к прежней сборке.")
-        st.button("Перенести правки", key="transfer-edits", on_click=_transfer, args=(slug,))
-    else:
+    render_reset(slug, saved.count, stale=stale)
+    if not stale:
         with title:
             _download(slug, edits)
-    _lost_warning(slug)
-    _problems(find_problems(slug))
-
-    tech = load_tech_files(work_dir(slug))
-    _origin_note(rows, tech)
     visible = _filters(slug, rows, part, tech)
     if rows and len(visible) < len(rows):
         muted(f"Показано строк: {len(visible)} из {len(rows)}.")
-    tree = _tree(slug, rows, visible) if part is Part.SUPPLY and rows else None
+    tree = _tree(slug, rows, visible) if folded else None
     listed = visible if tree is None else [item.row for item in tree]
     # Действия стоят над таблицей, а выбранные строки известны только после неё.
     toolbar = st.container()
     chosen: list[Row] = []
     if listed:
-        chosen = _table(slug, listed, part, tech, sites, tree)
+        chosen = _table(slug, listed, part, tech, sites, _same_filter(slug, part, tree is not None), tree)
     else:
         st.info("Нет строк по этим условиям." if rows else _EMPTY_TEXTS[part])
     with toolbar:
-        render_toolbar(slug, chosen, edits, stale=stale, part=part, folded=tree is not None)
-    if len(chosen) == 1:
-        _details(slug, chosen[0], stale)
+        render_toolbar(slug, chosen, edits, stale=stale, on_open=lambda row: open_window(_memory(slug), _ident(row)), part=part, folded=tree is not None)
+    real = [row for number, row in enumerate(listed) if _is_row(listed, tree, number)]
+    row_window(
+        _memory(slug),
+        [_ident(row) for row in real],
+        lambda number: _details(slug, real[number], stale),
+        moved="Прежней строки в таблице уже нет, показана следующая.",
+    )

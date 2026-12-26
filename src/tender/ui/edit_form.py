@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import streamlit as st
 
 from tender.edits import Edits, delete_rows, insert_position, set_row, take_apart
@@ -149,7 +151,7 @@ def _save_row(slug: str, row: Row, table_no: int) -> None:
         return result
 
     if change_edits(slug, "правка строки", change):
-        select_after((row.index, row.added_no))
+        select_after(slug, (row.index, row.added_no))
 
 
 def _check_row(slug: str, row: Row) -> None:
@@ -159,7 +161,7 @@ def _check_row(slug: str, row: Row) -> None:
         return set_row(edits, row.index, positions[row.index], checked=True)
 
     if change_edits(slug, "отметка «Проверено»", change):
-        select_after((row.index, None))
+        select_after(slug, (row.index, None))
 
 
 def _reset_row(slug: str, row: Row) -> None:
@@ -170,11 +172,11 @@ def _reset_row(slug: str, row: Row) -> None:
         return set_row(edits, row.index, before, after=before, checked=False, deleted=False)
 
     if change_edits(slug, "возврат строки как было", change):
-        select_after((row.index, None))
+        select_after(slug, (row.index, None))
 
 
 def _delete(slug: str, rows: list[Row]) -> None:
-    """Удалить выбранные строки; их вернёт «Отменить» или экран «Не вошло в перечень»."""
+    """Удалить выбранные строки; их вернёт «Отменить» или «Полный перечень»."""
 
     def change(positions: list[Position], edits: Edits) -> Edits:
         _require_same(edits, rows)
@@ -203,7 +205,7 @@ def _take_apart(slug: str, rows: list[Row], apart: bool) -> None:
         return result
 
     if change_edits(slug, "вынос из состава" if apart else "возврат в состав", change) and len(rows) == 1:
-        select_after((rows[0].index, rows[0].added_no))
+        select_after(slug, (rows[0].index, rows[0].added_no))
 
 
 def _apart_button(slug: str, chosen: list[Row], stale: bool) -> None:
@@ -251,12 +253,19 @@ def _insert_dialog(slug: str, anchor: Row | None, above: bool, part: Part) -> No
     except (ValueError, OSError) as error:
         st.error(str(error))
         return
-    select_after((None, numbers[0]))
+    select_after(slug, (None, numbers[0]))
     st.rerun()
 
 
 def render_toolbar(
-    slug: str, chosen: list[Row], edits: Edits, *, stale: bool, part: Part = Part.SUPPLY, folded: bool = False
+    slug: str,
+    chosen: list[Row],
+    edits: Edits,
+    *,
+    stale: bool,
+    on_open: Callable[[Row], None],
+    part: Part = Part.SUPPLY,
+    folded: bool = False,
 ) -> None:
     """Сколько строк выбрано и действия с ними.
 
@@ -265,6 +274,7 @@ def render_toolbar(
         chosen: Выбранные строки в порядке перечня.
         edits: Сохранённые правки.
         stale: Правки относятся к прежней сборке: менять перечень пока нельзя.
+        on_open: Показать окно строки.
         part: Открытая часть перечня: новая строка попадёт в неё.
         folded: Перечень укрупнённый: строку можно вынести из состава.
     """
@@ -275,10 +285,12 @@ def render_toolbar(
         key="toolbar",
     ):
         st.markdown(
-            f"Выбрано строк: {len(chosen)}" if chosen else "Отметьте строки или нажмите на строку",
+            f"Выбрано строк: {len(chosen)}" if chosen else "Нажмите на строку, чтобы открыть её, или отметьте несколько",
             width="content",
         )
         with st.container(horizontal=True, width="content"):
+            if len(chosen) == 1:
+                st.button("Открыть", key="window-open", on_click=on_open, args=(chosen[0],))
             if chosen:
                 if st.button("Вставить выше", key="insert-above", disabled=stale):
                     _insert_dialog(slug, chosen[0], True, part)
@@ -318,7 +330,6 @@ def render_form(slug: str, row: Row, table_no: int) -> None:
     row_id = _row_id(row, table_no)
     position = row.position
 
-    st.subheader("Правка строки")
     _fields("edit", row_id, position, position.category)
 
     if position.qty_conflict:
@@ -334,6 +345,13 @@ def render_form(slug: str, row: Row, table_no: int) -> None:
             type="primary",
             on_click=_save_row,
             args=(slug, row, table_no),
+        )
+        st.button(
+            "Удалить",
+            key=f"danger-delete-{row_id}",
+            help="Вернёт кнопка «Отменить» над таблицей или экран «Полный перечень»",
+            on_click=_delete,
+            args=(slug, [row]),
         )
         if row.index is None:
             return

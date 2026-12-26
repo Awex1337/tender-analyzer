@@ -11,11 +11,17 @@ import html
 
 import streamlit as st
 
-__all__ = ["apply_style", "count_text", "muted", "note_box", "page_title"]
+__all__ = ["OPENED_COLOR", "XLSX_MIME", "apply_style", "count_text", "muted", "note_box", "page_title"]
+
+# Фон открытой строки таблицы.
+OPENED_COLOR = "#263a5e"
+
+# MIME-тип книги Excel.
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _CSS = """
 <style>
-[data-testid="stMainBlockContainer"] {padding: 3rem 1.5rem 4rem 2rem; max-width: 1700px;}
+[data-testid="stMainBlockContainer"] {padding: 1.5rem 1.5rem 1rem 2rem; max-width: 1700px;}
 [data-testid="stSidebarUserContent"] .st-key-menu {gap: .25rem;}
 .st-key-menu button {justify-content: flex-start; min-height: 3rem; padding: 0 1rem;
   border: 0; font-size: 1rem;}
@@ -28,10 +34,13 @@ _CSS = """
 [class*="st-key-row-"] {border-top: 1px solid #35332c; padding-top: .5rem;}
 .st-key-table-trash .st-key-row-trash-0 {border-top: 0; padding-top: 0;}
 [class*="st-key-danger-"] button, [class*="st-key-danger-"] button:hover {color: #ff8f85;}
-.st-key-toolbar {background: #2b2a25; border-radius: .6rem; padding: .6rem .6rem .6rem 1.2rem;}
-[class*="st-key-link-"] button {color: #a9c7ff; min-height: 0; padding: 0;}
+.st-key-toolbar {background: #2b2a25; border-radius: .6rem; padding: .4rem .4rem .4rem 1.2rem;}
+/* Высоту считает скрипт из ui/scroll.py, чтобы нижний край таблицы был на экране. */
+[class*="st-key-positions-"] .stDataFrameResizable, [class*="st-key-full-table-"] .stDataFrameResizable
+  {max-height: var(--tender-table, calc(100vh - 22rem)) !important;}
+[class*="st-key-link-"] button, .st-key-positions-notes button, .st-key-positions-lost button {color: #a9c7ff; min-height: 0; padding: 0;}
 /* Встроенные значки таблицы закрывали бы кнопки над ней. */
-[class*="st-key-positions-"] [data-testid="stElementToolbar"] {display: none;}
+[class*="st-key-positions-"] [data-testid="stElementToolbar"], [class*="st-key-full-table-"] [data-testid="stElementToolbar"] {display: none;}
 .st-key-filter-check p {white-space: normal;}
 .ta-snippet {background: #f3f0e8; color: #171612; border-radius: .6rem; padding: .8rem 1rem;
   overflow-wrap: anywhere; white-space: pre-wrap;}

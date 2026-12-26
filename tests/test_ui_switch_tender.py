@@ -1,4 +1,4 @@
-"""Вкладка «Состав узлов» экрана «Не вошло в перечень»."""
+"""Вкладка «Состав узлов» экрана «Полный перечень»."""
 
 from __future__ import annotations
 
@@ -68,6 +68,6 @@ def test_node_count_is_formatted(
         Path(tender.ui.__file__).with_name("app.py"), default_timeout=30
     ).run()
     assert not at.exception
-    _open_screen(at, "a", "Не вошло в перечень")
+    _open_screen(at, "a", "Полный перечень")
 
-    assert "8" in at.dataframe[0].value.to_dict("records")[0]["Число узлов"]
+    assert "8" in at.dataframe[-1].value.to_dict("records")[0]["Число узлов"]

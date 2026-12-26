@@ -11,6 +11,7 @@ from tender.config import work_dir
 from tender.edited_export import STALE_TEXT, write_feedback
 from tender.edits import Edits, open_edits, save_edits
 from tender.schema import Position
+from tender.ui.selection import set_current
 from tender.ui.state import set_error
 
 __all__ = ["bump", "can_undo", "change_edits", "save_change", "select_after", "undo", "update_journal"]
@@ -33,9 +34,9 @@ def bump() -> None:
     st.session_state["table-no"] = st.session_state.get("table-no", 0) + 1
 
 
-def select_after(row: tuple[int | None, int | None]) -> None:
-    """Выбрать строку в новой таблице: номер в собранном перечне и номер добавленной."""
-    st.session_state["table-select"] = (st.session_state.get("table-no", 0), row)
+def select_after(slug: str, row: tuple[int | None, int | None]) -> None:
+    """Сделать строку открытой: номер в собранном перечне и номер добавленной."""
+    set_current(f"positions-{slug}", row)
 
 
 def _steps(slug: str) -> list[_Step]:

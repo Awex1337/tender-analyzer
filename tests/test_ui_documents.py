@@ -20,7 +20,7 @@ from tender.ingest.inventory import (
 from tender.ingest.overrides import load_overrides
 from tender.jobs.queue import JobStatus, latest_status, submit, write_status
 from tender.tender_files import raw_files, removed_files
-from tender.ui.documents import set_relevant, set_type
+from tender.ui.documents import TYPE_LABELS, _kind_option, set_relevant, set_type
 from tender.trash import delete_tender, list_trash, restore_tender
 from tender.used_documents import is_outdated, save_used
 
@@ -329,3 +329,10 @@ def test_menu_closes_new_tender(tender_dir: Path) -> None:
     at.button(key="screen-Документы").click().run()
     assert not at.exception
     assert at.button(key="job-rerun")
+
+
+def test_kinds_are_found_by_typing() -> None:
+    """В списке типов поиск идёт по вхождению, а «ё» заменена: печатают обычно «е»."""
+    labels = [_kind_option(kind.value) for kind in TYPE_LABELS]
+    assert "Ведомость объемов работ" in labels
+    assert not any("ё" in label for label in labels)

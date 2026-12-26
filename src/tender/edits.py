@@ -27,6 +27,10 @@ __all__ = [
     "position_key",
     "transfer_edits",
     "transfer_saved",
+    "ResetEdits",
+    "load_reset",
+    "reset_edits",
+    "restore_reset",
     "result_version",
     "load_edits",
     "save_edits",
@@ -88,6 +92,11 @@ class Edits(BaseModel):
     _revision: tuple[bytes | None] | None = PrivateAttr(default=None)
     rows: list[RowEdit] = Field(default_factory=list)
     added: list[AddedPosition] = Field(default_factory=list)
+
+    @property
+    def count(self) -> int:
+        """Сколько строк исправлено, удалено, проверено и добавлено."""
+        return len(self.rows) + len(self.added)
 
     @field_validator("added", mode="before")
     @classmethod
@@ -540,6 +549,85 @@ def transfer_saved(wd: str | Path) -> list[RowEdit]:
             changes[log.name] = staged
         publish(work, changes, expected={"result.json": data, "edits.json": original})
     return lost
+
+
+_RESET_NAME = "edits_reset.json"
+_LOST_NAME = "edits_lost.json"
+
+
+class ResetEdits(BaseModel):
+    """Отменённые все сразу правки: лежат рядом, чтобы их можно было вернуть.
+
+    Attributes:
+        edits: Правки, какими они были.
+        lost: Журнал переноса ``edits_lost.json``, который к ним относился.
+    """
+
+    edits: Edits
+    lost: list[dict] = Field(default_factory=list)
+
+    @property
+    def count(self) -> int:
+        """Сколько строк было исправлено."""
+        return self.edits.count
+
+
+def load_reset(wd: str | Path) -> ResetEdits | None:
+    """Отменённые правки, которые можно вернуть; ``None``, если их нет."""
+    path = Path(wd) / _RESET_NAME
+    return ResetEdits.model_validate_json(path.read_bytes()) if path.exists() else None
+
+
+def _put_aside(work: Path, reset: ResetEdits | None) -> None:
+    """Отложить нынешние правки, а на их место поставить ``reset``.
+
+    Прежние версии всех файлов вместе с отложенными раньше правками остаются в ``.a8``.
+    """
+    names = ("result.json", "edits.json", _LOST_NAME, _RESET_NAME)
+    old = {name: (work / name).read_bytes() if (work / name).exists() else None for name in names}
+    current = Edits.model_validate_json(old["edits.json"]) if old["edits.json"] else None
+    texts: dict[str, str | None] = {"edits.json": None, _LOST_NAME: None, _RESET_NAME: None}
+    if current is not None and current.count:
+        lost = json.loads(old[_LOST_NAME]) if old[_LOST_NAME] else []
+        texts[_RESET_NAME] = ResetEdits(edits=current, lost=lost).model_dump_json(indent=2)
+    if reset is not None:
+        texts["edits.json"] = reset.edits.model_dump_json(indent=2) + "\n"
+        if reset.lost:
+            texts[_LOST_NAME] = json.dumps(reset.lost, ensure_ascii=False, indent=2)
+    with TemporaryDirectory(dir=work) as tmp:
+        changes: dict[str, Path | None] = {}
+        for name, text in texts.items():
+            changes[name] = None
+            if text is not None:
+                changes[name] = Path(tmp) / name
+                changes[name].write_text(text, encoding="utf-8")
+        publish(work, changes, expected=old)
+
+
+def reset_edits(wd: str | Path) -> int:
+    """Отменить все правки сразу, в том числе к прежней сборке; возвращает их число.
+
+    Правки не стираются: их вернёт ``restore_reset``.
+    """
+    work = Path(wd)
+    check_ready(work)
+    path = work / "edits.json"
+    current = load_edits(path)
+    if current is None or not current.count:
+        raise ValueError("Ручных правок нет.")
+    _put_aside(work, None)
+    return current.count
+
+
+def restore_reset(wd: str | Path) -> int:
+    """Вернуть отменённые правки; сделанные после отмены откладываются вместо них."""
+    work = Path(wd)
+    check_ready(work)
+    reset = load_reset(work)
+    if reset is None:
+        raise ValueError("Отменённых правок нет.")
+    _put_aside(work, reset)
+    return reset.count
 
 
 def open_edits(wd: str | Path) -> tuple[list[Position], Edits, bool]:

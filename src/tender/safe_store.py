@@ -11,7 +11,7 @@ PENDING = ".needs-assembly"
 EXTRACT = ("positions.json", "works.json", "machines.json", "positions.xlsx",
            "unparsed.md", "dismantled.json", "extract_report.md", "leftovers.json")
 ASSEMBLY = ("result.xlsx", "result.json", "rejected.json", "node_details.json", "assemble_report.md")
-EDITS = ("edits_lost.json", "edits.json")
+EDITS = ("edits_lost.json", "edits_reset.json", "edits.json")
 DRAWING_REVIEWS = "drawing_conflicts.json"
 FILES = EXTRACT + ASSEMBLY + EDITS + (PENDING, "feedback.jsonl", DRAWING_REVIEWS)
 

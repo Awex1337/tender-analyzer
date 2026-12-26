@@ -245,3 +245,57 @@ def test_cli_flags(
     monkeypatch.setattr(launch, "run_ui", lambda **options: seen.update(options) or 0)
     assert main(["ui", *flags]) == 0
     assert (seen["network"], seen["change_password"]) == (network, change)
+
+
+def test_network_launch_when_access_is_already_open(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Доступ уже открыт: повторный запуск снова показывает пароль, второго сервера нет."""
+    password = access.new_password()
+    monkeypatch.setattr(launch, "port_busy", lambda port: True)
+    monkeypatch.setattr(launch, "already_running", lambda port: True)
+    monkeypatch.setattr(launch, "network_open", lambda port: True)
+    assert launch.run_ui(port=8511, open_browser=False, network=True, popen=None) == 0
+    assert password in capsys.readouterr().out
+    # Работающий сервер помнит прежний пароль, поэтому сменить его нельзя.
+    with pytest.raises(ValueError, match="закройте её окно"):
+        launch.run_ui(port=8511, network=True, change_password=True)
+    assert access.load_password() == password
+
+
+def test_network_launch_when_program_is_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Программа открыта обычным ярлыком: страница не открывается молча."""
+    monkeypatch.setattr(launch, "port_busy", lambda port: True)
+    monkeypatch.setattr(launch, "already_running", lambda port: True)
+    monkeypatch.setattr(launch, "network_open", lambda port: False)
+    with pytest.raises(ValueError, match="закройте её окно"):
+        launch.run_ui(port=8511, network=True)
+
+
+def test_pause_keeps_error_on_screen(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Окно ярлыка ждёт Enter и после ошибки, иначе её не успеть прочитать."""
+    from tender.cli import main
+
+    def fail(**options: object) -> int:
+        raise ValueError("порт занят")
+
+    asked: list[str] = []
+    monkeypatch.setattr(launch, "run_ui", fail)
+    monkeypatch.setattr("builtins.input", lambda text: asked.append(text) or "")
+    assert main(["ui", "--network", "--pause"]) == 1
+    assert "порт занят" in capsys.readouterr().out and len(asked) == 1
+    assert main(["ui", "--network"]) == 1
+    assert len(asked) == 1
+
+
+def test_page_opens_when_server_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Страница открывается один раз и не раньше, чем сервер готов."""
+    answers = iter([False, True])
+    opened: list[str] = []
+    monkeypatch.setattr(launch, "port_busy", lambda port: next(answers))
+    monkeypatch.setattr(launch.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(launch.webbrowser, "open", opened.append)
+    launch._open_when_ready(8511)
+    assert opened == ["http://127.0.0.1:8511"]

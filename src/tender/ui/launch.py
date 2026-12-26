@@ -15,15 +15,17 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import webbrowser
 from pathlib import Path
+from threading import Thread
 from types import FrameType
 from typing import Any
 
 import httpx
 
 from tender.jobs.queue import worker_alive
-from tender.ui.access import ensure_password, new_password
+from tender.ui.access import ensure_password, load_password, new_password
 
 #: Приложение, которое запускает Streamlit.
 APP_PATH = Path(__file__).with_name("app.py")
@@ -51,8 +53,14 @@ _SIGNALS: tuple[int, ...] = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 _SERVER_GRACE = 10.0
 _WORKER_GRACE = 15.0
 
+#: Сколько ждать запуска сервера, чтобы открыть страницу, секунды.
+_START_WAIT = 60.0
+
 #: Имя файла ярлыка рабочего стола.
 SHORTCUT_NAME = "tender-analyzer.desktop"
+
+#: Второй ярлык: тот же запуск, но с доступом с других компьютеров.
+NETWORK_SHORTCUT_NAME = "tender-analyzer-network.desktop"
 
 #: Префикс переменных окружения, которые ярлык переносит в команду запуска.
 TENDER_ENV_PREFIX = "TENDER_"
@@ -115,6 +123,17 @@ def already_running(port: int) -> bool:
     return response.status_code == 200 and worker_alive()
 
 
+def network_open(port: int) -> bool:
+    """Закрыто ли работающее приложение паролем, то есть пускает ли оно из сети."""
+    try:
+        response = httpx.get(
+            f"http://127.0.0.1:{port}/_stcore/host-config", timeout=3, trust_env=False
+        )
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 401
+
+
 def _quote(value: str) -> str:
     """Один аргумент команды в кавычках, пригодный для строки ``Exec=``.
 
@@ -144,43 +163,49 @@ def _tender_env() -> list[tuple[str, str]]:
     )
 
 
-def shortcut_text() -> str:
+def shortcut_text(network: bool = False) -> str:
     """Текст ярлыка рабочего стола для запуска приложения.
 
     Ярлык не видит переменные из ``.bashrc``, поэтому все непустые переменные
     ``TENDER_*`` подставляются в команду через ``env``. Путь интерпретатора не
     разрешается: внутри виртуального окружения должен остаться путь окружения.
 
+    Args:
+        network: Ярлык включает доступ с других компьютеров. Его окно не
+            закрывается само: в нём пароль или причина, почему доступа нет.
+
     Returns:
         Готовое содержимое .desktop-файла, заканчивающееся переводом строки.
     """
     command = [_quote(sys.executable), "-m", "tender.cli", "ui"]
+    if network:
+        command += ["--network", "--pause"]
     env = _tender_env()
     if env:
         command = ["env", *(_quote(f"{name}={value}") for name, value in env), *command]
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Анализ тендеров\n"
+        f"Name=Анализ тендеров{': доступ по паролю' if network else ''}\n"
         f"Exec={' '.join(command)}\n"
         "Terminal=true\n"
     )
 
 
-def install_shortcut(apps_dir: Path | None = None) -> Path:
-    """Записать ярлык рабочего стола и вернуть путь к файлу.
+def install_shortcuts(apps_dir: Path | None = None) -> list[Path]:
+    """Записать оба ярлыка, обычный и с доступом по паролю; вернуть пути к ним.
 
     Args:
         apps_dir: Каталог ярлыков; по умолчанию ``~/.local/share/applications``.
-
-    Returns:
-        Путь созданного файла ``tender-analyzer.desktop``.
     """
     folder = apps_dir if apps_dir is not None else Path.home() / ".local" / "share" / "applications"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / SHORTCUT_NAME
-    path.write_text(shortcut_text(), encoding="utf-8")
-    return path
+    paths = []
+    for name, network in ((SHORTCUT_NAME, False), (NETWORK_SHORTCUT_NAME, True)):
+        path = folder / name
+        path.write_text(shortcut_text(network), encoding="utf-8")
+        paths.append(path)
+    return paths
 
 
 def _finish(process: subprocess.Popen[Any] | None, timeout: float) -> None:
@@ -211,7 +236,21 @@ def _announce(password: str, port: int) -> None:
     print("Программа открыта для других компьютеров.")
     print(f"Пароль для входа: {password}")
     print(f"Порт для роутера: {port}")
-    print("Чтобы закрыть доступ, нажмите Ctrl+C.", flush=True)
+    print("Чтобы закрыть доступ, закройте окно, где запущена программа.", flush=True)
+
+
+def _open_when_ready(port: int) -> None:
+    """Открыть страницу, как только сервер начнёт отвечать.
+
+    Закрытое паролем приложение Streamlit запускает как сервер ASGI и
+    браузер при этом сам не открывает.
+    """
+    deadline = time.monotonic() + _START_WAIT
+    while time.monotonic() < deadline:
+        if port_busy(port):
+            webbrowser.open(f"http://127.0.0.1:{port}")
+            return
+        time.sleep(0.3)
 
 
 def run_ui(
@@ -238,12 +277,16 @@ def run_ui(
             доступа из сети или файл пароля испорчен.
     """
     if port_busy(port):
-        if network:
+        running = already_running(port)
+        if network and (change_password or not running or not network_open(port)):
             raise ValueError(
-                f"порт {port} занят. Если программа уже открыта, закройте её окно "
-                "терминала и повторите команду"
+                f"порт {port} занят, доступ не изменён. Скорее всего, программа уже "
+                "запущена. Дождитесь конца обработки, закройте её окно терминала и "
+                "запустите доступ ещё раз"
             )
-        if already_running(port):
+        if running:
+            if network:
+                _announce(load_password(), port)
             print("Программа уже запущена, открываю страницу")
             if open_browser:
                 webbrowser.open(f"http://127.0.0.1:{port}")
@@ -262,6 +305,8 @@ def run_ui(
         if not worker_alive():
             worker = popen(worker_command())
         server = popen(streamlit_command(port, headless=not open_browser, network=network))
+        if network and open_browser:
+            Thread(target=_open_when_ready, args=(port,), daemon=True).start()
         return int(server.wait())
     finally:
         # Выход из finally без печати: терминал может быть уже закрыт.

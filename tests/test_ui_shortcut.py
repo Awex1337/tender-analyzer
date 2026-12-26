@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from tender.ui.launch import SHORTCUT_NAME, install_shortcut, shortcut_text
+from tender.ui.launch import (
+    NETWORK_SHORTCUT_NAME,
+    SHORTCUT_NAME,
+    install_shortcuts,
+    shortcut_text,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -56,11 +61,24 @@ def test_dollar_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert '"TENDER_DATA_DIR=a\\\\$b"' in _exec_line(shortcut_text())
 
 
-def test_install_shortcut_writes_file(tmp_path: Path) -> None:
-    """Файл ярлыка создаётся в указанном каталоге и содержит Terminal=true."""
-    path = install_shortcut(tmp_path)
-    assert path == tmp_path / SHORTCUT_NAME
-    assert "Terminal=true" in path.read_text(encoding="utf-8")
+def test_network_shortcut_opens_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Второй ярлык включает доступ, не закрывает окно и называется иначе."""
+    monkeypatch.setenv("TENDER_DATA_DIR", "/data")
+    text = shortcut_text(network=True)
+    assert _exec_line(text) == (
+        f'Exec=env "TENDER_DATA_DIR=/data" "{sys.executable}" -m tender.cli ui --network --pause'
+    )
+    assert "Name=Анализ тендеров: доступ по паролю\n" in text
+    assert "Name=Анализ тендеров\n" in shortcut_text()
+
+
+def test_install_shortcuts_writes_both_files(tmp_path: Path) -> None:
+    """Создаются оба ярлыка; доступ из сети включает только второй."""
+    usual, network = install_shortcuts(tmp_path)
+    assert (usual, network) == (tmp_path / SHORTCUT_NAME, tmp_path / NETWORK_SHORTCUT_NAME)
+    assert "Terminal=true" in usual.read_text(encoding="utf-8")
+    assert "--network" not in usual.read_text(encoding="utf-8")
+    assert "--network" in network.read_text(encoding="utf-8")
 
 
 def test_cli_install_shortcut(
@@ -79,4 +97,5 @@ def test_cli_install_shortcut(
     from tender.cli import main
 
     assert main(["ui", "--install-shortcut"]) == 0
-    assert (home / ".local" / "share" / "applications" / SHORTCUT_NAME).is_file()
+    folder = home / ".local" / "share" / "applications"
+    assert (folder / SHORTCUT_NAME).is_file() and (folder / NETWORK_SHORTCUT_NAME).is_file()

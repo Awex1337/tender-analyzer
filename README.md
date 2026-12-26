@@ -34,7 +34,7 @@ uv run pytest -q
   JSON-отчёты в `$TENDER_DATA_DIR/bench/<дата>/`;
 - `tender ui` — программа в браузере, только на этом компьютере;
 - `tender ui --network` — то же, но с доступом из сети по паролю;
-- `tender ui --install-shortcut` — ярлык в списке приложений;
+- `tender ui --install-shortcut` — ярлыки в списке приложений, обычный и с доступом по паролю;
 - `tender worker` — обработчик очереди, запускается вместе с `tender ui`.
 
 Примеры:

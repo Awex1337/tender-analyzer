@@ -46,20 +46,33 @@ def _run_job(args: argparse.Namespace) -> int:
 
 def _run_ui(args: argparse.Namespace) -> int:
     """Запустить приложение и воркер очереди одной командой."""
-    from tender.ui.launch import install_shortcut, run_ui
+    from tender.ui.launch import install_shortcuts, run_ui
 
     if args.install_shortcut:
-        path = install_shortcut()
-        print(f"Ярлык создан: {path}")
-        print("Изменили настройки TENDER_* — создайте ярлык заново")
+        for path in install_shortcuts():
+            print(f"Ярлык создан: {path}")
+        print("Изменили настройки TENDER_* — создайте ярлыки заново")
         return 0
 
-    return run_ui(
-        port=args.port,
-        open_browser=not args.no_browser,
-        network=args.network or args.new_password,
-        change_password=args.new_password,
-    )
+    try:
+        code = run_ui(
+            port=args.port,
+            open_browser=not args.no_browser,
+            network=args.network or args.new_password,
+            change_password=args.new_password,
+        )
+    except (ValueError, OSError) as error:
+        if not args.pause:
+            raise
+        print(f"Не получилось: {error}")
+        code = 1
+    # Ctrl+C и закрытие окна сюда не доходят: run_ui завершает программу сам.
+    if args.pause:
+        try:
+            input("Чтобы закрыть это окно, нажмите Enter.")
+        except EOFError:
+            pass
+    return code
 
 
 def add_commands(subcommands: _SubParsersAction) -> None:
@@ -100,8 +113,13 @@ def add_commands(subcommands: _SubParsersAction) -> None:
         help="То же, что --network, но с новым паролем; прежний перестанет действовать.",
     )
     ui.add_argument(
+        "--pause",
+        action="store_true",
+        help="Для ярлыка: не закрывать окно с сообщением, пока не нажат Enter.",
+    )
+    ui.add_argument(
         "--install-shortcut",
         action="store_true",
-        help="Создать ярлык рабочего стола и не запускать приложение.",
+        help="Создать ярлыки, обычный и с доступом по паролю, и не запускать приложение.",
     )
     ui.set_defaults(handler=_run_ui)

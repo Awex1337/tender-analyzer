@@ -20,7 +20,7 @@ from tender.ingest.inventory import (
 from tender.ingest.overrides import load_overrides
 from tender.jobs.queue import JobStatus, latest_status, submit, write_status
 from tender.tender_files import raw_files, removed_files
-from tender.ui.documents import TYPE_LABELS, _kind_option, set_relevant, set_type
+from tender.ui.documents import TYPE_LABELS, _kind_option, include_all, set_relevant, set_type
 from tender.trash import delete_tender, list_trash, restore_tender
 from tender.used_documents import is_outdated, save_used
 
@@ -336,3 +336,53 @@ def test_kinds_are_found_by_typing() -> None:
     labels = [_kind_option(kind.value) for kind in TYPE_LABELS]
     assert "Ведомость объемов работ" in labels
     assert not any("ё" in label for label in labels)
+
+
+def test_all_files_can_be_added(tender_dir: Path) -> None:
+    """«Добавить все» включает каждый читаемый файл, кроме копий и книги расчёта."""
+    _add_section("в.pdf", section="structures")
+    path = work_dir(SLUG) / "inventory.json"
+    inv = load_inventory(path)
+    for name, doc_type, copy in (
+        ("копия.docx", DocType.UNKNOWN, "а.docx"),
+        ("книга.xlsx", DocType.ANSWER_BOOK, None),
+        ("чертёж.dwg", DocType.UNKNOWN, None),
+        ("смета.xlsx", DocType.ESTIMATE, None),
+    ):
+        inv.documents.append(
+            DocumentRecord(
+                path=name, ext=Path(name).suffix, size=1, sha256=name, doc_type=doc_type,
+                duplicate_of=copy, duplicate_reason="same_hash" if copy else None,
+            )
+        )
+    save_inventory(inv, path)
+
+    at = open_documents()
+    at.button(key="files-include").click().run()
+    assert not load_overrides(work_dir(SLUG) / "inventory.overrides.json")
+    at.button(key="files-yes").click().run()
+    assert not at.exception
+
+    found = {item.path: item for item in load_inventory(path).documents}
+    assert {name for name, item in found.items() if item.relevant} == {"а.docx", "б.xlsx", "в.pdf", "смета.xlsx"}
+    assert found["а.docx"].doc_type is DocType.SPEC_DRAWING
+    assert found["в.pdf"].doc_type is DocType.SPEC_DRAWING and found["в.pdf"].section == "structures"
+    assert found["смета.xlsx"].doc_type is DocType.ESTIMATE
+    assert is_outdated(SLUG)
+    assert at.button(key="files-include").disabled
+
+
+def test_choices_can_be_forgotten(tender_dir: Path) -> None:
+    """«Вернуть в исходное состояние» стирает выбор и заново проверяет состав, файлы не трогает."""
+    assert open_documents().button(key="files-forget").disabled
+    set_type(SLUG, "а.docx", DocType.TECH_PART)
+    include_all(SLUG)
+    at = open_documents()
+    at.button(key="files-forget").click().run()
+    at.button(key="files-yes").click().run()
+    assert not at.exception
+    assert load_overrides(work_dir(SLUG) / "inventory.overrides.json") == {}
+    assert raw_files(SLUG) == ["а.docx", "б.xlsx"]
+    status = latest_status(SLUG)
+    assert status is not None and status.check_only
+    assert at.button(key="files-include").disabled

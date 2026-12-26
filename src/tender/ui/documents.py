@@ -10,12 +10,14 @@ from __future__ import annotations
 import hashlib
 import html
 from collections.abc import Callable
+from pathlib import PurePosixPath
 from typing import Any
 
 import streamlit as st
 
 from tender.composition import Composition, FileCheck, check_composition
 from tender.config import gold_dir, work_dir
+from tender.extract.run import is_supported
 from tender.ingest.inventory import DocType, Inventory, load_inventory, save_inventory
 from tender.ingest.overrides import (
     OVERRIDES_NAME,
@@ -48,6 +50,8 @@ from tender.workspace import create_tender, list_tenders, rename_tender, require
 
 __all__ = [
     "TYPE_LABELS",
+    "forget_choices",
+    "include_all",
     "mark_checked",
     "read_whole",
     "render",
@@ -103,16 +107,19 @@ def _bump() -> None:
     st.session_state[_VERSION_KEY] = st.session_state.get(_VERSION_KEY, 0) + 1
 
 
-def _override(slug: str, path: str, change: Callable[[DocOverride | None], DocOverride]) -> None:
-    """Записать правку одного файла и применить её к описи."""
+def _save_choices(slug: str, changed: dict[str, DocOverride]) -> None:
+    """Записать правки файлов и применить их к описи."""
     work = work_dir(slug)
     remember_used(slug)
-    overrides = load_overrides(work / OVERRIDES_NAME)
-    override = change(overrides.get(path))
-    overrides[path] = override
-    save_overrides(work / OVERRIDES_NAME, overrides)
+    save_overrides(work / OVERRIDES_NAME, load_overrides(work / OVERRIDES_NAME) | changed)
     inv = load_inventory(work / _INVENTORY_NAME)
-    save_inventory(apply_overrides(inv, {path: override}), work / _INVENTORY_NAME)
+    save_inventory(apply_overrides(inv, changed), work / _INVENTORY_NAME)
+
+
+def _override(slug: str, path: str, change: Callable[[DocOverride | None], DocOverride]) -> None:
+    """Записать правку одного файла и применить её к описи."""
+    old = load_overrides(work_dir(slug) / OVERRIDES_NAME).get(path)
+    _save_choices(slug, {path: change(old)})
 
 
 def set_type(slug: str, path: str, doc_type: DocType) -> None:
@@ -145,6 +152,44 @@ def set_relevant(slug: str, path: str, relevant: bool) -> None:
     _override(
         slug, path, lambda old: (old or DocOverride()).model_copy(update={"relevant": relevant})
     )
+
+
+def _can_include(item: FileCheck) -> bool:
+    """Файл сейчас не читается, но прочитать его можно; книга сметчика и копии не в счёт."""
+    return (
+        item.usable
+        and not item.will_read
+        and not item.copy
+        and item.doc_type is not DocType.ANSWER_BOOK
+        and is_supported(whole_type(item.path), PurePosixPath(item.path).suffix.lower())
+    )
+
+
+def include_all(slug: str) -> None:
+    """Учитывать все файлы, которые программа умеет читать.
+
+    Тип файла остаётся, если такой файл читается; иначе он читается целиком.
+    """
+    work = work_dir(slug)
+    overrides = load_overrides(work / OVERRIDES_NAME)
+    changed = {}
+    for item in check_composition(load_inventory(work / _INVENTORY_NAME)).files:
+        if not _can_include(item):
+            continue
+        ext = PurePosixPath(item.path).suffix.lower()
+        if item.doc_type is DocType.PROJECT_SECTION or not is_supported(item.doc_type, ext):
+            changed[item.path] = DocOverride(
+                doc_type=whole_type(item.path), section=item.section or None
+            )
+        else:
+            old = overrides.get(item.path) or DocOverride()
+            changed[item.path] = old.model_copy(update={"relevant": True})
+    _save_choices(slug, changed)
+
+
+def forget_choices(slug: str) -> None:
+    """Забыть всё, что человек выбрал для файлов; решения программы вернёт проверка состава."""
+    save_overrides(work_dir(slug) / OVERRIDES_NAME, {})
 
 
 def _change(slug: str, action: Callable[[], None]) -> None:
@@ -446,6 +491,53 @@ def _all_files(slug: str) -> None:
     st.session_state[files_search_key(slug)] = ""
 
 
+@st.dialog("Добавить все файлы?")
+def _include_dialog(slug: str, count: int, skipped: int) -> None:
+    st.write(
+        f"Программа прочитает целиком и те файлы, которые сейчас не учитываются: {count}. "
+        "В перечне может появиться много лишних строк."
+    )
+    if skipped:
+        st.write(f"Не добавятся копии, архивы, книга расчёта и файлы, которые программа не читает: {skipped}.")
+    with st.container(horizontal=True):
+        if st.button("Добавить все", key="files-yes", type="primary"):
+            _change(slug, lambda: include_all(slug))
+            st.rerun()
+        if st.button("Не менять", key="files-no"):
+            st.rerun()
+
+
+@st.dialog("Вернуть в исходное состояние?")
+def _forget_dialog(slug: str, count: int) -> None:
+    st.write(
+        f"Файлов, для которых вы что-то выбрали: {count}. Для них снова будет то, что программа "
+        "определила сама: что это за файл и учитывать ли его. Отметки «Проверен» тоже снимутся."
+    )
+    st.write("Ваш выбор сотрётся, вернуть его кнопкой будет нельзя. Сами файлы останутся на месте.")
+    with st.container(horizontal=True):
+        if st.button("Вернуть в исходное состояние", key="files-yes", type="primary"):
+            _files_change(slug, lambda: forget_choices(slug))
+            st.rerun()
+        if st.button("Не менять", key="files-no"):
+            st.rerun()
+
+
+def _all_buttons(slug: str, items: list[FileCheck], active: bool) -> None:
+    """Действия сразу со всеми файлами: учитывать все и вернуть решения программы."""
+    count = sum(map(_can_include, items))
+    skipped = sum(not item.will_read for item in items) - count
+    try:
+        chosen = len(load_overrides(work_dir(slug) / OVERRIDES_NAME))
+    except (ValueError, OSError) as error:
+        st.warning(f"Выбор файлов не читается: {error}")
+        chosen = 0
+    with st.container(horizontal=True, key="files-all"):
+        if st.button("Добавить все", key="files-include", icon=":material/done_all:", disabled=active or not count):
+            _include_dialog(slug, count, skipped)
+        if st.button("Вернуть в исходное состояние", key="files-forget", icon=":material/undo:", disabled=active or not chosen):
+            _forget_dialog(slug, chosen)
+
+
 def _files_table(
     slug: str, no: int, found: Composition, shown: list[FileCheck], active: bool
 ) -> None:
@@ -456,6 +548,7 @@ def _files_table(
         f"Не читается: {len(found.unread)}."
         + (f" Показано: {len(shown)}." if len(shown) < len(found.files) else "")
     )
+    _all_buttons(slug, found.files, active)
     if found.files and not shown:
         st.info("Таких файлов нет.")
         return

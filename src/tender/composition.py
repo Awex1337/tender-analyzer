@@ -65,6 +65,7 @@ class FileCheck:
         section: Раздел проектной документации; пусто — файл не раздел.
         search: Что программа ищет в файле; пусто — говорить об этом незачем.
         doubt: Почему файл стоит проверить человеку; пусто — не стоит или уже проверен.
+        copy: Это копия другого файла тендера.
     """
 
     path: str
@@ -78,6 +79,7 @@ class FileCheck:
     section: str = ""
     search: str = ""
     doubt: str = ""
+    copy: bool = False
 
     @property
     def label(self) -> str:
@@ -232,6 +234,7 @@ def check_composition(inv: Inventory) -> Composition:
                 section=record.section or "",
                 search=_search(record, will_read) if own else "",
                 doubt=_doubt(record) if own else "",
+                copy=record.duplicate_of is not None,
             )
         )
         if record.doc_type is DocType.TECH_PART and usable and not reason:

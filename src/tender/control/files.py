@@ -9,7 +9,9 @@ import os
 import re
 import shutil
 import stat
+import sys
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -70,27 +72,96 @@ def selection(names: list[str], count: int) -> None:
     require(len(set(names)) == count, "Номера пакетов не должны повторяться.")
 
 
+def mounts() -> list[Path]:
+    paths = [Path("/usr"), PROJECT / "src", PROJECT / ".venv"]
+    paths += [Path("/etc") / name for name in ("fonts", "ld.so.cache", "libreoffice", "alternatives")
+              if (Path("/etc") / name).exists()]
+    base = Path(sys.base_prefix).resolve()
+    if not base.is_relative_to("/usr"):
+        paths.append(base)
+    return paths
+
+
+def isolation(source: Path, folder: Path, *, paths=None) -> None:
+    # При повторном запуске используем зафиксированный абсолютный путь.
+    # Не обходим исходный каталог, который может быть уже отключён.
+    require(source.is_absolute() and ".." not in source.parts, "Не задан путь защищаемого источника.")
+    separate(source, folder)
+    for path in mounts() if paths is None else paths:
+        for protected in (source, folder, Path(os.path.abspath(config.data_dir()))):
+            separate(protected, path)
+            separate(protected, path.resolve())
+
+
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+@dataclass(frozen=True)
+class Directory:
+    path: Path
+    fd: int
+
+    def confirm(self) -> None:
+        require(os.path.samestat(os.fstat(self.fd), checked(self.path).stat()),
+                "Каталог назначения подменён.")
+
+    @contextmanager
+    def create(self, name: str):
+        require(name == Path(name).name and name not in ("", ".", ".."), "Недопустимое имя каталога.")
+        self.confirm()
+        os.mkdir(name, mode=0o700, dir_fd=self.fd)
+        with directory(self.path / name, self) as child:
+            yield child
+
+
 @contextmanager
-def _open(path: Path, *, writing=False, create_under: Path | None = None):
-    """Открывать относительно дескрипторов каталогов, не следовать подменённой ссылке."""
-    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open("/", directory)
+def directory(path: Path, parent: Directory | None = None):
+    """Держим каталог открытым до конца операции. Не следуем ссылкам даже при гонке."""
+    if parent:
+        fd = os.open(path.name, _DIR, dir_fd=parent.fd)
+    else:
+        fd = os.open("/", _DIR)
     try:
-        for level, part in enumerate(path.parent.parts[1:], 1):
-            if create_under and level >= len(create_under.parts):
-                try:
-                    os.mkdir(part, mode=0o700, dir_fd=fd)
-                except FileExistsError:
-                    pass
-            child = os.open(part, directory, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL if writing else os.O_RDONLY
-        file = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=fd)
-        with os.fdopen(file, "wb" if writing else "rb") as stream:
-            info = os.fstat(file)
+        if not parent:
+            for part in path.parts[1:]:
+                child = os.open(part, _DIR, dir_fd=fd)
+                os.close(fd)
+                fd = child
+        pinned = Directory(path, fd)
+        pinned.confirm()
+        yield pinned
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _open(path: Path):
+    with directory(path.parent) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent.fd)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
                     "Допустимы только обычные файлы без жёстких ссылок.")
+            yield stream
+
+
+@contextmanager
+def _new(root: Directory, relative: Path):
+    require(not relative.is_absolute() and ".." not in relative.parts, "Небезопасный путь записи.")
+    root.confirm()
+    fd = os.dup(root.fd)
+    try:
+        for part in relative.parent.parts:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(part, _DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        file = os.open(relative.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                       0o600, dir_fd=fd)
+        with os.fdopen(file, "wb") as stream:
             yield stream
     finally:
         os.close(fd)
@@ -101,14 +172,16 @@ def read(path: Path):
         return json.load(stream)
 
 
-def publish(path: Path, payload: dict) -> None:
-    """Маркер готовности появляется только после полной записи файла."""
-    tmp = path.with_name("." + uuid4().hex)
-    with _open(checked(tmp), writing=True) as stream:
+def publish(parent: Directory, name: str, payload: dict) -> None:
+    """Запись и публикация в одном закреплённом каталоге, без повторного поиска пути."""
+    require(name in {"kit.json", "run.json"}, "Неизвестный протокол.")
+    tmp = "." + uuid4().hex
+    with _new(parent, Path(tmp)) as stream:
         stream.write(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode())
         stream.flush()
         os.fsync(stream.fileno())
-    tmp.replace(path)
+    parent.confirm()
+    os.replace(tmp, name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
 
 
 def _tree(folder: Path):
@@ -171,18 +244,45 @@ def space(path: Path, files: dict, *, run=False) -> None:
             f"Недостаточно места. Нужно не менее {math.ceil(needed / 1024**2)} МиБ.")
 
 
-def _copy(source: Path, target: Path, root: Path) -> None:
-    with _open(source) as src, _open(target, writing=True, create_under=root) as dst:
+def _copy(source: Path, target: Path, root: Directory) -> None:
+    with _open(source) as src, _new(root, target.relative_to(root.path)) as dst:
         shutil.copyfileobj(src, dst, length=1024**2)
 
 
-def copy_files(source: Path, target: Path, files: dict) -> None:
-    separate(checked(source), checked(target))
-    require(target.is_dir() and not any(target.iterdir()), "Для копии нужна новая пустая папка.")
+def copy_files(source: Path, target: Directory, files: dict) -> None:
+    separate(checked(source), checked(target.path))
+    require(not os.listdir(target.fd), "Для копии нужна новая пустая папка.")
     for key in files:
         require(not Path(key).is_absolute() and ".." not in Path(key).parts, "Небезопасный путь.")
-        _copy(source / key, target / key, target)
-    verify(target, files)
+        _copy(source / key, target.path / key, target)
+    target.confirm()
+    verify(target.path, files)
+
+
+def verified_gold(path: Path, expected: dict) -> PositionList:
+    # Один буфер для SHA-256 и разбора. Между ними файл повторно не открывается.
+    with _open(path) as stream:
+        data = stream.read()
+    require(hashlib.sha256(data).hexdigest() == expected["sha256"],
+            "Подмена входного эталона при загрузке.")
+    return PositionList.model_validate_json(data)
+
+
+def check_inputs(run: Path, files: dict) -> dict:
+    """Состав, контрольные суммы и следы замены с возвратом прежнего содержимого."""
+    stamps = {}
+    try:
+        for part in ("gold", "tenders"):
+            root = run / part
+            subset = {key.split("/", 1)[1]: value for key, value in files.items()
+                      if key.startswith(part + "/")}
+            verify(root, subset)
+            for path in (root, *root.rglob("*")):
+                info = path.lstat()
+                stamps[path] = (info.st_dev, info.st_ino, info.st_ctime_ns)
+    except (OSError, ControlError):
+        raise ControlError("Нарушена целостность входных копий документов или эталонов.") from None
+    return stamps
 
 
 def prepare(source: Path, folder: Path, names: list[str], *, count=COUNT) -> None:
@@ -193,16 +293,20 @@ def prepare(source: Path, folder: Path, names: list[str], *, count=COUNT) -> Non
     require(folder.parent.is_dir(), "Родительская папка не существует.")
     require(not any(source.samefile(parent) for parent in folder.parents),
             "Папка серии фактически находится в источнике.")
-    files = inputs(source, names)
-    space(folder.parent, files)
-    folder.mkdir(mode=0o700)
-    kit = folder / "kit"
-    kit.mkdir()
-    copy_files(source, kit, files)
-    require(inputs(source, names) == files == inputs(kit, names),
-            "Во время подготовки исходники изменились.")
-    (folder / "runs").mkdir()
-    publish(folder / "kit.json", {"folder": str(folder), "names": names, "files": files})
+    isolation(source, folder)
+    with directory(folder.parent) as parent:
+        files = inputs(source, names)
+        space(folder.parent, files)
+        with parent.create(folder.name) as destination:
+            with destination.create("kit") as kit:
+                copy_files(source, kit, files)
+                require(inputs(source, names) == files == inputs(kit.path, names),
+                        "Во время подготовки исходники изменились.")
+                kit.confirm()
+            with destination.create("runs") as runs:
+                runs.confirm()
+            publish(destination, "kit.json", {"folder": str(folder), "source": str(source),
+                                              "names": names, "files": files})
 
 
 def load_kit(folder: Path, count=COUNT) -> dict:
@@ -210,6 +314,8 @@ def load_kit(folder: Path, count=COUNT) -> dict:
     require(marker.is_file(), "Нет готового комплекта. Повторите подготовку в новой папке.")
     kit = read(marker)
     require(kit["folder"] == str(folder), "Комплект перемещён. Подготовьте новую серию.")
+    require(kit.get("source"), "Нет сведений об изоляции. Подготовьте новую серию.")
+    isolation(Path(kit["source"]), folder)
     selection(kit["names"], count)
     require(inputs(folder / "kit", kit["names"]) == kit["files"], "Комплект изменился.")
     verify(folder / "kit", kit["files"])

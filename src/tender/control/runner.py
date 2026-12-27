@@ -15,9 +15,10 @@ from tender import config
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import sha256_file
 
-from .files import (COUNT, PROJECT, ControlError, cache_files, copy_files, load_kit,
+from .files import (COUNT, PROJECT, ControlError, cache_files, check_inputs, copy_files, directory, load_kit,
                     publish, read, require, run_path, space, verify)
 from .launch import launch
+from .protocol import validate
 
 
 def _now():
@@ -56,15 +57,16 @@ def check(folder: Path, model: str, *, count=COUNT) -> dict:
     environment()
     require(os.access(folder / "runs", os.W_OK), "Нет права записи в каталог прогонов.")
     space(folder / "runs", kit["files"], run=True)
-    return launch(parameters(model), None)
+    return launch(dict(**parameters(model), _source=Path(kit["source"]), _folder=folder), None)
 
 
 def summary(folder: Path, run_id: str) -> dict:
     path = run_path(folder, run_id) / "run.json"
     require(path.is_file(), "Нет протокола. Прогон отсутствует или был прерван.")
-    report = read(path)
-    require(report["id"] == run_id, "Номер прогона в протоколе не совпадает.")
-    return report
+    try:
+        return validate(read(path), run_id, read(folder / "kit.json"))
+    except (OSError, ValueError):
+        raise ControlError("Не читается протокол или описание комплекта. Допуск запрещён.") from None
 
 
 def _seed(folder, previous, job):
@@ -79,49 +81,50 @@ def _seed(folder, previous, job):
     return hashes
 
 
-def _finish(report: dict) -> None:
-    packages = report["packages"]
-    if not packages:
-        packages.extend(dict(name=name, completed=False, errors=["Нет подтверждения завершения."],
-                             warnings=[]) for name in report["names"])
-    failed = (report["errors"] or not report.get("health", {}).get("ready")
-              or [p["name"] for p in packages] != report["names"]
-              or any(p["errors"] or not p["completed"] for p in packages))
-    review = report["dirty"] or any(p["warnings"] for p in packages)
-    report["status"] = "ошибка" if failed else "проверить" if review else "успех"
-    report["accepted"] = report["status"] == "успех"
-    report["finished"] = _now()
-
-
-def start(folder: Path, model: str, previous: str | None = None, *, count=COUNT) -> dict:
+def start(folder: Path, model: str, previous: str | None = None, *, count=COUNT,
+          idle_timeout: int = 7200) -> dict:
+    require(idle_timeout > 0, "Предел ожидания должен быть положительным.")
     kit = load_kit(folder, count)
     job = dict(**parameters(model), names=kit["names"], files=kit["files"], count=count)
     seed = _seed(folder, previous, job)
-    space(folder / "runs", {**kit["files"], **seed}, run=True)
     run_id = uuid4().hex
     root = run_path(folder, run_id)
+    with directory(root.parent) as runs:
+        space(folder / "runs", {**kit["files"], **seed}, run=True)
+        initial = environment()
+        with runs.create(run_id) as destination:
+            return _execute(destination, kit, job, seed, initial, previous, idle_timeout)
+
+
+def _execute(destination, kit, job, seed, initial, previous, idle_timeout):
+    root = destination.path
+    run_id, folder = root.name, root.parent.parent
     run = root / "data"
-    initial = environment()
     report = dict(**initial, **job, id=run_id, started=_now(), finished=None,
                   mode="автоматический", cache_from=previous, initial_cache=seed,
                   temperature=0, unknown=["квантование", "контекст сервера", "зерно генерации"],
                   packages=[], status="не завершён", accepted=False, errors=[])
-    root.mkdir(mode=0o700)
     print(f"Прогон {run_id}", flush=True)
-    protocol = root / "run.json"
-    publish(protocol, report)
+    publish(destination, "run.json", validate(report, run_id, kit))
     stage = "Копирование"
     try:
-        run.mkdir()
-        copy_files(folder / "kit", run, kit["files"])
-        if seed:
-            old = run_path(folder, previous) / "data/cache"
-            (run / "cache").mkdir()
-            copy_files(old, run / "cache", seed)
-        verify(folder / "kit", kit["files"])
-        stage = "Проверка готовности и обработка"
-        report.update(launch(dict(**job, run=str(run), commit=report["commit"], seed=seed), run))
-        stage = "Проверка сохранности"
+        with destination.create("data") as data:
+            copy_files(folder / "kit", data, kit["files"])
+            if seed:
+                old = run_path(folder, previous) / "data/cache"
+                with data.create("cache") as cache:
+                    copy_files(old, cache, seed)
+            verify(folder / "kit", kit["files"])
+            before = check_inputs(run, kit["files"])
+            data.confirm()
+            stage = "Проверка готовности и обработка"
+            result = launch(dict(**job, run=str(run), commit=report["commit"], seed=seed,
+                                 _source=Path(kit["source"]), _folder=folder,
+                                 _directory=data, _timeout=idle_timeout), run)
+            report.update(result)
+            stage = "Проверка сохранности"
+            data.confirm()
+            require(check_inputs(run, kit["files"]) == before, "Входные копии менялись во время замера.")
         verify(folder / "kit", kit["files"])
         require(read(folder / "kit.json") == kit, "Описание комплекта изменилось во время замера.")
         report["cache"] = cache_files(run)
@@ -129,8 +132,12 @@ def start(folder: Path, model: str, previous: str | None = None, *, count=COUNT)
         if environment() != initial:
             report["errors"].append("Версия или состояние проекта изменились во время замера.")
     except (Exception, KeyboardInterrupt) as exc:
-        problem = str(exc) if isinstance(exc, ControlError) else "сбой или прерывание"
+        problem = str(exc).rstrip(".") if isinstance(exc, ControlError) else "сбой или прерывание"
         report["errors"].append(f"{stage} — {problem}.")
-    _finish(report)
-    publish(protocol, report)
+    if not report["packages"]:
+        report["packages"] = [dict(name=name, completed=False, errors=["Нет подтверждения завершения."],
+                                   warnings=[]) for name in report["names"]]
+    report["finished"] = _now()
+    report = validate(report, run_id, kit, finishing=True)
+    publish(destination, "run.json", report)
     return report

@@ -63,7 +63,7 @@ def handle(args) -> int:
         if args.action == "check":
             return _show(check(folder, args.model))
         if args.action == "run":
-            return _show(start(folder, args.model, args.cache_from))
+            return _show(start(folder, args.model, args.cache_from, idle_timeout=args.idle_timeout))
         return _show(summary(folder, args.id))
     except (Exception, KeyboardInterrupt) as exc:
         stage = {"prepare": "Подготовка", "check": "Проверка", "run": "Замер", "summary": "Просмотр"}
@@ -84,6 +84,8 @@ def add_commands(subcommands):
         if action in ("check", "run"):
             command.add_argument("--model", required=True, help="Идентификатор модели в LM Studio.")
         if action == "run":
+            command.add_argument("--idle-timeout", type=int, default=7200,
+                                 help="Допустимое время без прогресса в секундах (по умолчанию 7200).")
             command.add_argument("--cache-from", help="Номер прогона без технических ошибок для копирования кэша.")
         if action == "summary":
             command.add_argument("id", help="Номер прогона.")

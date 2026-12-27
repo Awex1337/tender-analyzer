@@ -592,6 +592,8 @@ def run_bench(
     ocr_dpi: int = _DEFAULT_OCR_DPI,
     ocr_psm: int = _DEFAULT_OCR_PSM,
     commit_id: str | None = None,
+    gold_loader: Callable[[Path], PositionList] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> BenchResult:
     """Замерить качество пайплайна по списку тендеров.
 
@@ -611,6 +613,8 @@ def run_bench(
         ocr_dpi: Разрешение рендера страницы для OCR; берётся из ``ocr_info``, если оно передано.
         ocr_psm: Режим разметки страницы Tesseract; берётся из ``ocr_info``, если оно передано.
         commit_id: Короткий хеш из родительского процесса, когда Git не смонтирован.
+        gold_loader: Необязательная проверка эталона при загрузке контрольной копии.
+        on_progress: Уведомление о начале разбора документа.
 
     Returns:
         :class:`BenchResult` с итогами, путями журнала и каталога отчётов.
@@ -642,6 +646,8 @@ def run_bench(
             dpi,
             psm,
             report_dir,
+            gold_loader,
+            on_progress,
         )
         result.rows.append(item)
         if item.error:
@@ -679,6 +685,8 @@ def _run_one(
     dpi: int,
     psm: int,
     report_dir: Path,
+    gold_loader: Callable[[Path], PositionList] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> BenchTender:
     """Прогнать один тендер целиком; любая ошибка становится его ``error``."""
     item = BenchTender(tender=slug, ocr_dpi=dpi, ocr_psm=psm)
@@ -701,13 +709,14 @@ def _run_one(
         # Предыдущий прогон ищется по тем же значениям, что и в строку журнала.
         item.previous = bench_history(slug, item.model, item.ocr, item.ocr_dpi, item.ocr_psm)
 
-        gold = load_positions(gold_dir() / f"{slug}.json")
+        gold = (gold_loader or load_positions)(gold_dir() / f"{slug}.json")
         item.gold = len(gold.positions)
 
         _ensure_inventory(slug)
 
         if not assemble_only:
-            item.extraction = run_extract(slug, llm=llm, only=None, ocr=ocr)
+            progress = {"on_progress": on_progress} if on_progress else {}
+            item.extraction = run_extract(slug, llm=llm, only=None, ocr=ocr, **progress)
 
         item.assembly = run_assemble(slug, llm=llm)
 

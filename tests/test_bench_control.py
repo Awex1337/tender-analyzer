@@ -76,7 +76,8 @@ def lab(data, monkeypatch):
     monkeypatch.setattr(worker, "versions", lambda: {})
     monkeypatch.setattr(worker, "probe_ocr", lambda settings: None)
     monkeypatch.setattr(worker.TesseractOcr, "__init__", lambda self, settings: None)
-    monkeypatch.setattr(runner, "environment", lambda: {"commit": "a" * 40, "dirty": False})
+    metadata = dict(runner.environment(), commit="a" * 40, dirty=False)
+    monkeypatch.setattr(runner, "environment", lambda: metadata)
     return data
 
 
@@ -383,7 +384,7 @@ def test_only_selected_local_model(monkeypatch):
 
 def test_real_protocol_fields_and_anonymous_summary(data, monkeypatch, capsys):
     monkeypatch.setattr(runner, "launch", lambda job, run: {"health": {
-        "ready": False, "model": "недоступна", "ocr": "доступно",
+        "ready": False, "model": "недоступна", "ocr": "доступно", "programs": {}, "probe_calls": 1,
     }})
     prepare(data.src, data.folder, ["alpha"], count=1)
     assert not runner.check(data.folder, "demo", count=1)["health"]["ready"]
@@ -464,3 +465,360 @@ def test_ocr_cache_reused_without_new_recognition(lab, monkeypatch):
     other = runner.start(lab.folder, "demo", report["id"], count=1)
     assert calls == [True] and other["packages"][0]["ocr"] == "только кэш"
     assert other["packages"][0]["ocr_cache_hits"] == 1
+
+
+@pytest.mark.parametrize("change", ["gold", "restore", "transient", "raw", "missing", "added", "extracted"])
+def test_actual_inputs_changed_during_bench(lab, monkeypatch, change):
+    package(lab.src, "beta")
+    original = bench.run_extract
+    saved = None
+
+    def change_next(name, *args, **kwargs):
+        nonlocal saved
+        root = config.data_dir()
+        gold = root / "gold/beta.json"
+        doc = root / "tenders/beta/raw/Техническая часть.docx"
+        if name == "alpha":
+            if change in {"gold", "restore"}:
+                saved = gold.read_bytes()
+                value = files.read(gold)
+                value["positions"][0]["quantity"] = 654
+                gold.write_text(json.dumps(value))
+            elif change == "transient":
+                original_bytes = gold.read_bytes()
+                gold.write_bytes(b"changed")
+                gold.write_bytes(original_bytes)
+            elif change == "extracted":
+                result = original(name, *args, **kwargs)
+                (config.work_dir(name) / "files" / doc.name).write_bytes(b"changed")
+                return result
+            elif change == "raw":
+                (root / "tenders/alpha/raw/Техническая часть.docx").write_bytes(b"change")
+            elif change == "missing":
+                doc.unlink()
+            else:
+                (doc.parent / "extra.docx").touch()
+        return original(name, *args, **kwargs)
+
+    def restore_after_use(*args, **kwargs):
+        result = original_bench(*args, **kwargs)
+        if change == "restore":
+            (config.data_dir() / "gold/beta.json").write_bytes(saved)
+        return result
+
+    original_bench = worker.run_bench
+    monkeypatch.setattr(bench, "run_extract", change_next)
+    monkeypatch.setattr(worker, "run_bench", restore_after_use)
+    report = run(lab, ("alpha", "beta"))
+    assert not report["accepted"] and report["status"] == "ошибка"
+    assert "вход" in str(report["errors"] + report["packages"]).lower()
+    if change in {"gold", "restore"}:
+        assert "Подмена входного эталона" in str(report["packages"][1]["errors"])
+        assert not report["packages"][1]["completed"]
+
+
+def _archive(entries):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for key, body in entries:
+            if key in archive.namelist():
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    archive.writestr(key, body)
+            else:
+                archive.writestr(key, body)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("case", ["same", "slash", "unicode", "nested", "long", "folders", "valid", "service"])
+def test_zip_destinations(lab, case):
+    raw = next(lab.raw.iterdir())
+    doc = raw.read_bytes()
+    a, b = {
+        "slash": ("a\\b.docx", "a/b.docx"),
+        "unicode": ("#U0422.docx", "Т.docx"),
+        "folders": ("a/x.docx", "b/x.docx"),
+        "valid": ("one.docx", "two.docx"),
+        "service": ("~$draft.docx", "~$draft.docx"),
+        "long": ("я" * 170 + ".docx", ""),
+    }.get(case, ("x.docx", "x.docx"))
+    if case == "long":
+        from tender.ingest.names import shorten_name
+        b = shorten_name(a)
+    good = case in ("folders", "valid", "service")
+    packed = _archive([(a, doc if good else b"broken"), (b, doc)])
+    if case == "nested":
+        packed = _archive([("nested.zip", packed)])
+    (lab.raw / "demo.zip").write_bytes(packed)
+    report = run(lab)
+    if good:
+        assert report["accepted"]
+    else:
+        assert report["status"] == "ошибка"
+        assert "совпад" in str(report["packages"][0]["errors"]).lower()
+
+
+@pytest.mark.parametrize("damage", ["empty", "unfinished", "duplicate", "wrong", "errors", "denied",
+                                    "dirty", "types", "health", "time", "field", "client"])
+def test_reject_inconsistent_protocol_and_cache(lab, damage, capsys):
+    package(lab.src, "beta")
+    value = run(lab, ("alpha", "beta"))
+    assert value["accepted"]
+    path = output(lab, value).parent / "run.json"
+    if damage == "empty":
+        value["packages"] = []
+    elif damage == "unfinished":
+        value["finished"] = None
+    elif damage == "duplicate":
+        value["packages"][1]["name"] = "alpha"
+    elif damage == "wrong":
+        value["packages"][1]["name"] = "other"
+    elif damage == "errors":
+        value["packages"][0]["errors"].append("сбой")
+    elif damage == "denied":
+        value["accepted"] = False
+    elif damage == "dirty":
+        value["dirty"] = True
+    elif damage == "types":
+        value["packages"][1]["completed"] = 1
+    elif damage == "health":
+        value["health"]["ready"] = False
+    elif damage == "time":
+        value["finished"] = "2000-01-01T00:00:00+00:00"
+    elif damage == "field":
+        del value["commit"]
+    else:
+        value["packages"][1]["ocr"] = "ошибка"
+    path.write_text(json.dumps(value))
+    before = snapshot(lab.folder)
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, value["id"])
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo", value["id"], count=2)
+    assert cli.main(["bench-control", "summary", str(lab.folder), value["id"]]) == 1
+    assert "Допуск к приёмке — да" not in capsys.readouterr().out
+    assert snapshot(lab.folder) == before
+
+
+def test_empty_ocr_answer_needs_review(lab, monkeypatch):
+    from tender.pdf.ocr import OcrPage
+
+    make_scan_pdf(lab.raw / "ВОР.pdf", Image.new("RGB", (150, 200), "white"))
+    monkeypatch.setattr(worker.TesseractOcr, "recognize", lambda *args: OcrPage(engine="tesseract"))
+    report = run(lab)
+    assert report["status"] == "проверить"
+    package_result = report["packages"][0]
+    assert package_result["ocr"] == "выполнено" and package_result["warnings"]
+    assert not package_result["errors"]
+
+
+@pytest.mark.parametrize("name", ["ошибка OCR.dwg", "стр. 2 — ошибка OCR (пример).dwg"])
+def test_warning_phrase_in_name_is_not_an_error(lab, name):
+    (lab.raw / name).touch()
+    report = run(lab)
+    assert report["status"] == "проверить"
+    assert report["packages"][0]["ocr"] == "не требовалось"
+
+
+@pytest.mark.parametrize("operation", ["prepare", "run"])
+def test_parent_replaced_before_mkdir(lab, monkeypatch, operation):
+    before = snapshot(lab.src)
+    if operation == "prepare":
+        parent = lab.folder.parent / "target"
+        parent.mkdir()
+        lab.folder = parent / "series"
+    else:
+        prepare(lab.src, lab.folder, ["alpha"], count=1)
+        parent = lab.folder / "runs"
+    original = files.space
+
+    def swap(*args, **kwargs):
+        original(*args, **kwargs)
+        parent.rename(parent.with_name("moved"))
+        parent.symlink_to(lab.src)
+
+    monkeypatch.setattr(files if operation == "prepare" else runner, "space", swap)
+    with pytest.raises((ControlError, OSError)):
+        if operation == "prepare":
+            prepare(lab.src, lab.folder, ["alpha"], count=1)
+        else:
+            runner.start(lab.folder, "demo", count=1)
+    assert snapshot(lab.src) == before
+
+
+def test_source_under_worker_mount(data, monkeypatch):
+    project = data.src.parent / "project"
+    project.mkdir()
+    data.src.rename(project / "src")
+    monkeypatch.setattr(files, "PROJECT", project)
+    monkeypatch.setattr(launch, "PROJECT", project)
+    with pytest.raises(ControlError):
+        prepare(project / "src", data.folder, ["alpha"], count=1)
+    assert not data.folder.exists()
+
+
+def test_parent_replaced_during_run_creation(lab, monkeypatch):
+    prepare(lab.src, lab.folder, ["alpha"], count=1)
+    before = snapshot(lab.src)
+    original = runner.environment
+
+    def swap():
+        runs = lab.folder / "runs"
+        if not runs.is_symlink():
+            runs.rename(lab.folder / "kept")
+            runs.symlink_to(lab.src)
+        return original()
+
+    monkeypatch.setattr(runner, "environment", swap)
+    with pytest.raises((ControlError, OSError)):
+        runner.start(lab.folder, "demo", count=1)
+    assert snapshot(lab.src) == before
+    assert not list((lab.folder / "kept").iterdir())
+
+
+def test_protocol_publish_does_not_follow_changed_parent(data, monkeypatch):
+    import os
+
+    data.folder.mkdir()
+    original = os.replace
+    before = snapshot(data.src)
+
+    def redirect(*args, **kwargs):
+        data.folder.rename(data.folder.with_name("saved"))
+        data.folder.symlink_to(data.src)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", redirect)
+    with files.directory(data.folder) as root:
+        files.publish(root, "run.json", {"kind": "test"})
+    assert snapshot(data.src) == before
+    assert files.read(data.folder.with_name("saved") / "run.json") == {"kind": "test"}
+
+
+@pytest.mark.parametrize("kind", ["parent", "alias", "after"])
+def test_protected_source_and_resolved_mounts(data, monkeypatch, kind):
+    project = data.src / "nested" if kind == "parent" else data.src.parent / "tools"
+    project.mkdir()
+    if kind == "after":
+        prepare(data.src, data.folder, ["alpha"], count=1)
+    if kind != "parent":
+        (project / ".venv").symlink_to(data.src)
+    monkeypatch.setattr(files, "PROJECT", project)
+    with pytest.raises(ControlError):
+        if kind == "after":
+            runner.start(data.folder, "demo", count=1)
+        else:
+            prepare(data.src, data.folder, ["alpha"], count=1)
+
+
+def test_valid_unfinished_protocol(lab, monkeypatch):
+    prepare(lab.src, lab.folder, ["alpha"], count=1)
+    original = runner.publish
+
+    def stop(parent, name, value):
+        original(parent, name, value)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "publish", stop)
+    with pytest.raises(KeyboardInterrupt):
+        runner.start(lab.folder, "demo", count=1)
+    root, = (lab.folder / "runs").iterdir()
+    report = runner.summary(lab.folder, root.name)
+    assert report["status"] == "не завершён" and not report["accepted"]
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo", root.name, count=1)
+
+
+@pytest.mark.parametrize("kind", ["silent", "partial", "progress", "ok", "interrupt", "exit"])
+def test_process_lifetime(data, monkeypatch, kind):
+    import os
+    import subprocess
+    import sys
+
+    child_file = data.src.parent / "pid"
+    script = f"""
+import os, sys, time
+from pathlib import Path
+Path({str(child_file)!r}).write_text(str(os.getpid()))
+sys.stdin.readline()
+"""
+    if kind == "progress":
+        script += 'for i in range(8):\n    print(\'{"progress":true}\', flush=True)\n    time.sleep(0.1)\n'
+    if kind == "partial":
+        script += 'print(\'{"progress":true}\', flush=True)\nprint("{", end="", flush=True)\n'
+    if kind in {"ok", "progress", "exit"}:
+        script += 'print(\'{"result":{"done":true}}\', flush=True)\n'
+    if kind not in {"ok", "progress"}:
+        script += "time.sleep(10)\n"
+    monkeypatch.setattr(launch, "command", lambda *_: [sys.executable, "-B", "-c", script])
+    job = dict(_source=data.src, _folder=data.folder, _timeout=0.5)
+    if kind == "interrupt":
+        def stop(child, *args):
+            child_file.write_text(str(child.pid))
+            raise KeyboardInterrupt
+        monkeypatch.setattr(launch, "_exchange", stop)
+    outside = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(10)"])
+    try:
+        if kind in ("progress", "ok"):
+            assert launch.launch(job, None) == {"done": True}
+        elif kind == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                launch.launch(job, None)
+        else:
+            with pytest.raises(ControlError, match="прогресса|завис"):
+                launch.launch(job, None)
+        assert outside.poll() is None
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(child_file.read_text()), 0)
+    finally:
+        outside.terminate()
+        outside.wait()
+
+
+def test_timeout_saved_and_group_stopped(data, monkeypatch):
+    import fcntl
+    import sys
+    import time
+
+    lock = data.src.parent / "child-lock"
+    nested = f"import time, fcntl; f=open({str(lock)!r}, 'w'); fcntl.flock(f, 2); time.sleep(10)"
+    script = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {nested!r}]); time.sleep(10)"
+    monkeypatch.setattr(launch, "command", lambda *_: [sys.executable, "-B", "-c", script])
+    prepare(data.src, data.folder, ["alpha"], count=1)
+    report = runner.start(data.folder, "demo", count=1, idle_timeout=0.6)
+    assert "Нет прогресса" in report["errors"][0] and not report["accepted"]
+    assert runner.summary(data.folder, report["id"])["status"] == "ошибка"
+    with lock.open() as stream:
+        for _ in range(30):
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.02)
+        else:
+            pytest.fail("Вложенный процесс не остановлен")
+
+
+@pytest.mark.parametrize("extension", ["7z", "rar"])
+def test_unverified_external_archive_needs_review(lab, monkeypatch, extension):
+    (lab.raw / f"one.{extension}").write_bytes(b"archive")
+    monkeypatch.setattr("tender.ingest.unpack._unpack_external", lambda *args: (0, []))
+    report = run(lab)
+    assert report["status"] == "проверить"
+    assert "полнота внешней распаковки" in str(report["packages"][0]["warnings"])
+
+
+def test_page_open_failure_is_technical(lab, monkeypatch):
+    from tender.pdf import ocr
+
+    make_scan_pdf(lab.raw / "ВОР.pdf", Image.new("RGB", (140, 180), "white"))
+
+    def unavailable(*args):
+        raise OSError("страницу не открыть")
+
+    monkeypatch.setattr(ocr, "render_page", unavailable)
+    report = run(lab)
+    assert report["status"] == "ошибка"
+    assert "страницу не открыть" in str(report["packages"][0]["errors"])

@@ -22,7 +22,7 @@ from tender.llm.client import LLMClient, LLMError, LLMResponseError, LLMUnavaila
 from tender.pdf.ocr import CachedOcr, TesseractOcr
 
 from .audit import audit
-from .files import ControlError, cache_files, checked, require, selection, space, verify
+from .files import ControlError, cache_files, check_inputs, checked, require, selection, space, verified_gold
 
 
 class _Pipe(httpx.BaseTransport):
@@ -68,6 +68,7 @@ class _Engine(TesseractOcr):
 
 class _Ocr(CachedOcr):
     def page(self, path, sha256, number):
+        self.progress()
         before = self.engine.calls
         try:
             answer = super().page(path, sha256, number)
@@ -79,6 +80,8 @@ class _Ocr(CachedOcr):
         if self.stats["ocr"] != "ошибка":
             self.stats["ocr"] = "выполнено" if self.engine.calls else "только кэш"
         self.stats["ocr_pages"] += 1
+        if not answer.words and not answer.text.strip():
+            self.stats["empty"].add((str(Path(path).relative_to(self.files)), number))
         return answer
 
 
@@ -134,7 +137,7 @@ def guard(run: Path) -> None:
             "Нет нового изолированного каталога данных.")
 
 
-def process(job: dict) -> dict:
+def process(job: dict, progress=lambda: None) -> dict:
     model = config.LLMSettings(**job["model"], base_url=config.DEFAULT_LLM_BASE)
     ocr = config.OcrSettings(**job["ocr"])
     health = ready(model, ocr)
@@ -144,39 +147,53 @@ def process(job: dict) -> dict:
     guard(run)
     names, files = job["names"], job["files"]
     selection(names, job["count"])
-    for part in ("gold", "tenders"):
-        verify(run / part, {key.split("/", 1)[1]: value for key, value in files.items()
-                            if key.startswith(part + "/")})
+    before = check_inputs(run, files)
     require(cache_files(run) == job["seed"], "Начальный кэш изменён.")
     usage = {}
     current = {}
     with ExitStack() as stack:
         def make_llm(name):
             nonlocal current
+            progress()
             space(run, {})
             client = _Client.from_settings(model, config.llm_cache_dir(),
                                            config.work_dir(name) / "logs/llm.jsonl", transport=_Pipe())
             stack.callback(client.close)
-            current = dict(model="не требовалась", ocr="не требовалось", ocr_pages=0, ocr_cache_hits=0)
+            current = dict(model="не требовалась", ocr="не требовалось", ocr_pages=0,
+                           ocr_cache_hits=0, empty=set(), opened={}, name=name)
             client.stats = usage[name] = current
             return client
 
         def make_ocr():
             reader = _Ocr(_Engine(ocr), config.ocr_cache_dir(), ocr)
             reader.stats = current
+            reader.progress = progress
+            reader.files = config.work_dir(current["name"]) / "files"
             return reader
 
+        def document_started(index, total, path):
+            progress()
+            document = config.work_dir(current["name"]) / "files" / path
+            current["opened"][path] = document.stat().st_ctime_ns
+
         result = run_bench(names, make_llm, make_ocr, ocr_info=ocr, tag=run.parent.name,
-                           commit_id=job["commit"][:12])
+                           commit_id=job["commit"][:12], on_progress=document_started,
+                           gold_loader=lambda p: verified_gold(p, files[str(p.relative_to(run))]))
     for row in result.rows:
         usage.setdefault(row.tender, {}).update(llm_calls=row.llm_calls, cache_hits=row.cache_hits)
-    return {"health": health, **audit(result, names, files, usage)}
+    report = audit(result, names, files, usage)
+    try:
+        require(check_inputs(run, files) == before, "Входные файлы менялись во время обработки.")
+    except ControlError as exc:
+        report["errors"].append(str(exc))
+    return {"health": health, **report}
 
 
 def main():
     with redirect_stdout(sys.stderr):
         try:
-            result = process(json.loads(sys.stdin.readline()))
+            result = process(json.loads(sys.stdin.readline()),
+                             lambda: print('{"progress":true}', file=sys.__stdout__, flush=True))
         except ControlError as exc:
             result = {"errors": [str(exc)]}
         except Exception:

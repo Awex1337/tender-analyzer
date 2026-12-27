@@ -25,6 +25,10 @@ class AttemptError(Exception):
     """Можно прочитать архив другим инструментом."""
 
 
+class ListingError(AttemptError):
+    """Не удалось получить список вложений."""
+
+
 class Refusal(Exception):
     """Нельзя продолжать распаковку этого архива."""
 
@@ -59,7 +63,9 @@ def _failure(tool: str, code: int, detail: bytes) -> None:
         raise Refusal(_VOLUME)
     if any(word in text for word in ("unsafe path", "path traversal", "symbolic link")):
         raise Refusal("небезопасный путь или ссылка")
-    if "unsupported method" in text or "unknown method" in text:
+    if "unable to determine current user name" in text:
+        reason = "не удалось определить пользователя для чтения списка"
+    elif "unsupported method" in text or "unknown method" in text:
         reason = "метод сжатия не поддерживается"
     elif (tool == "unrar" and code == 3) or any(word in text for word in (
             "corrupt", "crc failed", "checksum error", "unexpected end", "data error", "headers error"
@@ -145,7 +151,7 @@ def _lsar(data: str) -> Iterator[Entry]:
             raise AttemptError("признаки повреждения вложения")
         folder = bool(item.get("XADIsDirectory"))
         yield Entry(item["XADFileName"], 0 if folder else item["XADFileSize"],
-                    item.get("RARCRC32", item.get("7zCRC32")), folder)
+                    item.get("RAR5CRC32", item.get("RARCRC32", item.get("7zCRC32"))), folder)
 
 
 def _technical(data: str, rar: bool) -> Iterator[Entry]:
@@ -178,8 +184,8 @@ def _technical(data: str, rar: bool) -> Iterator[Entry]:
             raise Refusal(_VOLUME)
         attrs = fields.get("Attributes", "")
         if (fields.get("Type", "File") not in ("File", "Directory")
-                or "Symbolic Link" in fields or "Hard Link" in fields
-                or re.search(r"(?:^| )[lbcps][rwx-]{9}", attrs)):
+                or fields.get("Symbolic Link") or fields.get("Hard Link") or fields.get("Copy Link")
+                or re.search(r"(?:^| )[lbcps][rwxstST-]{9}", attrs)):
             raise Refusal(_LINK)
         folder = (fields.get("Type") == "Directory" or fields.get("Folder") == "+"
                   or attrs.startswith("D"))

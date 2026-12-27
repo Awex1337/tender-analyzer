@@ -963,3 +963,18 @@ def test_rar_fallback_audit(lab, monkeypatch, recovered):
     else:
         assert report["status"] == "ошибка"
         assert "архив не распакован" in str(package["errors"])
+
+
+def test_lsar_has_only_synthetic_user_in_sandbox():
+    import os
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        fd = launch._sandbox_user(stack)
+        args = launch.command(None, user_fd=fd)
+        i = args.index("/etc/passwd")
+        assert args[i-2:i] == ["--ro-bind-data", str(fd)]
+        assert args.count("/etc/passwd") == 1
+        assert os.read(fd, 4096).decode() == (
+            f"worker:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/false\n"
+        )

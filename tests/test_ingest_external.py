@@ -270,3 +270,67 @@ def test_missing_lsar_skips_unar(package):
     message, = unpack.unpack_all(package)["том.rar"]
     assert "7z (резерв" in message and "отсутствует lsar" in message
     assert calls(package) == ["7z", "7z"]
+
+
+def test_7z_retries_when_lsar_cannot_print_dates(package):
+    (package / "том.rar").rename(package / "том.7z")
+    program(package, "lsar", """
+print('{"lsarContents": [{"XADLastModificationDate": ')
+sys.exit("Unable to determine current user name")
+""")
+    program(package, "unar", "sys.exit(1)")
+    seven(package)
+    message, = unpack.unpack_all(package)["том.7z"]
+    assert "7z (резерв" in message and "определить пользователя" in message
+    assert calls(package) == ["lsar", "7z", "7z"]
+    assert (package / "том__unpacked/Папка/Лист.txt").read_bytes() == b"test"
+
+
+@pytest.mark.parametrize(("checksum", "content", "valid"), [
+    (2286445522, b"123", True),
+    (2286445522, b"124", False),
+    (0, b"123", False),
+    (None, b"123", True),
+])
+def test_lsar_rar5_crc(package, checksum, content, valid):
+    item = {"XADFileName": "test.txt", "XADFileSize": 3, "RAR5Flags": 0}
+    if checksum is not None:
+        item.update(RAR5CRC32=checksum, RAR5Flags=4)
+    report = {"lsarFormatName": "RAR 5", "lsarContents": [item]}
+    program(package, "lsar", f"print({json.dumps(report)!r})")
+    program(package, "unar", f"sys.stdout.buffer.write({content!r})")
+    message, = unpack.unpack_all(package)["том.rar"]
+    target = package / "том__unpacked"
+    assert calls(package) == ["lsar", "unar"]
+    if valid:
+        assert (target / "test.txt").read_bytes() == content
+        assert "Проверьте полноту" in message
+    else:
+        assert "контрольная сумма" in message and not target.exists()
+
+
+@pytest.mark.parametrize(("symbolic", "hard", "mode", "valid"), [
+    ("", "", "-rw-r--r--", True),
+    ("other", "", "-rw-r--r--", False),
+    ("", "other", "-rw-r--r--", False),
+    ("", "", "lrwxrwxrwx", False),
+    ("", "", "prw-r--r--", False),
+])
+def test_7z_rar5_link_values(package, symbolic, hard, mode, valid):
+    listing = (
+        "Type = Rar5\n----------\nPath = test.txt\nFolder = -\nSize = 3\n"
+        f"Attributes =  {mode}\nCRC = 884863D2\nSymbolic Link = {symbolic}\n"
+        f"Hard Link = {hard}\nCopy Link = \nVolume Index = \nChecksum = \nNT Security = "
+    )
+    program(package, "7z", f"""
+if args[0] == "l":
+    print({listing!r})
+else:
+    sys.stdout.buffer.write(b"123")
+""")
+    message, = unpack.unpack_all(package)["том.rar"]
+    if valid:
+        assert (package / "том__unpacked/test.txt").read_bytes() == b"123"
+    else:
+        assert "ссылка" in message and calls(package) == ["7z"]
+        assert not (package / "том__unpacked").exists()

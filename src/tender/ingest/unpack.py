@@ -20,7 +20,9 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tender.ingest.archive_stream import AttemptError, Entry, Refusal, commands, entries, output
+from tender.ingest.archive_stream import (
+    AttemptError, Entry, ListingError, Refusal, commands, entries, output,
+)
 from tender.ingest.names import decode_zip_name, is_service_path, shorten_name
 
 __all__ = [
@@ -289,7 +291,10 @@ def _attempt(tool: str, archive: Path, target: Path, remaining: int,
         shutil.copyfile(archive, source)
         listing, stream = commands(tool, source)
         deadline = time.monotonic() + _EXTERNAL_TIMEOUT
-        items = entries(tool, listing, cwd, deadline)
+        try:
+            items = entries(tool, listing, cwd, deadline)
+        except AttemptError as error:
+            raise ListingError(f"список вложений — {error}") from error
         stage = cwd / "files"
         paths = _paths(items, stage, archive.stem if tool == "unar" else None)
         size = sum(item.size for item in items)
@@ -326,7 +331,7 @@ def _unpack_external(
             return total + size, [f"{EXTERNAL_SUCCESS}{tool} ({detail}). Проверьте полноту вручную."]
         except AttemptError as error:
             history.append(f"{tool} — {error}")
-            if not rar:
+            if not rar and not isinstance(error, ListingError):
                 break
         except Refusal as error:
             history.append(f"{tool} — {error}")

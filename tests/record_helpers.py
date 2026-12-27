@@ -60,3 +60,30 @@ def make_docx(path: Path, text: str) -> Path:
     document.add_paragraph(text)
     document.save(str(path))
     return path
+
+
+def word_table(doc, *rows):
+    table = doc.add_table(rows=0, cols=len(rows[0]))
+    for values in rows:
+        for cell, text in zip(table.add_row().cells, values, strict=True):
+            cell.text = text
+    return table
+
+
+def unmatched_merge_doc():
+    """Продолжение вертикального объединения в середине ячейки предыдущей строки."""
+    header = ("№", "Наименование", "Ед. изм.", "Количество", "Примечание")
+    doc = Document()
+    doc.add_paragraph("Техническое задание")
+    table = word_table(
+        doc,
+        (*header, "", ""),
+        ("1", "Лента", "м", "4", "", "Подпись", ""),
+        ("2", "Кнопка", "шт", "12", "", "", ""),
+        ("3", "Провод", "м", "7", "", "", ""),
+    )
+    table.cell(1, 5).merge(table.cell(1, 6))
+    table.rows[2]._tr.tc_lst[6].vMerge = "continue"
+    doc.add_paragraph("Следующий раздел")
+    word_table(doc, header, ("4", "Труба", "м", "9", ""))
+    return doc

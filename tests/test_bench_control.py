@@ -11,6 +11,7 @@ from docx import Document
 from PIL import Image
 
 from pdf_helpers import make_scan_pdf
+from record_helpers import unmatched_merge_doc, word_table
 from tender import bench, cli, config
 from tender.control import files, launch, runner, worker
 from tender.control.files import ControlError, load_kit, prepare, run_path
@@ -996,3 +997,107 @@ def test_partial_docx_grid_failure_blocks_control(lab):
     assert any("не удалось прочитать: DOCX, таблица 1, строка 3" in e for e in package_result["errors"])
     items = output(lab, result) / "work/alpha/positions.json"
     assert len(json.loads(items.read_text())["positions"]) == 1
+
+
+def _word_result(lab, doc, *, estimate=False):
+    filename = "Локальная смета.docx" if estimate else "Техническая часть.docx"
+    doc.save(lab.raw / filename)
+    result = run(lab)
+    package_result, = result["packages"]
+    assert package_result["completed"] and result["accepted"] == (result["status"] == "успех")
+    work = output(lab, result) / "work/alpha"
+    if estimate:
+        items = json.loads((work / "works.json").read_text())
+    else:
+        items = json.loads((work / "positions.json").read_text())["positions"]
+    values = [(p["name"], p["unit"], p["quantity"]) for p in items]
+    return values, result["status"], package_result["warnings"], package_result["errors"]
+
+
+def test_word_amount_inside_horizontal_span(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "", "Количество", "Цена"),
+        ("1", "Кольцо", "шт", "8", "", "90"),
+    )
+    table.cell(1, 3).merge(table.cell(1, 4))
+    assert _word_result(lab, doc) == ([("Кольцо", "шт", 8)], "успех", [], [])
+
+
+def test_word_price_never_shifts_into_quantity(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "Количество", "Цена", "Примечание", ""),
+        ("", "Крышка", "шт", "13", "520", "", ""),
+    )
+    table.cell(0, 5).merge(table.cell(0, 6))
+    table.cell(1, 0).merge(table.cell(1, 1))
+    assert _word_result(lab, doc) == ([("Крышка", "шт", 13)], "успех", [], [])
+
+
+_WORD_ESTIMATE = ("№", "Обоснование", "Наименование работ и затрат", "Ед. изм.", "Количество")
+_RATE = "ГЭСН01-01-001-01"
+
+
+@pytest.mark.parametrize("broken_span", [False, True])
+def test_word_estimate_short_row_keeps_header(lab, broken_span):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "Цена"),
+        ("1", _RATE, "Окраска стен", "м2", "3", "40"),
+        ("2", _RATE, "Окраска пола", "м2", "6", ""),
+        ("3", _RATE, "Окраска потолка", "м2", "9", "70"),
+    )
+    row = table.rows[2]._tr
+    if broken_span:
+        row.tc_lst[2].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    else:
+        row.remove(row.tc_lst[-1])
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    expected = [("Окраска стен", "м2", 3), ("Окраска потолка", "м2", 9)]
+    if broken_span:
+        assert status == "ошибка" and any("строка 3" in e for e in errors)
+    else:
+        expected.insert(1, ("Окраска пола", "м2", 6))
+        assert status == "проверить" and not errors
+        assert any("строка 3" in w for w in warnings)
+    assert values == expected
+
+
+def test_word_conflicting_vertical_amount(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "Количество"),
+        ("1", "Кольцо", "шт", "8"), ("2", "Крышка", "шт", "999"),
+    )
+    table.rows[1]._tr.tc_lst[3].vMerge = "restart"
+    table.rows[2]._tr.tc_lst[3].vMerge = "continue"
+    values, status, warnings, errors = _word_result(lab, doc)
+    assert values == [("Кольцо", "шт", 8), ("Крышка", "шт", None)]
+    assert status == "проверить" and not errors
+    assert any("строка 3" in w and "999" in w and "8" in w for w in warnings)
+
+
+def test_word_estimate_merged_total_is_not_per_unit(lab):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "", "Цена"),
+        ("", "", "", "", "на единицу", "всего", ""),
+        ("1", _RATE, "Окраска стен", "м2", "2", "18", "30"),
+        ("2", _RATE, "Окраска пола", "м2", "4", "", "50"),
+    )
+    table.cell(2, 5).merge(table.cell(3, 5))
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    assert values == [("Окраска стен", "м2", 18), ("Окраска пола", "м2", None)]
+    assert status == "проверить" and not errors
+    assert any("строка 4" in w and "количество" in w for w in warnings)
+
+
+def test_word_recovered_grid_needs_review_not_failure(lab):
+    values, status, warnings, errors = _word_result(lab, unmatched_merge_doc())
+    assert values == [
+        ("Лента", "м", 4), ("Кнопка", "шт", 12), ("Провод", "м", 7), ("Труба", "м", 9),
+    ]
+    assert status == "проверить" and not errors
+    assert any("строка 3, графа 7" in w and "объединен" in w for w in warnings)
+    assert not any("нет технической части" in w for w in warnings)

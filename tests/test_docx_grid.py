@@ -6,27 +6,19 @@ import pytest
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from record_helpers import record
+from record_helpers import record, unmatched_merge_doc, word_table as _table
 
 from tender.extract import docx_tables, estimate
 from tender.extract.left_rows import UNREAD_TABLE
 from tender.extract.run import run_extract
 from tender.ingest.classify import classify, is_relevant
 from tender.ingest.inventory import DocType
-from tender.ingest.pipeline import build_inventory
+from tender.ingest.pipeline import NO_TECH_PART, build_inventory
 from tender.ingest.textinfo import extract_head
 from tender.preview import docx_table
 from tender.schema import load_positions
 
 _HEADER = ("№", "Наименование", "Ед. изм.", "Количество", "Примечание")
-
-
-def _table(doc, *rows):
-    table = doc.add_table(rows=0, cols=len(rows[0]))
-    for values in rows:
-        for cell, text in zip(table.add_row().cells, values, strict=True):
-            cell.text = text
-    return table
 
 
 def _omit(row, side):
@@ -43,20 +35,7 @@ def test_unmatched_vertical_merge_keeps_inventory_and_extraction(tmp_path, monke
     raw, work = tmp_path / "raw", tmp_path / "work/t"
     raw.mkdir()
     path = raw / "101-ПД-ООС т1.docx"
-    doc = Document()
-    doc.add_paragraph("Техническое задание")
-    table = _table(
-        doc,
-        (*_HEADER, "", ""),
-        ("1", "Лента", "м", "4", "", "Подпись", ""),
-        ("2", "Кнопка", "шт", "12", "", "", ""),
-        ("3", "Провод", "м", "7", "", "", ""),
-    )
-    table.cell(1, 5).merge(table.cell(1, 6))
-    table.rows[2]._tr.tc_lst[6].vMerge = "continue"
-    doc.add_paragraph("Следующий раздел")
-    _table(doc, _HEADER, ("4", "Труба", "м", "9", ""))
-    doc.save(path)
+    unmatched_merge_doc().save(path)
 
     with pytest.raises(ValueError, match="no `tc` element at grid_offset=6"):
         _ = Document(path).tables[0].rows[2].cells
@@ -67,7 +46,9 @@ def test_unmatched_vertical_merge_keeps_inventory_and_extraction(tmp_path, monke
     assert head.count("Подпись") == 1
     assert extract_head(path, limit=25) == head[:25]
     assert all(text in head for text in ("Лента", "Кнопка", "Провод", "Труба"))
-    item, = build_inventory(raw, work, "t").documents
+    inventory = build_inventory(raw, work, "t")
+    assert NO_TECH_PART not in inventory.warnings
+    item, = inventory.documents
     assert item.doc_type == DocType.TECH_PART and item.relevant
     assert any("таблица 1, строка 3, графа 7" in warning for warning in item.warnings)
     result = run_extract("t")
@@ -194,3 +175,41 @@ def test_continuation_never_borrows_width_from_above(tmp_path):
     assert [(p.name, p.mark, p.unit, p.quantity) for p in result.positions] == [
         ("Кабель", None, "м", 8), ("Муфта", "М-2", "шт", 3),
     ]
+
+
+@pytest.mark.parametrize("label", ["Цена", "Марка"])
+def test_horizontal_value_with_another_label_is_not_copied_to_amount(tmp_path, label):
+    doc = Document()
+    table = _table(
+        doc, ("№", "Наименование", "Ед. изм.", label, "Количество"),
+        ("1", "Лист", "шт", "120", ""),
+    )
+    table.cell(1, 3).merge(table.cell(1, 4))
+    path = tmp_path / "labels.docx"
+    doc.save(path)
+    item, = docx_tables.extract(record(path.name), path).positions
+    assert (item.name, item.unit, item.quantity) == ("Лист", "шт", None)
+    assert "120" in item.sources[0].snippet
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_estimate_missing_total_with_and_without_merge(tmp_path, merged):
+    """Обычная пустая графа допускает прежний поиск слева, продолжение — нет."""
+    doc = Document()
+    table = _table(
+        doc, ("№", "Шифр", "Наименование работ", "Ед.", "Количество", ""),
+        ("", "", "", "", "на единицу", "всего"),
+        ("1", "ГЭСН01-01-001-01", "Окраска стен", "м2", "2", "18"),
+        ("2", "ГЭСН01-01-002-01", "Окраска пола", "м2", "4", ""),
+    )
+    if merged:
+        table.cell(2, 5).merge(table.cell(3, 5))
+    path = tmp_path / "est.docx"
+    doc.save(path)
+    result = estimate.extract(record(path.name, DocType.ESTIMATE), path)
+    first, second = result.works
+    assert first.quantity == 18
+    assert second.quantity == (None if merged else 4)
+    assert "количество в смете" not in second.note
+    assert "4" in second.snippet
+    assert bool(result.warnings) == merged

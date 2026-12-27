@@ -166,6 +166,8 @@ class Row:
     table: int | None = None
     row: int | None = None
     first: bool = False
+    #: Итог объединён с предыдущей строкой Word. Подставлять число слева нельзя.
+    merged_qty: bool = False
 
 
 @dataclass(slots=True)
@@ -373,15 +375,24 @@ class EstimateReader:
         raw_name = self._cell(cells, columns.name)
         code = " ".join(self._cell(cells, columns.code).split())
         unit = " ".join(self._cell(cells, columns.unit).split())
-        quantity = self._quantity(cells, columns)
         number = " ".join(self._cell(cells, 0).split()) if columns.code else ""
-
-        amount = " ".join(self._amount(cells, columns).split())
+        if row.merged_qty:
+            quantity, amount = None, ""
+            self.result.warnings.append(
+                f"DOCX, таблица {row.table}, строка {row.row} — количество объединено по вертикали. "
+                "Проверьте общий итог, отдельное количество не определено"
+            )
+        else:
+            quantity = self._quantity(cells, columns)
+            amount = " ".join(self._amount(cells, columns).split())
 
         # Расценка остаётся позицией, даже если в ней забыли номер или количество.
         priced = _is_priced(code)
         numbered = _NUMBER_RE.fullmatch(number) is not None
-        known = quantity is not None and (numbered or bool(unit) and priced) or priced and (numbered or bool(amount))
+        known = (
+            quantity is not None and (numbered or bool(unit) and priced)
+            or priced and (numbered or bool(amount) or row.merged_qty)
+        )
         if columns.loose and not columns.proven:
             if not priced:
                 self._doubt(row, number, code, raw_name, unit, amount)
@@ -721,7 +732,8 @@ def _read_word(path: Path, reader: EstimateReader) -> None:
                 continue
             columns = reader._columns
             cells = row.values({"name": columns.name, "qty": columns.qty}) if columns else row.cells
-            reader.read([Row(cells, table=number, row=index)])
+            merged_qty = columns is not None and columns.qty in row.continued
+            reader.read([Row(cells, table=number, row=index, merged_qty=merged_qty)])
     reader.result.stats["tables"] = number
 
 

@@ -438,7 +438,7 @@ def _read_table(number: int, table: Table, heading: str | None, warnings: list[s
         if row.spans.get(0) == len(row.cells) and not row.above:
             values = row.expanded()
         else:
-            values = row.values(jobs or roles, supply)
+            values = row.values(jobs or roles, supply, header=header)
         rows.append([_normalize_cell(text) for text in values])
     return _Table(
         number=number,

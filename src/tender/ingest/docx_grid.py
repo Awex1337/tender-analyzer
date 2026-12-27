@@ -15,6 +15,8 @@ class GridRow:
 
     cells: list[str]
     above: dict[int, str] = field(default_factory=dict)
+    #: Все графы продолжений, включая противоречащие началу объединения.
+    continued: set[int] = field(default_factory=set)
     spans: dict[int, int] = field(default_factory=dict)
     unplaced: list[str] = field(default_factory=list)
 
@@ -27,29 +29,52 @@ class GridRow:
             cells[start : start + width] = [cells[start]] * width
         return cells
 
-    def values(self, *groups: dict[str, int]) -> list[str]:
-        """Общее название относится к отдельным количествам, само количество не копируем."""
+    def values(self, *groups: dict[str, int], header: list[str] | None = None) -> list[str]:
+        """Одну физическую ячейку относим максимум к одной смысловой графе."""
         cells = self.cells.copy()
         if not any(text.strip() for text in cells):
             return cells
         for start, text in self.above.items():
             cells[start] = text
-        for roles in groups:
-            name, qty = roles.get("name"), roles.get("qty")
-            if qty is not None and qty in self.above:
-                cells[qty] = ""
-            if name is None:
+
+        roles = {i: role for group in groups for role, i in group.items()}
+        inherited = set(self.above)
+        for start, width in self.spans.items():
+            targets = [i for i in roles if start <= i < start + width]
+            if len(targets) != 1 or targets[0] == start:
                 continue
-            # Название может занимать и графы слева (например, номер).
-            origin = name
-            for start, width in self.spans.items():
-                if start < name < start + width and not any(start <= i < name for i in roles.values()):
-                    origin = start
-                    cells[name], cells[start] = cells[start], ""
-                    break
-            if origin in self.above and (qty is None or qty >= len(cells) or not cells[qty].strip()):
+            target = targets[0]
+            # Кроме номера рядом с названием, перенос возможен только через
+            # пустые графы. Даже нераспознанная подпись может означать цену.
+            if roles[target] != "name" and (
+                header is None or any(header[start:target]) or any(header[target + 1 : start + width])
+            ):
+                continue
+            cells[target], cells[start] = cells[start], ""
+            if start in self.above:
+                inherited.add(target)
+
+        for group in groups:
+            name, qty = group.get("name"), group.get("qty")
+            if qty is not None and qty in self.continued:
+                cells[qty] = ""
+            own_amount = qty is not None and qty < len(cells) and bool(cells[qty].strip())
+            if name is not None and name in inherited and not own_amount:
                 cells[name] = ""
         return cells
+
+
+def _same_columns(widths: list[int], reference: list[int]) -> bool:
+    """У каждой пары физических ячеек строки и шапки есть общая графа сетки."""
+    if len(widths) != len(reference):
+        return False
+    start = ref_start = 0
+    for width, ref_width in zip(widths, reference):
+        end, ref_end = start + width, ref_start + ref_width
+        if start >= ref_end or ref_start >= end:
+            return False
+        start, ref_start = end, ref_end
+    return start == ref_start
 
 
 def grid_rows(
@@ -57,20 +82,22 @@ def grid_rows(
 ) -> Iterator[GridRow]:
     """Связать vMerge только с явным началом той же ширины на тех же колонках.
 
-    Связи определяются в исходной сетке до выравнивания по шапке. Текст самой
-    ячейки имеет приоритет, даже если в разметке она объявлена продолжением.
+    Связи определяются в исходной сетке до выравнивания по шапке. Собственный
+    текст продолжения сохраняется для описи и проверки расхождений.
     """
     previous: dict[tuple[int, int], str] = {}
     reference: list[int] = []
+    grid_size = len(table._tbl.xpath("./w:tblGrid/w:gridCol"))
     for index, row in enumerate(table.rows, 1):
-        where = f"не удалось прочитать: DOCX, таблица {number}, строка {index}"
+        where = f"DOCX, таблица {number}, строка {index}"
+        failed = f"не удалось прочитать: {where}"
         physical = row._tr.tc_lst
         texts = []
         for place, tc in enumerate(physical, 1):
             try:
                 texts.append(_Cell(tc, table).text)
             except (ValueError, InvalidXmlError, TypeError):
-                warnings.append(f"{where}, ячейка {place} — повреждён текст")
+                warnings.append(f"{failed}, ячейка {place} — повреждён текст")
                 texts.append("")
 
         try:
@@ -81,7 +108,7 @@ def grid_rows(
             if not widths or min(widths) < 1 or min(before, after) < 0 or size > 65536:
                 raise ValueError
         except (ValueError, InvalidXmlError, TypeError):
-            warnings.append(f"{where} — повреждена сетка, колонки не определены")
+            warnings.append(f"{failed} — повреждена сетка, колонки не определены")
             previous = {}
             yield GridRow([], unplaced=texts)
             continue
@@ -91,9 +118,16 @@ def grid_rows(
         if index == 1 and not before and not after:
             reference = widths
         layout = widths
-        if (align and not before and not after
-                and len(widths) == len(reference) > 1 and sum(reference) == size):
+        if align and not before and not after and _same_columns(widths, reference):
             layout = reference
+
+        # В Word последняя ячейка бывает опущена без gridAfter. Не сбрасываем
+        # шапку сметы и не передвигаем оставшиеся ячейки.
+        if index == 1 or not grid_size:
+            grid_size = max(grid_size, size)
+        if size < grid_size:
+            warnings.append(f"{where} — строка короче сетки, проверьте последние графы ({size} из {grid_size})")
+            size = grid_size
 
         current = {}
         result = GridRow([""] * size)
@@ -102,15 +136,24 @@ def grid_rows(
             key = offset, width
             merge = tc.vMerge
             if merge not in (None, "restart", "continue"):
-                warnings.append(f"{where}, графа {offset + 1} — повреждено объединение")
+                warnings.append(f"{failed}, графа {offset + 1} — повреждено объединение")
             if merge == "restart":
                 current[key] = text
             elif merge == "continue":
-                if key in previous and (not text.strip() or text.strip() == previous[key].strip()):
-                    result.above[column] = current[key] = previous[key]
-                    text = ""
-                elif not text.strip():
-                    warnings.append(f"{where}, графа {offset + 1} — нет начала объединения в тех же графах")
+                result.continued.update(range(column, column + span))
+                location = f"{where}, графа {offset + 1}"
+                if key not in previous:
+                    warnings.append(f"{location} — проверьте объединение, начало в тех же графах не найдено")
+                else:
+                    current[key] = previous[key]
+                    if text.strip() and text.strip() != previous[key].strip():
+                        warnings.append(
+                            f"{location} — в начале объединения «{previous[key]}», в продолжении «{text}». "
+                            "Проверьте расхождение. Число из продолжения не используется как количество"
+                        )
+                    else:
+                        result.above[column] = previous[key]
+                        text = ""
             result.cells[column] = text
             if span > 1:
                 result.spans[column] = span

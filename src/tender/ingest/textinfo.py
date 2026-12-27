@@ -1,8 +1,8 @@
 """Извлечение начала текста документа и признаки книги расчёта.
 
 Модуль состоит из чистых функций чтения: он ничего не записывает на диск и не
-держит глобального состояния. Ошибки чтения библиотек не перехватываются —
-вызывающий код сам решает, что с ними делать.
+держит глобального состояния. При частичном чтении таблицы Word ошибки передаются
+вместе с доступным текстом. Ошибки открытия файла обрабатывает вызывающий код.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pdfplumber
 from docx import Document
 
 from tender.gold import mat_sheets
+from tender.ingest.docx_grid import grid_rows
 
 __all__ = ["extract_head", "is_answer_book", "xlsx_sheet_names"]
 
@@ -67,17 +68,18 @@ def is_answer_book(path: Path) -> bool:
     return bool(mat_sheets(xlsx_sheet_names(target)))
 
 
-def _docx_head(path: Path) -> str:
+def _docx_head(path: Path, warnings: list[str] | None = None) -> str:
     """Абзацы документа, затем содержимое ячеек всех его таблиц."""
+    if warnings is None:
+        warnings = []
     document = Document(str(path))
     parts = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
 
-    for table in document.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                text = cell.text.strip()
-                # Соседние ячейки часто ссылаются на одну и ту же область, поэтому
-                # подряд идущие повторы отбрасываются.
+    for number, table in enumerate(document.tables, 1):
+        for row in grid_rows(table, number, warnings):
+            for cell in row.unplaced or row.cells:
+                text = cell.strip()
+                # Сохраняем прежнее исключение подряд идущих повторов.
                 if text and (not parts or parts[-1] != text):
                     parts.append(text)
 
@@ -111,7 +113,9 @@ def _pdf_head(path: Path) -> str:
     return "\n".join(parts)
 
 
-def extract_head(path: Path, limit: int = _DEFAULT_LIMIT) -> str:
+def extract_head(
+    path: Path, limit: int = _DEFAULT_LIMIT, *, warnings: list[str] | None = None
+) -> str:
     """Начало текстового содержимого ``path`` длиной не более ``limit`` символов.
 
     Способ чтения выбирается по расширению: ``.docx`` — python-docx, ``.xlsx`` и
@@ -121,6 +125,7 @@ def extract_head(path: Path, limit: int = _DEFAULT_LIMIT) -> str:
     Args:
         path: Путь к документу пакета тендера.
         limit: Максимальное число символов в результате.
+        warnings: Куда записать ошибки отдельных ячеек и строк Word.
 
     Returns:
         Голова текста; пустая строка для неподдерживаемых расширений.
@@ -133,7 +138,7 @@ def extract_head(path: Path, limit: int = _DEFAULT_LIMIT) -> str:
     suffix = target.suffix.lower()
 
     if suffix == ".docx":
-        text = _docx_head(target)
+        text = _docx_head(target, warnings)
     elif suffix in _BOOK_EXTS:
         text = _xlsx_head(target)
     elif suffix == ".pdf":

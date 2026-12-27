@@ -978,3 +978,21 @@ def test_lsar_has_only_synthetic_user_in_sandbox():
         assert os.read(fd, 4096).decode() == (
             f"worker:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/false\n"
         )
+
+
+def test_partial_docx_grid_failure_blocks_control(lab):
+    """Позиция извлечена, но колонки другой строки повреждены."""
+    path = lab.raw / "Техническая часть.docx"
+    doc = Document(path)
+    row = doc.tables[0].add_row()
+    row.cells[1].text = "Пластина"
+    row.cells[3].text = "42"
+    row._tr.tc_lst[1].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    doc.save(path)
+    result = run(lab)
+    package_result = result["packages"][0]
+    assert package_result["completed"]
+    assert not result["accepted"] and result["status"] == "ошибка"
+    assert any("не удалось прочитать: DOCX, таблица 1, строка 3" in e for e in package_result["errors"])
+    items = output(lab, result) / "work/alpha/positions.json"
+    assert len(json.loads(items.read_text())["positions"]) == 1

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from docx import Document
-from docx.table import Table, _Row
+from docx.table import Table
 from docx.text.paragraph import Paragraph
 from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
@@ -30,6 +30,7 @@ from tender.extract.branches import BranchReader, Line, set_branches
 from tender.extract.numbering import label_of
 from tender.extract.size_rows import add_title_mark, full_name, size_titles, with_title_cells
 from tender.extract.vor_formula import U, fix_unit
+from tender.ingest.docx_grid import grid_rows
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.quantity_rows import is_quantity_row
@@ -167,6 +168,8 @@ class _Table(BaseModel):
     supply_roles: dict[str, int] = Field(default_factory=dict)
     #: Строки, в которых ячейка работы объединена с ячейкой выше.
     merged_jobs: set[int] = Field(default_factory=set)
+    #: Физические ячейки строк с повреждённой сеткой, по номеру строки документа.
+    unplaced: dict[int, list[str]] = Field(default_factory=dict)
     #: 1-based номер первой строки данных внутри ``table.rows`` документа.
     first_row_index: int = 1
 
@@ -340,16 +343,6 @@ def _job_columns(header: list[str], roles: dict[str, int]) -> tuple[dict[str, in
     return jobs, supply
 
 
-def _merged_above(table: Table, column: int, start: int) -> set[int]:
-    """Номера строк данных, где ячейка графы — продолжение ячейки предыдущей строки."""
-    cells = [row.cells[column]._tc if column < len(row.cells) else None for row in table.rows]
-    return {
-        index - start
-        for index in range(start + 1, len(cells))
-        if cells[index] is not None and cells[index] is cells[index - 1]
-    }
-
-
 def _is_requirement_header(header: list[str]) -> bool:
     """Таблица требований: в заголовке есть «требуемое значение» или «наименование параметра»."""
     return _match_role(" ".join(header), _REQUIREMENT_KEYWORDS)
@@ -400,71 +393,29 @@ def _glue_header(row0: list[str], row1: list[str]) -> list[str] | None:
     return merged
 
 
-def _row_spans(row: _Row) -> list[tuple[int, int]]:
-    """Пары ``(начальная grid-колонка, ширина)`` физических ячеек строки.
-
-    Отсчёт колонок ведётся от ``row.grid_cols_before``: строка может начинаться
-    с пропущенных колонок.
-    """
-    spans: list[tuple[int, int]] = []
-    start = row.grid_cols_before
-    for tc in row._tr.tc_lst:
-        width = tc.grid_span
-        spans.append((start, width))
-        start += width
-    return spans
-
-
 def _aligned_rows(table: Table) -> list[list[str]]:
-    """Строки таблицы, выровненные по сетке первой строки.
-
-    В реальных таблицах Word сетка слитых ячеек меняется внутри таблицы:
-    ``row.cells`` повторяет слитую ячейку по разу на каждую grid-колонку, и
-    из-за этого логические колонки строк смещаются. Если у строки столько же
-    физических ячеек, сколько у первой строки (и больше одной), но раскладка
-    другая, текст k-й физической ячейки раскладывается по всем grid-колонкам
-    k-й ячейки первой строки. Во всех остальных случаях строка остаётся как есть.
-    """
-    raw_rows: list[list[str]] = [
-        [_normalize_cell(cell.text) for cell in row.cells] for row in table.rows
+    """Строки для просмотра с развёрнутыми объединениями."""
+    return [
+        [_normalize_cell(text) for text in row.expanded()]
+        for row in grid_rows(table, 1, [], align=True)
     ]
-    if not raw_rows:
-        return raw_rows
-
-    reference = _row_spans(table.rows[0])
-    aligned: list[list[str]] = []
-
-    for row, cells in zip(table.rows, raw_rows):
-        spans = _row_spans(row)
-        if len(spans) == len(reference) and len(spans) > 1 and spans != reference:
-            before = row.grid_cols_before
-            rebuilt: list[str] = []
-            for (cell_start, _), (_, ref_width) in zip(spans, reference):
-                index = cell_start - before
-                text = cells[index] if 0 <= index < len(cells) else ""
-                rebuilt.extend([text] * ref_width)
-            aligned.append(rebuilt)
-        else:
-            aligned.append(cells)
-
-    return aligned
 
 
-def _read_table(number: int, table: Table, heading: str | None) -> _Table:
+def _read_table(number: int, table: Table, heading: str | None, warnings: list[str]) -> _Table:
     """Прочитать таблицу: заголовок (со склейкой строк) и роли колонок.
 
     Переводы строк ячеек сохраняются: многострочные количества и наименования
     сопоставляются построчно, а в одну строку текст схлопывается уже при
     использовании (:func:`_flatten`).
     """
-    rows = _aligned_rows(table)
-    if not rows:
+    grid = list(grid_rows(table, number, warnings, align=True))
+    if not grid:
         return _Table(number=number, heading=heading)
 
-    header = rows[0]
+    header = [_normalize_cell(text) for text in grid[0].expanded()]
     data_start = 1
-    if len(rows) > 1:
-        merged = _glue_header(header, rows[1])
+    if len(grid) > 1:
+        merged = _glue_header(header, [_normalize_cell(text) for text in grid[1].expanded()])
         if merged is not None:
             header = merged
             data_start = 2
@@ -478,16 +429,28 @@ def _read_table(number: int, table: Table, heading: str | None) -> _Table:
     if product_index is not None and not is_requirement:
         roles["name"] = product_index
     jobs, supply = ({}, {}) if is_requirement else _job_columns(header, roles)
+    rows = []
+    merged_jobs = set()
+    for offset, row in enumerate(grid[data_start:]):
+        if jobs and jobs["name"] in row.above:
+            merged_jobs.add(offset)
+        # Заголовок на всю ширину отличаем от названия над строками размеров.
+        if row.spans.get(0) == len(row.cells) and not row.above:
+            values = row.expanded()
+        else:
+            values = row.values(jobs or roles, supply)
+        rows.append([_normalize_cell(text) for text in values])
     return _Table(
         number=number,
         heading=heading,
-        rows=rows[data_start:],
+        rows=rows,
+        unplaced={i: row.unplaced for i, row in enumerate(grid, 1) if row.unplaced},
         roles=roles,
         is_requirement=is_requirement,
         product_index=product_index,
         job_roles=jobs,
         supply_roles=supply,
-        merged_jobs=_merged_above(table, jobs["name"], data_start) if jobs else set(),
+        merged_jobs=merged_jobs,
         first_row_index=data_start + 1,
     )
 
@@ -1059,7 +1022,7 @@ def _site_of(table: _Table) -> str | None:
     return table.heading if names_site(table.heading) else table.chapter
 
 
-def _read_tables(doc: Document, heading: str | None) -> list[_Table]:
+def _read_tables(doc: Document, heading: str | None, warnings: list[str]) -> list[_Table]:
     """Прочитать таблицы тела документа в порядке следования."""
     tables: list[_Table] = []
     chapters: dict[int, str] = {}
@@ -1079,7 +1042,7 @@ def _read_tables(doc: Document, heading: str | None) -> list[_Table]:
             if any(_tag_name(parent) == "tc" for parent in child.iterancestors()):
                 continue
             number += 1
-            table = _read_table(number, Table(child, doc), heading)
+            table = _read_table(number, Table(child, doc), heading, warnings)
             named = [title for _, title in sorted(chapters.items()) if names_site(title)]
             table.chapter = named[-1] if named else None
             tables.append(table)
@@ -1204,12 +1167,12 @@ def extract(
         :class:`ExtractResult` с позициями и предупреждениями.
     """
     document = Document(path)
-    tables = _read_tables(document, None)
+    warnings: list[str] = []
+    tables = _read_tables(document, None, warnings)
 
     positions: list[Position] = []
     works: list[WorkItem] = []
     machines: list[MachineItem] = []
-    warnings: list[str] = []
     built: dict[int, list[Position]] = {}
     group: str | None = None
     category: Category | None = None
@@ -1379,6 +1342,8 @@ def _left_rows(
     """
     rows: list[LeftRow] = []
     for table in tables:
+        for number, texts in table.unplaced.items():
+            rows.append(left_row(texts, UNREAD_TABLE, file=doc.path, table=table.number, row=number))
         if table.is_requirement:
             continue
         if table.job_roles:

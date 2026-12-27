@@ -23,7 +23,8 @@ import pdfplumber
 from docx import Document
 
 from tender.extract.base import ExtractResult, LeftRow, LeftSheet, MachineItem, WorkItem, job_unit, snippet
-from tender.extract.left_rows import left_row
+from tender.extract.left_rows import UNREAD_TABLE, left_row
+from tender.ingest.docx_grid import grid_rows
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.layout import fix_mojibake
@@ -712,12 +713,14 @@ def _read_word(path: Path, reader: EstimateReader) -> None:
             reader.read([Row([block.text])])
             continue
         number += 1
-        for index, row in enumerate(block.rows, 1):
-            # Объединённая ячейка повторяется в каждой графе: нужна только первая.
-            cells = [
-                "" if place and row.cells[place - 1]._tc is cell._tc else cell.text
-                for place, cell in enumerate(row.cells)
-            ]
+        for index, row in enumerate(grid_rows(block, number, reader.result.warnings), 1):
+            if row.unplaced:
+                reader.result.leftovers.rows.append(
+                    left_row(row.unplaced, UNREAD_TABLE, file=reader.path, table=number, row=index)
+                )
+                continue
+            columns = reader._columns
+            cells = row.values({"name": columns.name, "qty": columns.qty}) if columns else row.cells
             reader.read([Row(cells, table=number, row=index)])
     reader.result.stats["tables"] = number
 

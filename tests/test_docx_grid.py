@@ -1,0 +1,196 @@
+"""Вымышленные DOCX со сложной и повреждённой сеткой таблиц."""
+
+from pathlib import Path
+
+import pytest
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from record_helpers import record
+
+from tender.extract import docx_tables, estimate
+from tender.extract.left_rows import UNREAD_TABLE
+from tender.extract.run import run_extract
+from tender.ingest.classify import classify, is_relevant
+from tender.ingest.inventory import DocType
+from tender.ingest.pipeline import build_inventory
+from tender.ingest.textinfo import extract_head
+from tender.preview import docx_table
+from tender.schema import load_positions
+
+_HEADER = ("№", "Наименование", "Ед. изм.", "Количество", "Примечание")
+
+
+def _table(doc, *rows):
+    table = doc.add_table(rows=0, cols=len(rows[0]))
+    for values in rows:
+        for cell, text in zip(table.add_row().cells, values, strict=True):
+            cell.text = text
+    return table
+
+
+def _omit(row, side):
+    index = 0 if side == "Before" else -1
+    row._tr.remove(row._tr.tc_lst[index])
+    prop = OxmlElement("w:grid" + side)
+    prop.set(qn("w:val"), "1")
+    row._tr.get_or_add_trPr().append(prop)
+
+
+def test_unmatched_vertical_merge_keeps_inventory_and_extraction(tmp_path, monkeypatch):
+    """Продолжение начинается внутри широкой ячейки выше, а не у её границы."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    raw, work = tmp_path / "raw", tmp_path / "work/t"
+    raw.mkdir()
+    path = raw / "101-ПД-ООС т1.docx"
+    doc = Document()
+    doc.add_paragraph("Техническое задание")
+    table = _table(
+        doc,
+        (*_HEADER, "", ""),
+        ("1", "Лента", "м", "4", "", "Подпись", ""),
+        ("2", "Кнопка", "шт", "12", "", "", ""),
+        ("3", "Провод", "м", "7", "", "", ""),
+    )
+    table.cell(1, 5).merge(table.cell(1, 6))
+    table.rows[2]._tr.tc_lst[6].vMerge = "continue"
+    doc.add_paragraph("Следующий раздел")
+    _table(doc, _HEADER, ("4", "Труба", "м", "9", ""))
+    doc.save(path)
+
+    with pytest.raises(ValueError, match="no `tc` element at grid_offset=6"):
+        _ = Document(path).tables[0].rows[2].cells
+    fallback, _ = classify(path.stem, path.suffix, "")
+    assert fallback == DocType.PROJECT_SECTION and not is_relevant(fallback)
+    head = extract_head(path)
+    assert head.startswith("Техническое задание\nСледующий раздел")
+    assert head.count("Подпись") == 1
+    assert extract_head(path, limit=25) == head[:25]
+    assert all(text in head for text in ("Лента", "Кнопка", "Провод", "Труба"))
+    item, = build_inventory(raw, work, "t").documents
+    assert item.doc_type == DocType.TECH_PART and item.relevant
+    assert any("таблица 1, строка 3, графа 7" in warning for warning in item.warnings)
+    result = run_extract("t")
+    assert result.per_doc == {path.name: 4}
+    assert any("графа 7" in warning for warning in result.warnings)
+    items = load_positions(work / "positions.json").positions
+    assert [(p.name, p.quantity, p.unit, p.sources[0].table, p.sources[0].row) for p in items] == [
+        ("Лента", 4, "м", 1, 2), ("Кнопка", 12, "шт", 1, 3),
+        ("Провод", 7, "м", 1, 4), ("Труба", 9, "м", 2, 2),
+    ]
+
+
+def test_valid_merges_and_omitted_edges(tmp_path: Path):
+    doc = Document()
+    table = _table(
+        doc, _HEADER,
+        ("1", "Шнур", "м", "8", ""),
+        ("", "", "", "", "уточнение"),
+        ("", "Лента", "", "5", ""),
+        ("", "Панель", "шт", "2", ""),
+        ("", "Рейка", "шт", "", ""),
+    )
+    table.cell(1, 1).merge(table.cell(2, 1))
+    table.cell(1, 2).merge(table.cell(3, 2))
+    table.cell(1, 3).merge(table.cell(2, 3))
+    table.cell(4, 3).merge(table.cell(5, 3))
+    for row in table.rows[2:]:
+        _omit(row, "Before")
+    _omit(table.rows[3], "After")
+    path = tmp_path / "grid.docx"
+    doc.save(path)
+    warnings = []
+    head = extract_head(path, warnings=warnings)
+    assert not warnings and head.count("Шнур") == 1 and "уточнение" in head
+    view = docx_table(path, 1, 4)
+    assert view.rows[2] == ["", "Лента", "м", "5", ""]
+    found = docx_tables.extract(record(path.name), path)
+    assert not found.warnings
+    assert [(p.name, p.unit, p.quantity) for p in found.positions] == [
+        ("Шнур", "м", 8), ("Лента", "м", 5), ("Панель", "шт", 2), ("Рейка", "шт", None),
+    ]
+
+
+def test_edge_omission_is_not_a_change_of_spans(tmp_path):
+    doc = Document()
+    table = _table(doc, _HEADER, ("", "Планка", "м", "11", ""))
+    table.cell(0, 3).merge(table.cell(0, 4))
+    _omit(table.rows[1], "Before")
+    path = tmp_path / "edge.docx"
+    doc.save(path)
+    item, = docx_tables.extract(record(path.name), path).positions
+    assert (item.name, item.unit, item.quantity) == ("Планка", "м", 11)
+
+
+def test_unreadable_width_keeps_text_and_source_without_guessing_columns(tmp_path):
+    doc = Document()
+    table = _table(
+        doc, _HEADER, ("1", "Ключ", "шт", "2", ""),
+        ("2", "Зажим", "шт", "14", ""), ("3", "Лента", "м", "5", ""),
+    )
+    span = table.rows[2]._tr.tc_lst[1].get_or_add_tcPr().get_or_add_gridSpan()
+    span.set(qn("w:val"), "bad")
+    path = tmp_path / "broken.docx"
+    doc.save(path)
+    warnings = []
+    assert "Зажим\nшт\n14" in extract_head(path, warnings=warnings)
+    result = docx_tables.extract(record(path.name), path)
+    assert result.warnings == warnings and "строка 3" in warnings[0]
+    assert [(p.name, p.quantity) for p in result.positions] == [("Ключ", 2), ("Лента", 5)]
+    row, = result.leftovers.rows
+    assert (row.table, row.row, row.reason) == (1, 3, UNREAD_TABLE)
+    assert "Зажим | шт | 14" in row.text
+
+
+def test_word_estimate_with_omitted_edges(tmp_path):
+    doc = Document()
+    doc.add_paragraph("Локальный сметный расчет № 1")
+    table = _table(
+        doc, ("№", "Обоснование", "Наименование работ и затрат", "Ед. изм.", "Кол-во", "Цена"),
+        ("", "ГЭСНм01-01-001-01", "Монтаж полки", "шт", "3", ""),
+    )
+    _omit(table.rows[1], "Before")
+    _omit(table.rows[1], "After")
+    path = tmp_path / "estimate.docx"
+    doc.save(path)
+    result = estimate.extract(record(path.name, DocType.ESTIMATE), path)
+    assert not result.warnings
+    assert [(p.name, p.unit, p.quantity) for p in result.works] == [("Монтаж полки", "шт", 3)]
+
+
+def test_merged_names_with_distinct_amounts_and_own_continuation_text(tmp_path):
+    doc = Document()
+    table = _table(
+        doc, _HEADER,
+        ("", "Канал", "м", "11", ""),
+        ("2", "Лоток", "м", "4", ""),
+        ("3", "", "м", "6", ""),
+        ("4", "Крепление", "шт", "18", ""),
+    )
+    table.cell(1, 0).merge(table.cell(1, 1))
+    table.cell(2, 1).merge(table.cell(3, 1))
+    table.rows[4]._tr.tc_lst[1].vMerge = "continue"
+    path = tmp_path / "names.docx"
+    doc.save(path)
+    result = docx_tables.extract(record(path.name), path)
+    assert [(p.name, p.quantity) for p in result.positions] == [
+        ("Канал", 11), ("Лоток", 4), ("Лоток", 6), ("Крепление", 18),
+    ]
+    assert "Крепление" in extract_head(path)
+
+
+def test_continuation_never_borrows_width_from_above(tmp_path):
+    doc = Document()
+    table = _table(
+        doc, ("№", "Наименование", "Марка", "Ед. изм.", "Кол-во"),
+        ("1", "Кабель", "", "м", "8"),
+        ("2", "Муфта", "М-2", "шт", "3"),
+    )
+    table.cell(1, 1).merge(table.cell(1, 2))
+    table.rows[2]._tr.tc_lst[1].vMerge = "continue"
+    path = tmp_path / "width.docx"
+    doc.save(path)
+    result = docx_tables.extract(record(path.name), path)
+    assert [(p.name, p.mark, p.unit, p.quantity) for p in result.positions] == [
+        ("Кабель", None, "м", 8), ("Муфта", "М-2", "шт", 3),
+    ]

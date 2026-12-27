@@ -98,9 +98,10 @@ def probe_ocr(settings: config.OcrSettings) -> None:
 
 def versions() -> dict:
     programs = {}
-    for command in PROGRAMS:
+    # Старые протоколы не содержат unrar и lsar, поэтому PROGRAMS не расширяем.
+    for command in (*PROGRAMS, "unrar", "lsar"):
         try:
-            args = [command] if command == "7z" else [command, "--version"]
+            args = [command] if command in ("7z", "unrar") else [command, "--version"]
             output = subprocess.run(args, timeout=15, capture_output=True, text=True, check=True)
             programs[command] = next(s for s in output.stdout.splitlines() if s.strip())
         except (OSError, ValueError, StopIteration, subprocess.SubprocessError):

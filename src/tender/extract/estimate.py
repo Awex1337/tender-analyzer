@@ -209,8 +209,8 @@ class _Item:
 class _Machine:
     row: Row
     name: str
-    hours: float = 0.0
-    works: int = 0
+    hours: float | None
+    extra_sources: list[SourceRef] = field(default_factory=list)
 
 
 def _is_priced(code: str) -> bool:
@@ -275,11 +275,15 @@ class EstimateReader:
         """Дописать последнюю позицию и машины, вернуть результат документа."""
         self.restart()
         for machine in self._machines.values():
-            works = f"по смете, сумма по расценкам: {machine.works}" if machine.works > 1 else "по смете"
+            count = 1 + len(machine.extra_sources)
+            works = f"по смете, сумма по расценкам: {count}" if count > 1 else "по смете"
+            if machine.hours is None:
+                works = f"по смете, итог неизвестен, проверьте строки ({count})"
+                self.result.warnings.append(f"{machine.name} — {works}")
             self.result.machines.append(
                 MachineItem(
                     name=machine.name,
-                    quantity=round(machine.hours, 4),
+                    quantity=round(machine.hours, 4) if machine.hours is not None else None,
                     unit=_MACHINE_HOURS,
                     purpose=works,
                     file=self.path,
@@ -288,6 +292,7 @@ class EstimateReader:
                     table=machine.row.table,
                     row=machine.row.row,
                     snippet=self._snippet(machine.row),
+                    extra_sources=machine.extra_sources if machine.hours is None else [],
                 )
             )
         self._machines.clear()
@@ -394,6 +399,7 @@ class EstimateReader:
         known = (
             quantity is not None and (numbered or bool(unit) and priced)
             or priced and (numbered or bool(amount) or row.merged_qty or row.short_grid)
+            or numbered and code_kind(code) is CodeKind.MACHINE
         )
         if columns.loose and not columns.proven:
             if not priced:
@@ -420,7 +426,10 @@ class EstimateReader:
         if self._item is not None:
             self._item.closed = True
         kind = code_kind(code)
-        if raw_name and unit and quantity is not None and kind in (CodeKind.MACHINE, CodeKind.SUPPLY):
+        if raw_name and unit and kind is CodeKind.MACHINE and row.short_grid:
+            # Без номера машина идёт ресурсом расценки, но участвует в том же итоге.
+            self._add_machine(row, clean_name(raw_name), None)
+        elif raw_name and unit and quantity is not None and kind in (CodeKind.MACHINE, CodeKind.SUPPLY):
             self._resource(row, code, clean_name(raw_name), unit, quantity, kind)
         elif (left := self._lost(row, number, code, raw_name, unit, amount)) is not None:
             self.result.leftovers.rows.append(left)
@@ -503,7 +512,7 @@ class EstimateReader:
             return
         kind = code_kind(item.code)
         if kind is CodeKind.MACHINE:
-            self._add_machine(item.row, name, item.quantity or 0.0)
+            self._add_machine(item.row, name, item.quantity)
             return
         if kind is None:
             by_name = name_kind(name) is not None or is_priced_work(name)
@@ -548,11 +557,24 @@ class EstimateReader:
             return JobKind.DEMOUNT
         return name_kind(clean_name(item.name)) or JobKind.BUILD
 
-    def _add_machine(self, row: Row, name: str, hours: float) -> None:
+    def _add_machine(self, row: Row, name: str, hours: float | None) -> None:
+        """Для полного итога нужны часы каждой строки, в том числе явные нули."""
         name = " ".join(name.split())
-        machine = self._machines.setdefault(norm_text(name), _Machine(row, name))
-        machine.hours += hours
-        machine.works += 1
+        key = norm_text(name)
+        if key not in self._machines:
+            self._machines[key] = _Machine(row, name, hours)
+            return
+        machine = self._machines[key]
+        machine.extra_sources.append(
+            SourceRef(
+                file=self.path, sheet=row.sheet, page=row.page, table=row.table,
+                row=row.row, snippet=self._snippet(row),
+            )
+        )
+        if hours is None:
+            machine.hours = None
+        elif machine.hours is not None:
+            machine.hours += hours
 
     def _add_supply(
         self, row: Row, code: str, name: str, unit: str, quantity: float | None, note: str

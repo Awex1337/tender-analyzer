@@ -13,7 +13,7 @@ from rapidfuzz import fuzz
 
 from tender.extract.vor_formula import fix_unit
 from tender.normalize import norm_text
-from tender.schema import Position
+from tender.schema import Position, SourceRef
 
 __all__ = [
     "ExtractResult",
@@ -89,6 +89,8 @@ class MachineItem(BaseModel):
     table: int | None = None
     row: int | None = None
     snippet: str | None = None
+    #: Другие строки той же машины для проверки неполного итога сметы.
+    extra_sources: list[SourceRef] = Field(default_factory=list)
     site: str | None = None
     site_written: str | None = None
 

@@ -257,7 +257,7 @@ def _machine_position(machine: MachineItem) -> Position:
         quantity=machine.quantity,
         note=machine.purpose,
         site=machine.site,
-        sources=[source] if machine.file else [],
+        sources=[source, *machine.extra_sources] if machine.file else [],
     )
     return as_job(position, JobKind.MACHINE)
 

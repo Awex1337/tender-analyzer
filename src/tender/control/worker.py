@@ -185,7 +185,7 @@ def process(job: dict, progress=lambda: None) -> dict:
                            gold_loader=lambda p: verified_gold(p, files[str(p.relative_to(run))]))
     for row in result.rows:
         usage.setdefault(row.tender, {}).update(llm_calls=row.llm_calls, cache_hits=row.cache_hits)
-    report = audit(result, names, files, usage)
+    report = audit(result, names, files, usage, recorder.expected)
     try:
         if not report["errors"] and all(not p["errors"] for p in report["packages"]):
             report["measurement"] = recorder.finish(names)

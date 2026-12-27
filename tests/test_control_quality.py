@@ -269,3 +269,86 @@ def test_repeated_result_without_source_requires_review():
     fixed = CABLE.model_copy(update={"quantity": 25})
     diff = change([another, another], [fixed, another], [fixed])
     assert diff.outcome == REVIEW and diff.numbers["uncertain"] >= 1
+
+
+@pytest.mark.parametrize("case", ["valid", "worse", "result", "pair", "full", "unit", "category",
+                                  "quantity", "gold_index", "missed", "extra", "totals"])
+def test_measurements_bound_to_evaluation_inputs(lab, monkeypatch, capsys, case):
+    from tender.control import report, worker
+
+    first = run(lab)
+    ordinary = worker.run_bench
+    assemble = bench.run_assemble
+
+    def modified_result():
+        path = config.work_dir("alpha") / "result.json"
+        result = load_positions(path)
+        result.positions[0].quantity = 900
+        save_positions(path, result)
+
+    def before_evaluation(*args, **kwargs):
+        result = assemble(*args, **kwargs)
+        if case == "worse":
+            modified_result()
+        return result
+
+    def after_evaluation(*args, **kwargs):
+        result = ordinary(*args, **kwargs)
+        if case == "result":
+            modified_result()
+        elif case not in ("valid", "worse"):
+            kind = "full" if case == "full" else "assembled"
+            path = config.data_dir() / "quality" / kind / "alpha.json"
+            part = files.read(path)
+            row = part["rows"][0]
+            match = row["match"]
+            if case == "pair":
+                match["pred_index"] = 999
+                match["position"]["quantity"] = 900
+            elif case == "full":
+                match["position"]["quantity"] = 900
+            elif case in ("quantity", "unit", "category"):
+                match[case] = not match[case]
+            elif case == "gold_index":
+                row["gold_index"] = -1
+            elif case == "missed":
+                row["match"] = None
+            elif case == "extra":
+                part["extras"].append(dict(pred_index=999, position=match["position"]))
+            else:
+                part["counts"]["quantity_ok"] = 900
+            path.write_text(json.dumps(part))
+        return result
+
+    monkeypatch.setattr(bench, "run_assemble", before_evaluation)
+    monkeypatch.setattr(worker, "run_bench", after_evaluation)
+    monkeypatch.setattr(report, "generate", lambda folder, ids: generate(folder, ids, count=1))
+    second = runner.start(lab.folder, "demo", count=1)
+    healthy = case in ("valid", "worse")
+    assert second["status"] == ("успех" if healthy else "ошибка")
+    assert second["accepted"] is healthy
+    capsys.readouterr()
+    assert cli.main(["bench-control", "quality", str(lab.folder), second["id"]]) == (0 if healthy else 1)
+    expected = {"valid": 0, "worse": 3}.get(case, 1)
+    assert cli.main(["bench-control", "compare", str(lab.folder), first["id"], second["id"]]) == expected
+    if not healthy:
+        # Проверка чтения не полагается только на новый технический статус.
+        from tender.control.quality import Run
+
+        with pytest.raises(files.ControlError):
+            Run(second, output(lab, second), {}).package("alpha")
+
+
+def test_report_changed_between_audit_and_manifest(lab, monkeypatch):
+    from tender.control import worker
+
+    original = worker.audit
+
+    def audit_then_damage(result, *args, **kwargs):
+        report = original(result, *args, **kwargs)
+        (result.report_dir / "alpha.json").write_text("{}")
+        return report
+
+    monkeypatch.setattr(worker, "audit", audit_then_damage)
+    damaged = run(lab)
+    assert damaged["status"] == "ошибка" and not damaged["accepted"]

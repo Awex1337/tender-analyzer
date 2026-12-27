@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .files import cache_files, check_inputs, read, require, run_path, verified_gold
-from .measurement import LISTS, METHOD, counts, fingerprint, totals
+from .measurement import LISTS, METHOD, check_part, fingerprint, totals
 from .runner import summary
 
 
@@ -24,21 +24,8 @@ class Run:
         result = {}
         for kind in LISTS:
             part = read(self.data / "quality" / kind / f"{name}.json")
-            rows, extras = part["rows"], part["extras"]
-            indices = [p["pred_index"] for p in extras]
-            for i, (row, position) in enumerate(zip(rows, gold, strict=True)):
-                require(row["id"] == f"{meta['sha256']}:{i}" and row["gold_index"] == i
-                        and row["gold"] == position.model_dump(mode="json"), "Повреждён эталон в отчёте.")
-                if match := row["match"]:
-                    require(match["gold_index"] == i, "Нарушены индексы пар.")
-                    indices.append(match["pred_index"])
-            values = counts(rows, extras)
-            require(len(set(indices)) == len(indices) and values == part["counts"]
-                    and values["matched"] == regular[kind]["matched"]
-                    and values["pred"] == regular[kind]["pred_count"]
-                    and values["quantity_mismatches"] == len(regular[kind]["quantity_mismatches"]),
-                    "Не согласуются показатели и строки.")
-            part["counts"] = values
+            work = self.data / "work" / name
+            check_part(part, kind, gold, work, regular[kind], meta["sha256"])
             result[kind] = part
         return result
 

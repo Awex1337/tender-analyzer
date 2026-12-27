@@ -213,3 +213,22 @@ def test_estimate_missing_total_with_and_without_merge(tmp_path, merged):
     assert "количество в смете" not in second.note
     assert "4" in second.snippet
     assert bool(result.warnings) == merged
+
+
+@pytest.mark.parametrize("quantity, price", [("1 250,5", "9"), ("2", "0,25")])
+def test_short_estimate_keeps_original_work_without_shifted_fields(tmp_path, quantity, price):
+    doc = Document()
+    table = _table(
+        doc, ("Шифр", "Наименование работ", "Ед.", "Объём", "Стоимость"),
+        ("ГЭСН01-01-001-01", "Укладка плитки", "м2", quantity, price),
+    )
+    row = table.rows[1]._tr
+    row.remove(row.tc_lst[2])
+    path = tmp_path / "estimate.docx"
+    doc.save(path)
+    result = estimate.extract(record(path.name, DocType.ESTIMATE), path)
+    work, = result.works
+    assert (work.name, work.unit, work.quantity) == ("Укладка плитки", None, None)
+    assert (work.table, work.row) == (1, 2)
+    assert work.snippet == f"ГЭСН01-01-001-01 | Укладка плитки | {quantity} | {price}"
+    assert "смещение граф" in work.note and "количество в смете" not in work.note

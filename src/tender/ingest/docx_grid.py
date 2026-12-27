@@ -19,6 +19,7 @@ class GridRow:
     continued: set[int] = field(default_factory=set)
     spans: dict[int, int] = field(default_factory=dict)
     unplaced: list[str] = field(default_factory=list)
+    short: bool = False
 
     def expanded(self) -> list[str]:
         """Для шапки и просмотра показать объединённую ячейку во всех её графах."""
@@ -121,16 +122,15 @@ def grid_rows(
         if align and not before and not after and _same_columns(widths, reference):
             layout = reference
 
-        # В Word последняя ячейка бывает опущена без gridAfter. Не сбрасываем
-        # шапку сметы и не передвигаем оставшиеся ячейки.
+        # Дополняем до ширины шапки только для сохранения сетки. Без явной
+        # разметки пропуска неизвестно, какая именно ячейка отсутствует.
         if index == 1 or not grid_size:
             grid_size = max(grid_size, size)
         if size < grid_size:
-            warnings.append(f"{where} — строка короче сетки, проверьте последние графы ({size} из {grid_size})")
-            size = grid_size
+            warnings.append(f"{where} — строка короче сетки ({size} из {grid_size}), возможно смещение граф")
 
         current = {}
-        result = GridRow([""] * size)
+        result = GridRow([""] * max(size, grid_size), short=size < grid_size)
         offset = column = before
         for tc, text, width, span in zip(physical, texts, widths, layout, strict=True):
             key = offset, width

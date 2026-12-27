@@ -1039,8 +1039,8 @@ _WORD_ESTIMATE = ("№", "Обоснование", "Наименование р�
 _RATE = "ГЭСН01-01-001-01"
 
 
-@pytest.mark.parametrize("broken_span", [False, True])
-def test_word_estimate_short_row_keeps_header(lab, broken_span):
+@pytest.mark.parametrize("missing", ["price", "quantity", "marked_price", "broken_span"])
+def test_word_estimate_short_row_keeps_header(lab, missing):
     doc = Document()
     table = word_table(
         doc, (*_WORD_ESTIMATE, "Цена"),
@@ -1049,18 +1049,31 @@ def test_word_estimate_short_row_keeps_header(lab, broken_span):
         ("3", _RATE, "Окраска потолка", "м2", "9", "70"),
     )
     row = table.rows[2]._tr
-    if broken_span:
+    if missing == "broken_span":
         row.tc_lst[2].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    elif missing == "quantity":
+        # Осталась цена 6. XML совпадает со случаем, когда осталось количество 6.
+        table.cell(2, 5).text = "6"
+        row.remove(row.tc_lst[4])
     else:
         row.remove(row.tc_lst[-1])
+        if missing == "marked_price":
+            from docx.oxml import OxmlElement
+            from docx.oxml.ns import qn
+            after = OxmlElement("w:gridAfter")
+            after.set(qn("w:val"), "1")
+            row.get_or_add_trPr().append(after)
     values, status, warnings, errors = _word_result(lab, doc, estimate=True)
     expected = [("Окраска стен", "м2", 3), ("Окраска потолка", "м2", 9)]
-    if broken_span:
+    if missing == "broken_span":
         assert status == "ошибка" and any("строка 3" in e for e in errors)
-    else:
+    elif missing == "marked_price":
         expected.insert(1, ("Окраска пола", "м2", 6))
+        assert status == "успех" and not warnings and not errors
+    else:
+        expected.insert(1, ("Окраска пола", "м2", None))
         assert status == "проверить" and not errors
-        assert any("строка 3" in w for w in warnings)
+        assert any("строка 3" in w and "смещение граф" in w for w in warnings)
     assert values == expected
 
 
@@ -1101,3 +1114,21 @@ def test_word_recovered_grid_needs_review_not_failure(lab):
     assert status == "проверить" and not errors
     assert any("строка 3, графа 7" in w and "объединен" in w for w in warnings)
     assert not any("нет технической части" in w for w in warnings)
+
+
+def test_word_estimate_missing_unit_does_not_turn_price_into_quantity(lab):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "Цена"),
+        ("1", _RATE, "Окраска стен", "м2", "3", "40"),
+        ("2", _RATE, "Монтаж панели", "шт", "6", "720"),
+        ("3", _RATE, "Окраска потолка", "м2", "9", "70"),
+    )
+    row = table.rows[2]._tr
+    row.remove(row.tc_lst[3])
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    assert values == [
+        ("Окраска стен", "м2", 3), ("Монтаж панели", None, None), ("Окраска потолка", "м2", 9),
+    ]
+    assert status == "проверить" and not errors
+    assert any("строка 3" in w and "смещение граф" in w for w in warnings)

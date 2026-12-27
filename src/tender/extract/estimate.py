@@ -168,6 +168,8 @@ class Row:
     first: bool = False
     #: Итог объединён с предыдущей строкой Word. Подставлять число слева нельзя.
     merged_qty: bool = False
+    #: Строка Word короче сетки без указания места пропуска.
+    short_grid: bool = False
 
 
 @dataclass(slots=True)
@@ -391,7 +393,7 @@ class EstimateReader:
         numbered = _NUMBER_RE.fullmatch(number) is not None
         known = (
             quantity is not None and (numbered or bool(unit) and priced)
-            or priced and (numbered or bool(amount) or row.merged_qty)
+            or priced and (numbered or bool(amount) or row.merged_qty or row.short_grid)
         )
         if columns.loose and not columns.proven:
             if not priced:
@@ -400,9 +402,17 @@ class EstimateReader:
             columns.proven = True
             self.result.leftovers.rows.extend(self._doubts)
             self._doubts = []
+        # Для распознавания работы используем исходную строку, но при
+        # неразмеченном пропуске число в графе количества может быть ценой.
+        if row.short_grid:
+            quantity = None
         if raw_name and (code or unit) and known:
             self._close()
             if unit != "%":  # доля от стоимости, а не позиция: вспомогательные материалы
+                if row.short_grid:
+                    amount = ""
+                    if _number(unit) is not None:
+                        unit = ""
                 self._item = _Item(row, code, raw_name, unit, quantity, self._place(), self._title, amount)
             return
         if self._item is not None and not (unit or quantity is not None) and self._continues(row, columns):
@@ -488,7 +498,7 @@ class EstimateReader:
             return
         self._found += 1
         name = clean_name(join_lines(item.name.split("\n")))
-        unit = item.unit or self._unit_of_name(item.name)
+        unit = item.unit if item.row.short_grid else item.unit or self._unit_of_name(item.name)
         if not name:
             return
         kind = code_kind(item.code)
@@ -503,6 +513,8 @@ class EstimateReader:
             return
 
         note = [f"расценка {item.code}"] if item.code else []
+        if item.row.short_grid:
+            note.append("возможно смещение граф, проверьте единицу и количество по исходной строке")
         if item.quantity is None and item.amount:
             note.append(f"количество в смете: {item.amount}")
         if _ADDITION_RE.search(norm_text(name)):
@@ -733,7 +745,7 @@ def _read_word(path: Path, reader: EstimateReader) -> None:
             columns = reader._columns
             cells = row.values({"name": columns.name, "qty": columns.qty}) if columns else row.cells
             merged_qty = columns is not None and columns.qty in row.continued
-            reader.read([Row(cells, table=number, row=index, merged_qty=merged_qty)])
+            reader.read([Row(cells, table=number, row=index, merged_qty=merged_qty, short_grid=row.short)])
     reader.result.stats["tables"] = number
 
 

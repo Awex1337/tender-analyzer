@@ -80,6 +80,11 @@ class _Package(_Strict):
             raise ValueError
 
 
+class _Measurement(_Strict):
+    method: Counter
+    sha256: Digest
+
+
 class _Report(_Strict):
     id: RunId
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
@@ -103,6 +108,7 @@ class _Report(_Strict):
     cache: dict[str, _File] | None = None
     health: _Health | None = None
     bench_date: Text | None = None
+    measurement: _Measurement | None = None
     errors: list[Text]
     packages: list[_Package]
     status: Literal["не завершён", "ошибка", "проверить", "успех"]
@@ -134,6 +140,12 @@ class _Report(_Strict):
         with _open(data / "bench.csv") as stream:
             rows = list(csv.DictReader(line.decode("utf-8") for line in stream))
         for p, row in zip(self.packages, rows, strict=True):
+            if self.measurement and (
+                row["date"] != self.bench_date or row["tag"] != self.id
+                or row["commit"] != self.commit[:12] or row["ocr"] != "да"
+                or int(row["ocr_dpi"]) != self.ocr.dpi or int(row["ocr_psm"]) != self.ocr.psm
+            ):
+                raise ValueError
             if (row["tender"] != p.name or row["model"] != self.model.model
                     or int(row["llm_calls"]) != p.llm_calls or int(row["cache_hits"]) != p.cache_hits):
                 raise ValueError

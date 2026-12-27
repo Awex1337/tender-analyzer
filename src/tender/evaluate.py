@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from pydantic import BaseModel, Field
@@ -571,7 +572,29 @@ def _ratio(numerator: int, denominator: int) -> float:
     return numerator / denominator
 
 
-def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> EvalReport:
+@dataclass(frozen=True)
+class EvaluatedPair:
+    gold_index: int
+    pred_index: int
+    method: str
+    score: float
+    quantity: bool | None
+    unit: bool | None
+    category: bool | None
+    evaluated_unit: str | None
+    evaluated_category: str | None
+
+
+@dataclass
+class EvaluationTrace:
+    """Исходные индексы до фильтрации. В обычный EvalReport не входит."""
+
+    pred_indices: list[int] = field(default_factory=list)
+    pairs: list[EvaluatedPair] = field(default_factory=list)
+
+
+def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80, *,
+             trace: EvaluationTrace | None = None) -> EvalReport:
     """Compare the prediction ``pred`` against the reference estimate ``gold``.
 
     Сначала позиции сходятся по названию, затем оставшиеся — с точностью до падежа и
@@ -580,8 +603,12 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
 
     Работы и машины не сверяются: в листе «Мат» книги их нет.
     """
+    if trace is not None:
+        trace.pairs.clear()
+        trace.pred_indices = [i for i, p in enumerate(pred.positions) if is_supply(p)]
     pred = pred.model_copy(update={"positions": [p for p in pred.positions if is_supply(p)]})
     pairs = _match(gold.positions, pred.positions, threshold)
+    by_name_count = len(pairs)
     by_words = _match_by_words(gold.positions, pred.positions, pairs)
     pairs += by_words
     by_evidence = _match_by_evidence(gold.positions, pred.positions, pairs)
@@ -602,9 +629,11 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
     category_filled = 0
     mismatches: list[QuantityMismatch] = []
 
-    for gold_idx, pred_idx, score in pairs:
+    for number, (gold_idx, pred_idx, score) in enumerate(pairs):
         gold_position = gold.positions[gold_idx]
         pred_position = pred.positions[pred_idx]
+        if trace is not None:
+            previous = quantity_ok, unit_ok, category_ok
 
         if _same_supply(gold_position, pred_position) or _quantities_agree(
             gold_position.quantity, pred_position.quantity
@@ -629,6 +658,22 @@ def evaluate(gold: PositionList, pred: PositionList, threshold: float = 80) -> E
                 category_filled += 1
                 if gold_position.category == pred_position.category:
                     category_ok += 1
+
+        if trace is not None:
+            # Снимаем изменения штатных счётчиков, не повторяем критерии.
+            method = ("name" if number < by_name_count else
+                      "words" if number < by_name_count + len(by_words) else "evidence")
+            quantity = quantity_ok > previous[0]
+            if gold_position.quantity is None or (
+                not quantity and pred_position.quantity is None and not _OTHER_QTY_RE.search(pred_position.note or "")
+            ):
+                quantity = None
+            trace.pairs.append(EvaluatedPair(
+                gold_idx, trace.pred_indices[pred_idx], method, score, quantity,
+                None if gold_position.unit is None else unit_ok > previous[1],
+                None if gold_position.category is None else category_ok > previous[2],
+                pred_position.unit, pred_position.category,
+            ))
 
     gold_count = len(gold.positions)
     pred_count = len(pred.positions)

@@ -64,8 +64,20 @@ def handle(args) -> int:
             return _show(check(folder, args.model))
         if args.action == "run":
             return _show(start(folder, args.model, args.cache_from, idle_timeout=args.idle_timeout))
+        if args.action in ("quality", "compare"):
+            from .report import generate
+
+            ids = [args.id] if args.action == "quality" else [args.before, args.after]
+            result, code = generate(folder, ids)
+            print(result)
+            return code
         return _show(summary(folder, args.id))
     except (Exception, KeyboardInterrupt) as exc:
+        if args.action in ("quality", "compare"):
+            label = ("Достоверное сравнение невозможно" if args.action == "compare"
+                     else "Сводка недоступна")
+            print(f"{label}. Проверьте комплект, завершение прогонов, методику, отчёты, журналы и права.")
+            return 1
         stage = {"prepare": "Подготовка", "check": "Проверка", "run": "Замер", "summary": "Просмотр"}
         message = str(exc) if isinstance(exc, ControlError) else "Проверьте пути, права, место и окружение."
         print(f"Этап «{stage[args.action]}» не завершён. {message}")
@@ -78,7 +90,9 @@ def add_commands(subcommands):
     actions = parser.add_subparsers(dest="action", required=True)
     for action, text in (("prepare", "Выбрать пакеты и создать серию."),
                          ("check", "Проверить комплект, модель и распознавание."),
-                         ("run", "Выполнить новый замер."), ("summary", "Показать технический итог.")):
+                         ("run", "Выполнить новый замер."), ("summary", "Показать технический итог."),
+                         ("quality", "Точные показатели одного прогона."),
+                         ("compare", "Сравнить исходный и проверяемый прогоны.")):
         command = actions.add_parser(action, help=text)
         command.add_argument("folder", help="Абсолютный путь к папке серии вне проекта.")
         if action in ("check", "run"):
@@ -87,6 +101,9 @@ def add_commands(subcommands):
             command.add_argument("--idle-timeout", type=int, default=7200,
                                  help="Допустимое время без прогресса в секундах (по умолчанию 7200).")
             command.add_argument("--cache-from", help="Номер прогона без технических ошибок для копирования кэша.")
-        if action == "summary":
+        if action in ("summary", "quality"):
             command.add_argument("id", help="Номер прогона.")
+        if action == "compare":
+            command.add_argument("before", help="Номер исходного прогона.")
+            command.add_argument("after", help="Номер проверяемого прогона.")
         command.set_defaults(handler=handle)

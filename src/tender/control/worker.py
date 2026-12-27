@@ -22,6 +22,7 @@ from tender.llm.client import LLMClient, LLMError, LLMResponseError, LLMUnavaila
 from tender.pdf.ocr import CachedOcr, TesseractOcr
 
 from .audit import audit
+from .measurement import Recorder
 from .protocol import PROGRAMS
 from .files import ControlError, cache_files, check_inputs, checked, require, selection, space, verified_gold
 
@@ -177,13 +178,17 @@ def process(job: dict, progress=lambda: None) -> dict:
             document = config.work_dir(current["name"]) / "files" / path
             current["opened"][path] = document.stat().st_ctime_ns
 
+        recorder = Recorder(run, files)
         result = run_bench(names, make_llm, make_ocr, ocr_info=ocr, tag=run.parent.name,
                            commit_id=job["commit"][:12], on_progress=document_started,
+                           on_evaluated=recorder.record,
                            gold_loader=lambda p: verified_gold(p, files[str(p.relative_to(run))]))
     for row in result.rows:
         usage.setdefault(row.tender, {}).update(llm_calls=row.llm_calls, cache_hits=row.cache_hits)
-    report = audit(result, names, files, usage)
+    report = audit(result, names, files, usage, recorder.expected)
     try:
+        if not report["errors"] and all(not p["errors"] for p in report["packages"]):
+            report["measurement"] = recorder.finish(names)
         require(check_inputs(run, files) == before, "Входные файлы менялись во время обработки.")
     except ControlError as exc:
         report["errors"].append(str(exc))

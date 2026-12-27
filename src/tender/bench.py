@@ -20,13 +20,15 @@ from typing import Any, Callable
 
 from tender.assemble.pipeline import AssembleSummary, run_assemble
 from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, work_dir
-from tender.evaluate import EvalReport, evaluate
+from tender.evaluate import EvalReport, EvaluationTrace, evaluate
 from tender.extract.run import ExtractSummary, run_extract
 from tender.full_list import full_positions, load_full_rows
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory
-from tender.schema import PositionList, load_positions
+from tender.schema import Position, PositionList, load_positions
+
+_Observer = Callable[[str, str, PositionList, list[Position], EvaluationTrace, EvalReport], None]
 
 __all__ = [
     "BenchResult",
@@ -594,6 +596,7 @@ def run_bench(
     commit_id: str | None = None,
     gold_loader: Callable[[Path], PositionList] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_evaluated: _Observer | None = None,
 ) -> BenchResult:
     """Замерить качество пайплайна по списку тендеров.
 
@@ -615,6 +618,7 @@ def run_bench(
         commit_id: Короткий хеш из родительского процесса, когда Git не смонтирован.
         gold_loader: Необязательная проверка эталона при загрузке контрольной копии.
         on_progress: Уведомление о начале разбора документа.
+        on_evaluated: Сохранение фактических пар контрольного замера.
 
     Returns:
         :class:`BenchResult` с итогами, путями журнала и каталога отчётов.
@@ -648,6 +652,7 @@ def run_bench(
             report_dir,
             gold_loader,
             on_progress,
+            on_evaluated,
         )
         result.rows.append(item)
         if item.error:
@@ -687,6 +692,7 @@ def _run_one(
     report_dir: Path,
     gold_loader: Callable[[Path], PositionList] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_evaluated: _Observer | None = None,
 ) -> BenchTender:
     """Прогнать один тендер целиком; любая ошибка становится его ``error``."""
     item = BenchTender(tender=slug, ocr_dpi=dpi, ocr_psm=psm)
@@ -725,11 +731,21 @@ def _run_one(
         if not positions_path.is_file():
             raise FileNotFoundError(_NO_POSITIONS)
 
+        def measured(kind: str, pred: PositionList, originals: list[Position]) -> EvalReport:
+            if on_evaluated is None:
+                return evaluate(gold, pred)
+            trace = EvaluationTrace()
+            report = evaluate(gold, pred, trace=trace)
+            on_evaluated(slug, kind, gold, originals, trace, report)
+            return report
+
         item.raw_report = evaluate(gold, load_positions(positions_path))
         if result_path.is_file():
-            item.report = evaluate(gold, load_positions(result_path))
-            full = full_positions(load_full_rows(wd))
-            item.full_report = evaluate(gold, PositionList(tender=slug, origin="pipeline", positions=full))
+            assembled = load_positions(result_path)
+            item.report = measured("assembled", assembled, assembled.positions)
+            rows = load_full_rows(wd)
+            full = PositionList(tender=slug, origin="pipeline", positions=full_positions(rows))
+            item.full_report = measured("full", full, [row.position for row in rows])
         else:
             item.report = item.raw_report
 

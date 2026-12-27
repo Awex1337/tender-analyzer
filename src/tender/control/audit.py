@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import zipfile
 import zlib
@@ -19,7 +20,7 @@ from tender.ingest.names import is_service_path, shorten_name
 from tender.safe_store import ASSEMBLY, EXTRACT, check_ready
 from tender.schema import load_positions
 
-from .files import ControlError, checked, read, require
+from .files import ControlError, _open, checked, read, require
 
 # Сбои отдельных страниц передаются только текстом. Распознаём начало
 # сообщения конвейера, предварительно убрав точный путь документа.
@@ -83,7 +84,7 @@ def _conversions(documents, originals, errors):
 
 
 def _outputs(row: BenchTender, report_dir: Path, files: dict, errors: list, warnings: list,
-             empty: set, opened: dict):
+             empty: set, opened: dict, expected_hashes: dict):
     name = row.tender
     wd = config.work_dir(name)
     inv = load_inventory(wd / "inventory.json")
@@ -153,14 +154,19 @@ def _outputs(row: BenchTender, report_dir: Path, files: dict, errors: list, warn
         warnings.append("Не извлечено ни одной позиции. Проверьте состав пакета.")
     if row.llm_calls or row.cache_hits:
         require((wd / "logs/llm.jsonl").is_file(), "Нет журнала модели.")
-    report = read(report_dir / f"{name}.json")
+    path = report_dir / f"{name}.json"
+    with _open(path) as stream:
+        content = stream.read()
+    report = json.loads(content)
+    expected_hashes[str(path.relative_to(config.data_dir()))] = hashlib.sha256(content).hexdigest()
     for key, result in (("assembled", row.report), ("raw", row.raw_report), ("full", row.full_report)):
         require(result is not None and result.gold_count == row.gold > 0
                 and report.get(key) == result.model_dump(mode="json"),
                 f"Отсутствует или не совпадает раздел сверки {key}.")
 
 
-def audit(result: BenchResult, names: list[str], files: dict, usage: dict) -> dict:
+def audit(result: BenchResult, names: list[str], files: dict, usage: dict,
+          expected_hashes: dict) -> dict:
     errors = []
     if result.failed or [row.tender for row in result.rows] != names:
         errors.append("Сбой пакета либо нарушены состав или порядок обработки.")
@@ -188,7 +194,7 @@ def audit(result: BenchResult, names: list[str], files: dict, usage: dict) -> di
             problems.append("Ошибка распознавания страницы.")
         if row:
             try:
-                _outputs(row, result.report_dir, files, problems, warnings, empty, opened)
+                _outputs(row, result.report_dir, files, problems, warnings, empty, opened, expected_hashes)
             except ControlError as error:
                 problems.append(str(error))
             except (OSError, ValueError, AttributeError, TypeError):

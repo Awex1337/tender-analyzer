@@ -1,11 +1,20 @@
 """Одинаковые проверки при завершении, просмотре и выборе источника кэша."""
 
+import csv
+import json
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .files import ControlError, selection
+from tender import config
+
+from .files import CACHE_KEY, ControlError, _open, selection
+
+PROGRAMS = ("tesseract", "soffice", "unar", "7z")
+LIBRARIES = ("httpx", "numpy", "openpyxl", "pdfplumber", "pdfminer.six", "pillow",
+             "pydantic", "pypdfium2", "pytesseract", "python-docx", "rapidfuzz")
 
 Counter = Annotated[int, Field(ge=0)]
 Text = Annotated[str, Field(min_length=1)]
@@ -99,7 +108,64 @@ class _Report(_Strict):
     status: Literal["не завершён", "ошибка", "проверить", "успех"]
     accepted: bool
 
-    def outcome(self):
+    def check_settings(self):
+        defaults = config.OcrSettings()
+        if (self.temperature != 0 or self.model.model == "auto"
+                or self.model.timeout != config.DEFAULT_LLM_TIMEOUT
+                or self.model.max_chars != config.DEFAULT_LLM_MAX_CHARS
+                or any(getattr(defaults, k) != v for k, v in self.ocr.model_dump().items())
+                or not self.libraries.keys() >= set(LIBRARIES)
+                or self.rules_version < 1
+                or (self.health and not self.health.programs.keys() >= set(PROGRAMS))):
+            raise ValueError
+
+    def check_cache(self, data: Path):
+        # Предварительный запрос не пишет в кэш. Ответы рабочих запросов
+        # доступны уже следующим запросам того же пакета и всей серии.
+        if (any(not CACHE_KEY.fullmatch(key) or not entry.bytes for key, entry in self.cache.items())
+                or any(self.cache.get(key) != entry for key, entry in self.initial_cache.items())):
+            raise ValueError
+        new = self.cache.keys() - self.initial_cache.keys()
+        answers = sum(key.startswith("llm/") for key in new)
+        pages = len(new) - answers
+        available = any(key.startswith("llm/") for key in self.initial_cache)
+        scans = any(key.startswith("ocr/") for key in self.initial_cache)
+        written = recognized = 0
+        with _open(data / "bench.csv") as stream:
+            rows = list(csv.DictReader(line.decode("utf-8") for line in stream))
+        for p, row in zip(self.packages, rows, strict=True):
+            if (row["tender"] != p.name or row["model"] != self.model.model
+                    or int(row["llm_calls"]) != p.llm_calls or int(row["cache_hits"]) != p.cache_hits):
+                raise ValueError
+            recognized += p.ocr_pages - p.ocr_cache_hits
+            scans = scans or p.ocr_pages > p.ocr_cache_hits
+            if p.ocr_cache_hits and not scans:
+                raise ValueError
+
+            # Журнал содержит один результат на запрос, а CSV учитывает и повторы HTTP.
+            hits = fresh = 0
+            log = data / "work" / p.name / "logs" / "llm.jsonl"
+            if log.exists() or p.llm_calls or p.cache_hits:
+                with _open(log) as stream:
+                    for line in stream:
+                        entry = json.loads(line)
+                        if entry["model"] != self.model.model or type(entry["cache_hit"]) is not bool:
+                            raise ValueError
+                        if entry["cache_hit"]:
+                            if not available:
+                                raise ValueError
+                            hits += 1
+                        else:
+                            available = True
+                            fresh += 1
+            if hits != p.cache_hits or fresh > p.llm_calls or bool(fresh) != bool(p.llm_calls):
+                raise ValueError
+            written += fresh
+        if answers != written or pages != recognized:
+            raise ValueError
+
+    def outcome(self, data: Path):
+        self.check_settings()
         selection(self.names, self.count)
         start = datetime.fromisoformat(self.started)
         if not start.tzinfo or self.cache_from == self.id or (not self.cache_from and self.initial_cache):
@@ -119,18 +185,19 @@ class _Report(_Strict):
             return "ошибка"
         if self.cache is None or not self.bench_date:
             raise ValueError
+        self.check_cache(data)
         datetime.strptime(self.bench_date, "%Y%m%d-%H%M%S")
         return "проверить" if self.dirty or any(p.warnings for p in self.packages) else "успех"
 
 
-def validate(report: dict, run_id: str, kit: dict, *, finishing=False) -> dict:
+def validate(report: dict, run_id: str, kit: dict, data: Path, *, finishing=False) -> dict:
     try:
         parsed = _Report.model_validate(report)
-        outcome = parsed.outcome()
+        outcome = parsed.outcome(data)
         if (parsed.id != run_id or parsed.names != kit["names"] or report["files"] != kit["files"]
                 or (not finishing and (parsed.status != outcome or parsed.accepted != (outcome == "успех")))):
             raise ValueError
-    except (ControlError, KeyError, TypeError, ValueError):
+    except (ControlError, OSError, csv.Error, KeyError, TypeError, ValueError):
         raise ControlError("Протокол неполон или противоречив. Приёмка и перенос кэша запрещены.") from None
     if finishing:
         return dict(report, status=outcome, accepted=outcome == "успех")

@@ -24,6 +24,7 @@ from tender.schema import PositionList
 
 PROJECT = Path(__file__).resolve().parents[3]
 COUNT = 8
+CACHE_KEY = re.compile(r"(llm/[0-9a-f]{64}|ocr/[0-9a-f]{64}-p\d+-tesseract-[0-9a-f]{8})\.json")
 RESERVE = 256 * 1024**2
 _WORK_FILES = {*FILES, OVERRIDES_NAME, "inventory.json", "bench.csv", "llm.jsonl"}
 
@@ -334,6 +335,6 @@ def cache_files(run: Path) -> dict:
         return {}
     files = _hashes(cache, _tree(cache))
     for key in files:
-        require(re.fullmatch(r"(llm/[0-9a-f]{64}|ocr/[0-9a-f]{64}-p\d+-tesseract-[0-9a-f]{8})\.json", key),
+        require(CACHE_KEY.fullmatch(key),
                 "В кэше найдены посторонние файлы.")
     return files

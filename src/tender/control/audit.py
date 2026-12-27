@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 from tender import config
@@ -51,8 +53,33 @@ def _archives(root, documents, raw, errors, warnings):
                     destinations.add(key)
                     if key not in documents:
                         errors.append(f"{path} — вложение отсутствует в описи: {key}.")
-        except (OSError, ValueError, zipfile.BadZipFile):
+                    elif entry.file_size != (root / key).stat().st_size:
+                        errors.append(f"{path} — размер вложения изменился: {key}.")
+                    else:
+                        with source.open(entry) as stream:
+                            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                        if digest != documents[key]:
+                            errors.append(f"{path} — SHA-256 вложения не совпадает с описью: {key}.")
+        except (OSError, ValueError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile):
             errors.append(f"{path} — не удалось проверить состав ZIP.")
+    return destinations
+
+
+def _conversions(documents, originals, errors):
+    """Каждый результат должен быть новым файлом с одним взаимным указанием источника."""
+    records = {doc.path: doc for doc in documents}
+    outputs = set()
+    for doc in documents:
+        target = doc.converted_to
+        if target is not None:
+            if target in originals or target in outputs:
+                errors.append(f"{target} — перезапись при конвертации.")
+            outputs.add(target)
+            if target not in records or records[target].converted_from != doc.path:
+                errors.append(f"{doc.path} — не подтверждена обратная связь конвертации.")
+        source = doc.converted_from
+        if source is not None and (source not in records or records[source].converted_to != doc.path):
+            errors.append(f"{doc.path} — не подтверждён источник конвертации.")
 
 
 def _outputs(row: BenchTender, report_dir: Path, files: dict, errors: list, warnings: list,
@@ -70,11 +97,12 @@ def _outputs(row: BenchTender, report_dir: Path, files: dict, errors: list, warn
                 or sha256_file(document) != digest
                 or (path in opened and document.stat().st_ctime_ns != opened[path])):
             errors.append(f"{path} — входной документ изменился после составления описи.")
-    require(all(by_path.get(path.removeprefix(prefix)) == entry["sha256"]
-                for path, entry in files.items() if path.startswith(prefix)),
+    raw = {key.removeprefix(prefix): entry["sha256"] for key, entry in files.items()
+           if key.startswith(prefix)}
+    originals = _archives(wd / "files", by_path, raw, errors, warnings)
+    _conversions(inv.documents, originals, errors)
+    require(all(by_path.get(path) == digest for path, digest in raw.items()),
             "В описи отсутствует исходный документ или изменилось содержимое.")
-    _archives(wd / "files", by_path, (key.removeprefix(prefix) for key in files
-                                      if key.startswith(prefix)), errors, warnings)
     warnings.extend(inv.warnings)
     expected = set()
     for doc in inv.documents:

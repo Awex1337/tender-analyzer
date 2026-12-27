@@ -48,6 +48,9 @@ def data(tmp_path, monkeypatch):
                            gold=src / "gold/alpha.json")
 
 
+_PROGRAMS = {k: "1" for k in ("tesseract", "soffice", "unar", "7z")}
+
+
 @pytest.fixture
 def lab(data, monkeypatch):
     # В тестах уже действует внешняя изоляция. Подменяем только запуск процесса
@@ -73,7 +76,7 @@ def lab(data, monkeypatch):
     data.requests = []
     monkeypatch.setattr(runner, "launch", isolated)
     monkeypatch.setattr(worker._Pipe, "handle_request", request)
-    monkeypatch.setattr(worker, "versions", lambda: {})
+    monkeypatch.setattr(worker, "versions", lambda: _PROGRAMS.copy())
     monkeypatch.setattr(worker, "probe_ocr", lambda settings: None)
     monkeypatch.setattr(worker.TesseractOcr, "__init__", lambda self, settings: None)
     metadata = dict(runner.environment(), commit="a" * 40, dirty=False)
@@ -384,7 +387,7 @@ def test_only_selected_local_model(monkeypatch):
 
 def test_real_protocol_fields_and_anonymous_summary(data, monkeypatch, capsys):
     monkeypatch.setattr(runner, "launch", lambda job, run: {"health": {
-        "ready": False, "model": "недоступна", "ocr": "доступно", "programs": {}, "probe_calls": 1,
+        "ready": False, "model": "недоступна", "ocr": "доступно", "programs": _PROGRAMS.copy(), "probe_calls": 1,
     }})
     prepare(data.src, data.folder, ["alpha"], count=1)
     assert not runner.check(data.folder, "demo", count=1)["health"]["ready"]
@@ -822,3 +825,109 @@ def test_page_open_failure_is_technical(lab, monkeypatch):
     report = run(lab)
     assert report["status"] == "ошибка"
     assert "страницу не открыть" in str(report["packages"][0]["errors"])
+
+
+@pytest.mark.parametrize("case", ["archive", "two_sources", "safe", "safe_archive"])
+def test_conversion_destinations(lab, monkeypatch, case):
+    from tender.ingest import convert
+
+    original = next(lab.raw.iterdir()).read_bytes()
+    entries = [("Документ.docx", original), ("Документ.rtf", b"sample")]
+    if case == "archive":
+        entries.append(("Документ__converted.docx", original))
+    if case == "two_sources":
+        entries.append(("Документ.odt", b"other"))
+    if case in ("archive", "safe_archive"):
+        (lab.raw / "input.zip").write_bytes(_archive(entries))
+    else:
+        for key, body in entries:
+            (lab.raw / key).write_bytes(body)
+
+    # Подменён только внешний процесс. Выбор выходного пути выполняет convert_file.
+    def office(command, **kwargs):
+        out = Path(command[command.index("--outdir") + 1])
+        doc = Document()
+        doc.add_paragraph(Path(command[-1]).suffix)
+        doc.save(out / "Документ.docx")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(convert, "find_soffice", lambda: "office")
+    monkeypatch.setattr(convert, "subprocess", SimpleNamespace(run=office))
+    report = run(lab)
+    errors = str(report["packages"][0]["errors"])
+    if case.startswith("safe"):
+        assert report["accepted"], errors
+    else:
+        assert report["status"] == "ошибка" and "конвертац" in errors
+        if case == "archive":
+            assert "SHA-256" in errors or "размер вложения" in errors
+        assert cli.main(["bench-control", "summary", str(lab.folder), report["id"]]) == 1
+
+
+@pytest.mark.parametrize("damage", ["hit", "calls", "temperature", "programs", "library",
+                                     "timeout", "dpi", "probe", "orphan"])
+def test_impossible_usage_and_environment(lab, damage):
+    report = run(lab)
+    assert report["accepted"] and not report["cache"] and not report["initial_cache"]
+    if damage == "hit":
+        report["packages"][0].update(model="только кэш", cache_hits=1)
+    elif damage == "calls":
+        report["packages"][0].update(model="отвечает", llm_calls=1)
+    elif damage == "temperature":
+        report["temperature"] = 42
+    elif damage == "programs":
+        report["health"]["programs"] = {}
+    elif damage == "library":
+        report["libraries"].pop("openpyxl")
+    elif damage == "timeout":
+        report["model"]["timeout"] += 1
+    elif damage == "dpi":
+        report["ocr"]["dpi"] += 1
+    elif damage == "probe":
+        report["health"]["probe_calls"] = 0
+    else:
+        report["cache"]["llm/" + "c" * 64 + ".json"] = {"sha256": "a" * 64, "bytes": 3}
+    path = output(lab, report).parent / "run.json"
+    path.write_text(json.dumps(report))
+    assert cli.main(["bench-control", "summary", str(lab.folder), report["id"]]) == 1
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo", report["id"], count=1)
+
+
+def test_same_run_cache_hit_requires_prior_answer(lab):
+    for name in ("alpha", "beta"):
+        package(lab.src, name, "Флубрикс")
+    report = run(lab, ("alpha", "beta"))
+    first, second = report["packages"]
+    assert report["accepted"] and first["llm_calls"] and second["model"] == "только кэш"
+    path = output(lab, report).parent / "run.json"
+    first.update(model="только кэш", llm_calls=0, cache_hits=1)
+    second.update(model="отвечает", llm_calls=1, cache_hits=0)
+    path.write_text(json.dumps(report))
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, report["id"])
+
+
+def test_cache_hits_match_model_log(lab):
+    package(lab.src, "alpha", "Флубрикс")
+    first = run(lab)
+    report = runner.start(lab.folder, "demo", first["id"], count=1)
+    root = output(lab, report)
+    assert report["accepted"] and report["initial_cache"] == report["cache"]
+    journal = root / "work/alpha/logs/llm.jsonl"
+    journal.write_text(journal.read_text() * 2)
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, report["id"])
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo", report["id"], count=1)
+
+
+def test_seed_must_be_preserved_in_final_cache(lab):
+    package(lab.src, "alpha", "Флубрикс")
+    first = run(lab)
+    report = runner.start(lab.folder, "demo", first["id"], count=1)
+    key = next(iter(report["initial_cache"]))
+    report["initial_cache"][key]["sha256"] = "f" * 64
+    (output(lab, report).parent / "run.json").write_text(json.dumps(report))
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, report["id"])

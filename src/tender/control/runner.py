@@ -18,7 +18,7 @@ from tender.ingest.inventory import sha256_file
 from .files import (COUNT, PROJECT, ControlError, cache_files, check_inputs, copy_files, directory, load_kit,
                     publish, read, require, run_path, space, verify)
 from .launch import launch
-from .protocol import validate
+from .protocol import LIBRARIES, validate
 
 
 def _now():
@@ -44,12 +44,10 @@ def environment() -> dict:
             text=True, timeout=15,
         ).strip()
 
-    libraries = ("httpx", "numpy", "openpyxl", "pdfplumber", "pdfminer.six", "pillow",
-                 "pydantic", "pypdfium2", "pytesseract", "python-docx", "rapidfuzz")
     return dict(commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
                 python=platform.python_version(), rules_version=RULES_VERSION,
                 uv_lock=sha256_file(PROJECT / "uv.lock"),
-                libraries={key: version(key) for key in libraries})
+                libraries={key: version(key) for key in LIBRARIES})
 
 
 def check(folder: Path, model: str, *, count=COUNT) -> dict:
@@ -64,7 +62,7 @@ def summary(folder: Path, run_id: str) -> dict:
     path = run_path(folder, run_id) / "run.json"
     require(path.is_file(), "Нет протокола. Прогон отсутствует или был прерван.")
     try:
-        return validate(read(path), run_id, read(folder / "kit.json"))
+        return validate(read(path), run_id, read(folder / "kit.json"), path.parent / "data")
     except (OSError, ValueError):
         raise ControlError("Не читается протокол или описание комплекта. Допуск запрещён.") from None
 
@@ -105,7 +103,7 @@ def _execute(destination, kit, job, seed, initial, previous, idle_timeout):
                   temperature=0, unknown=["квантование", "контекст сервера", "зерно генерации"],
                   packages=[], status="не завершён", accepted=False, errors=[])
     print(f"Прогон {run_id}", flush=True)
-    publish(destination, "run.json", validate(report, run_id, kit))
+    publish(destination, "run.json", validate(report, run_id, kit, run))
     stage = "Копирование"
     try:
         with destination.create("data") as data:
@@ -138,6 +136,6 @@ def _execute(destination, kit, job, seed, initial, previous, idle_timeout):
         report["packages"] = [dict(name=name, completed=False, errors=["Нет подтверждения завершения."],
                                    warnings=[]) for name in report["names"]]
     report["finished"] = _now()
-    report = validate(report, run_id, kit, finishing=True)
+    report = validate(report, run_id, kit, run, finishing=True)
     publish(destination, "run.json", report)
     return report

@@ -22,6 +22,7 @@ from tender.llm.client import LLMClient, LLMError, LLMResponseError, LLMUnavaila
 from tender.pdf.ocr import CachedOcr, TesseractOcr
 
 from .audit import audit
+from .protocol import PROGRAMS
 from .files import ControlError, cache_files, check_inputs, checked, require, selection, space, verified_gold
 
 
@@ -96,7 +97,7 @@ def probe_ocr(settings: config.OcrSettings) -> None:
 
 def versions() -> dict:
     programs = {}
-    for command in ("tesseract", "soffice", "unar", "7z"):
+    for command in PROGRAMS:
         try:
             args = [command] if command == "7z" else [command, "--version"]
             output = subprocess.run(args, timeout=15, capture_output=True, text=True, check=True)

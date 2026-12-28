@@ -21,7 +21,17 @@ from tender import config
 from .files import PROJECT, ControlError, directory, isolation, mounts, require
 
 
-def command(run: Path | None, fds: tuple[int, ...] = (), readonly=None) -> list[str]:
+def _sandbox_user(stack: ExitStack) -> int:
+    """GNUstep при выводе дат в lsar ищет пользователя по UID. База хоста не нужна."""
+    fd = os.memfd_create("sandbox-user")
+    stack.callback(os.close, fd)
+    os.write(fd, f"worker:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/false\n".encode())
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def command(run: Path | None, fds: tuple[int, ...] = (), readonly=None,
+            user_fd: int | None = None) -> list[str]:
     # Не предоставляем ни домашний каталог, ни .git, ни комплект, ни другие прогоны.
     args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/tmp/home",
@@ -29,6 +39,8 @@ def command(run: Path | None, fds: tuple[int, ...] = (), readonly=None) -> list[
             "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8"]
     for name in ("bin", "sbin", "lib", "lib64"):
         args.extend(["--symlink", f"usr/{name}", f"/{name}"])
+    if user_fd is not None:
+        args.extend(["--ro-bind-data", str(user_fd), "/etc/passwd"])
     if readonly is None:
         # Описание команды без открытия файлов (для проверки настроек).
         for path in mounts():
@@ -145,9 +157,10 @@ def launch(job: dict, run: Path | None) -> dict:
             children = [stack.enter_context(directory(run / name, pinned)) for name in ("tenders", "gold")]
             fds = (pinned.fd, *(item.fd for item in children))
         client = stack.enter_context(local_model())
+        user_fd = _sandbox_user(stack)
         child = stack.enter_context(subprocess.Popen(
-            command(run, fds, readonly), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, pass_fds=(*fds, *readonly.values()), start_new_session=True,
+            command(run, fds, readonly, user_fd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, pass_fds=(user_fd, *fds, *readonly.values()), start_new_session=True,
             env={"PATH": "/usr/bin:/bin"},
         ))
         try:

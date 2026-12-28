@@ -26,7 +26,13 @@ from tender.ingest.overrides import (
     load_overrides,
     save_overrides,
 )
-from tender.ingest.unpack import ARCHIVE_EXTS, UNPACKED_SUFFIX, unpack_all
+from tender.ingest.unpack import (
+    ARCHIVE_EXTS,
+    EXTERNAL_SUCCESS,
+    TARGET_CONFLICT,
+    UNPACKED_SUFFIX,
+    unpack_all,
+)
 from tender.schema import save_positions
 from tender.upload_paths import upload_paths
 from tender.workspace import save_file, tenders_dir
@@ -126,8 +132,11 @@ def _expand_archive(slug: str, archive: Path) -> None:
     with TemporaryDirectory(dir=raw.parent, prefix=".unpacking-") as folder:
         root = Path(folder)
         shutil.copy2(archive, root / archive.name)
-        warnings = unpack_all(root)
-        if archive.name in warnings:
+        messages = unpack_all(root)
+        warnings = {key for key, lines in messages.items()
+                    if any(not line.startswith(EXTERNAL_SUCCESS) for line in lines)}
+        # При совпадении имён «внутренняя папка» может быть чужим вложением.
+        if archive.name in warnings or any(TARGET_CONFLICT in lines for lines in messages.values()):
             raise ValueError(
                 f"Архив «{archive.name}» распакован не полностью. "
                 "Уберите его целиком и добавьте файлы папкой"

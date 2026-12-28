@@ -114,7 +114,9 @@ def _outputs(row: BenchTender, report_dir: Path, files: dict, errors: list, warn
         if doc.relevant and is_supported(doc.doc_type, doc.ext):
             expected.add(doc.path)
         for warning in doc.warnings:
-            failed = (doc.ext in unpack.ARCHIVE_EXTS and not warning.startswith("имя сокращено:")
+            failed = (doc.ext in unpack.ARCHIVE_EXTS
+                      and not warning.startswith("имя сокращено:")
+                      and not (doc.ext in (".rar", ".7z") and warning.startswith(unpack.EXTERNAL_SUCCESS))
                       or warning.startswith(("не удалось прочитать:", "не удалось прочитать PDF:",
                                              "не удалось проверить таблицы:"))
                       or _PAGE_FAILURE.match(warning))

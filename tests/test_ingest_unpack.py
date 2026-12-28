@@ -130,4 +130,4 @@ def test_unpack_all_reports_missing_extractor(
 
     warnings = unpack_all(files_dir)
 
-    assert warnings["x.rar"] == ["архив не распакован: нет unar/7z"]
+    assert warnings["x.rar"] == ["архив не распакован: unrar отсутствует, unar отсутствует, 7z отсутствует"]

@@ -931,3 +931,50 @@ def test_seed_must_be_preserved_in_final_cache(lab):
     (output(lab, report).parent / "run.json").write_text(json.dumps(report))
     with pytest.raises(ControlError):
         runner.summary(lab.folder, report["id"])
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_rar_fallback_audit(lab, monkeypatch, recovered):
+    from tender.ingest import unpack
+
+    (lab.raw / "one.rar").write_bytes(b"archive")
+    doc = next(lab.raw.glob("*.docx")).read_bytes()
+    original = unpack.shutil.which
+
+    def listing(tool, *args):
+        if tool == "unrar" or not recovered:
+            raise unpack.AttemptError("не удалось разобрать архив")
+        return [unpack.Entry("вложение.docx", len(doc), None)]
+
+    def data(*args):
+        yield doc
+
+    monkeypatch.setattr(unpack.shutil, "which", lambda name: name if name in (
+        "unrar", "unar", "lsar", "7z") else original(name))
+    monkeypatch.setattr(unpack, "entries", listing)
+    monkeypatch.setattr(unpack, "output", data)
+    report = run(lab)
+    package = report["packages"][0]
+    assert not report["accepted"]
+    if recovered:
+        assert report["status"] == "проверить" and not package["errors"]
+        assert "unar (резерв" in str(package["warnings"])
+        assert "полнота внешней распаковки" in str(package["warnings"])
+    else:
+        assert report["status"] == "ошибка"
+        assert "архив не распакован" in str(package["errors"])
+
+
+def test_lsar_has_only_synthetic_user_in_sandbox():
+    import os
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        fd = launch._sandbox_user(stack)
+        args = launch.command(None, user_fd=fd)
+        i = args.index("/etc/passwd")
+        assert args[i-2:i] == ["--ro-bind-data", str(fd)]
+        assert args.count("/etc/passwd") == 1
+        assert os.read(fd, 4096).decode() == (
+            f"worker:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/false\n"
+        )

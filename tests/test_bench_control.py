@@ -11,6 +11,7 @@ from docx import Document
 from PIL import Image
 
 from pdf_helpers import make_scan_pdf
+from record_helpers import unmatched_merge_doc, word_table
 from tender import bench, cli, config
 from tender.control import files, launch, runner, worker
 from tender.control.files import ControlError, load_kit, prepare, run_path
@@ -978,3 +979,226 @@ def test_lsar_has_only_synthetic_user_in_sandbox():
         assert os.read(fd, 4096).decode() == (
             f"worker:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/false\n"
         )
+
+
+def test_partial_docx_grid_failure_blocks_control(lab):
+    """Позиция извлечена, но колонки другой строки повреждены."""
+    path = lab.raw / "Техническая часть.docx"
+    doc = Document(path)
+    row = doc.tables[0].add_row()
+    row.cells[1].text = "Пластина"
+    row.cells[3].text = "42"
+    row._tr.tc_lst[1].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    doc.save(path)
+    result = run(lab)
+    package_result = result["packages"][0]
+    assert package_result["completed"]
+    assert not result["accepted"] and result["status"] == "ошибка"
+    assert any("не удалось прочитать: DOCX, таблица 1, строка 3" in e for e in package_result["errors"])
+    items = output(lab, result) / "work/alpha/positions.json"
+    assert len(json.loads(items.read_text())["positions"]) == 1
+
+
+def _word_result(lab, doc, *, estimate=False):
+    filename = "Локальная смета.docx" if estimate else "Техническая часть.docx"
+    doc.save(lab.raw / filename)
+    result = run(lab)
+    package_result, = result["packages"]
+    assert package_result["completed"] and result["accepted"] == (result["status"] == "успех")
+    work = output(lab, result) / "work/alpha"
+    if estimate:
+        items = json.loads((work / "works.json").read_text())
+    else:
+        items = json.loads((work / "positions.json").read_text())["positions"]
+    values = [(p["name"], p["unit"], p["quantity"]) for p in items]
+    return values, result["status"], package_result["warnings"], package_result["errors"]
+
+
+def test_word_amount_inside_horizontal_span(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "", "Количество", "Цена"),
+        ("1", "Кольцо", "шт", "8", "", "90"),
+    )
+    table.cell(1, 3).merge(table.cell(1, 4))
+    assert _word_result(lab, doc) == ([("Кольцо", "шт", 8)], "успех", [], [])
+
+
+def test_word_price_never_shifts_into_quantity(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "Количество", "Цена", "Примечание", ""),
+        ("", "Крышка", "шт", "13", "520", "", ""),
+    )
+    table.cell(0, 5).merge(table.cell(0, 6))
+    table.cell(1, 0).merge(table.cell(1, 1))
+    assert _word_result(lab, doc) == ([("Крышка", "шт", 13)], "успех", [], [])
+
+
+_WORD_ESTIMATE = ("№", "Обоснование", "Наименование работ и затрат", "Ед. изм.", "Количество")
+_RATE = "ГЭСН01-01-001-01"
+
+
+@pytest.mark.parametrize("missing", ["price", "quantity", "marked_price", "broken_span"])
+def test_word_estimate_short_row_keeps_header(lab, missing):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "Цена"),
+        ("1", _RATE, "Окраска стен", "м2", "3", "40"),
+        ("2", _RATE, "Окраска пола", "м2", "6", ""),
+        ("3", _RATE, "Окраска потолка", "м2", "9", "70"),
+    )
+    row = table.rows[2]._tr
+    if missing == "broken_span":
+        row.tc_lst[2].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    elif missing == "quantity":
+        # Осталась цена 6. XML совпадает со случаем, когда осталось количество 6.
+        table.cell(2, 5).text = "6"
+        row.remove(row.tc_lst[4])
+    else:
+        row.remove(row.tc_lst[-1])
+        if missing == "marked_price":
+            from docx.oxml import OxmlElement
+            from docx.oxml.ns import qn
+            after = OxmlElement("w:gridAfter")
+            after.set(qn("w:val"), "1")
+            row.get_or_add_trPr().append(after)
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    expected = [("Окраска стен", "м2", 3), ("Окраска потолка", "м2", 9)]
+    if missing == "broken_span":
+        assert status == "ошибка" and any("строка 3" in e for e in errors)
+    elif missing == "marked_price":
+        expected.insert(1, ("Окраска пола", "м2", 6))
+        assert status == "успех" and not warnings and not errors
+    else:
+        expected.insert(1, ("Окраска пола", "м2", None))
+        assert status == "проверить" and not errors
+        assert any("строка 3" in w and "смещение граф" in w for w in warnings)
+    assert values == expected
+
+
+def test_word_conflicting_vertical_amount(lab):
+    doc = Document()
+    table = word_table(
+        doc, ("№", "Наименование", "Ед. изм.", "Количество"),
+        ("1", "Кольцо", "шт", "8"), ("2", "Крышка", "шт", "999"),
+    )
+    table.rows[1]._tr.tc_lst[3].vMerge = "restart"
+    table.rows[2]._tr.tc_lst[3].vMerge = "continue"
+    values, status, warnings, errors = _word_result(lab, doc)
+    assert values == [("Кольцо", "шт", 8), ("Крышка", "шт", None)]
+    assert status == "проверить" and not errors
+    assert any("строка 3" in w and "999" in w and "8" in w for w in warnings)
+
+
+def test_word_estimate_merged_total_is_not_per_unit(lab):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "", "Цена"),
+        ("", "", "", "", "на единицу", "всего", ""),
+        ("1", _RATE, "Окраска стен", "м2", "2", "18", "30"),
+        ("2", _RATE, "Окраска пола", "м2", "4", "", "50"),
+    )
+    table.cell(2, 5).merge(table.cell(3, 5))
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    assert values == [("Окраска стен", "м2", 18), ("Окраска пола", "м2", None)]
+    assert status == "проверить" and not errors
+    assert any("строка 4" in w and "количество" in w for w in warnings)
+
+
+def test_word_recovered_grid_needs_review_not_failure(lab):
+    values, status, warnings, errors = _word_result(lab, unmatched_merge_doc())
+    assert values == [
+        ("Лента", "м", 4), ("Кнопка", "шт", 12), ("Провод", "м", 7), ("Труба", "м", 9),
+    ]
+    assert status == "проверить" and not errors
+    assert any("строка 3, графа 7" in w and "объединен" in w for w in warnings)
+    assert not any("нет технической части" in w for w in warnings)
+
+
+def test_word_estimate_missing_unit_does_not_turn_price_into_quantity(lab):
+    doc = Document()
+    table = word_table(
+        doc, (*_WORD_ESTIMATE, "Цена"),
+        ("1", _RATE, "Окраска стен", "м2", "3", "40"),
+        ("2", _RATE, "Монтаж панели", "шт", "6", "720"),
+        ("3", _RATE, "Окраска потолка", "м2", "9", "70"),
+    )
+    row = table.rows[2]._tr
+    row.remove(row.tc_lst[3])
+    values, status, warnings, errors = _word_result(lab, doc, estimate=True)
+    assert values == [
+        ("Окраска стен", "м2", 3), ("Монтаж панели", None, None), ("Окраска потолка", "м2", 9),
+    ]
+    assert status == "проверить" and not errors
+    assert any("строка 3" in w and "смещение граф" in w for w in warnings)
+
+
+@pytest.mark.parametrize(
+    ("amounts", "short", "expected"),
+    [
+        (["6"], {0}, None),
+        (["0"], set(), 0),
+        (["1,25", "2"], set(), 3.25),
+        (["6", "2"], {0, 1}, None),
+        (["6", "2"], {0}, None),
+        (["6", "2"], {1}, None),
+        (["6", ""], set(), None),
+        (["", ""], set(), None),
+        (["", "6"], set(), None),
+    ],
+)
+@pytest.mark.parametrize("numbered", [True, False])
+def test_estimate_machine_hours_through_excel(lab, amounts, short, expected, numbered):
+    from openpyxl import load_workbook
+    from tender.schema import Category, load_positions
+
+    doc = Document()
+    name = "Подъёмник мачтовый"
+    rows = [(str(i) if numbered else "", "91.01.01-001", name, "маш.-ч", value, "720")
+            for i, value in enumerate(amounts, 1)]
+    table = word_table(doc, (*_WORD_ESTIMATE, "Цена"), *rows)
+    for index in short:
+        row = table.rows[index + 1]._tr
+        row.remove(row.tc_lst[-1])
+    filename = "Локальная смета.docx"
+    doc.save(lab.raw / filename)
+    result = run(lab)
+    package_result, = result["packages"]
+    assert result["status"] == ("проверить" if expected is None else "успех")
+    assert result["accepted"] == (expected is not None)
+    if expected is None:
+        assert any("итог неизвестен" in w for w in package_result["warnings"])
+    if short:
+        assert any("смещение граф" in warning for warning in package_result["warnings"])
+    work = output(lab, result) / "work/alpha"
+    machine, = json.loads((work / "machines.json").read_text())
+    assert (machine["name"], machine["unit"], machine["quantity"]) == (name, "маш.-ч", expected)
+    assert (machine["file"], machine["table"], machine["row"]) == (filename, 1, 2)
+    assert f"маш.-ч | {amounts[0]}" in machine["snippet"]
+    positions = load_positions(work / "result.json").positions
+    item, = [p for p in positions if p.category == Category.MACHINE]
+    assert (item.name, item.quantity) == (name, expected)
+    if expected is None:
+        assert [(s.file, s.table, s.row) for s in item.sources] == [
+            (filename, 1, i + 2) for i in range(len(amounts))
+        ]
+        assert len(machine["extra_sources"]) == len(rows) - 1
+        for index, (source, row) in enumerate(zip(item.sources, rows, strict=True)):
+            cells = row[:-1] if index in short else row
+            assert source.snippet == " | ".join(filter(None, cells))
+    book = load_workbook(work / "result.xlsx", data_only=True)
+    try:
+        sheet = book["Машины"]
+        assert sheet.max_row == 2 and sheet["A2"].value == name
+        assert sheet["C2"].value == expected
+    finally:
+        book.close()
+
+
+def test_word_sdt_is_read_without_control_error(lab):
+    from record_helpers import controlled_word_doc
+
+    assert _word_result(lab, controlled_word_doc()) == (
+        [("Ролик", "шт", 7), ("Лента", "м", 11)], "успех", [], [],
+    )

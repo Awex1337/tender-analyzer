@@ -23,7 +23,8 @@ import pdfplumber
 from docx import Document
 
 from tender.extract.base import ExtractResult, LeftRow, LeftSheet, MachineItem, WorkItem, job_unit, snippet
-from tender.extract.left_rows import left_row
+from tender.extract.left_rows import UNREAD_TABLE, left_row
+from tender.ingest.docx_grid import grid_rows
 from tender.ingest.inventory import DocumentRecord
 from tender.normalize import norm_text
 from tender.pdf.layout import fix_mojibake
@@ -165,6 +166,10 @@ class Row:
     table: int | None = None
     row: int | None = None
     first: bool = False
+    #: Итог объединён с предыдущей строкой Word. Подставлять число слева нельзя.
+    merged_qty: bool = False
+    #: Строка Word короче сетки без указания места пропуска.
+    short_grid: bool = False
 
 
 @dataclass(slots=True)
@@ -204,8 +209,8 @@ class _Item:
 class _Machine:
     row: Row
     name: str
-    hours: float = 0.0
-    works: int = 0
+    hours: float | None
+    extra_sources: list[SourceRef] = field(default_factory=list)
 
 
 def _is_priced(code: str) -> bool:
@@ -270,11 +275,15 @@ class EstimateReader:
         """Дописать последнюю позицию и машины, вернуть результат документа."""
         self.restart()
         for machine in self._machines.values():
-            works = f"по смете, сумма по расценкам: {machine.works}" if machine.works > 1 else "по смете"
+            count = 1 + len(machine.extra_sources)
+            works = f"по смете, сумма по расценкам: {count}" if count > 1 else "по смете"
+            if machine.hours is None:
+                works = f"по смете, итог неизвестен, проверьте строки ({count})"
+                self.result.warnings.append(f"{machine.name} — {works}")
             self.result.machines.append(
                 MachineItem(
                     name=machine.name,
-                    quantity=round(machine.hours, 4),
+                    quantity=round(machine.hours, 4) if machine.hours is not None else None,
                     unit=_MACHINE_HOURS,
                     purpose=works,
                     file=self.path,
@@ -283,6 +292,7 @@ class EstimateReader:
                     table=machine.row.table,
                     row=machine.row.row,
                     snippet=self._snippet(machine.row),
+                    extra_sources=machine.extra_sources if machine.hours is None else [],
                 )
             )
         self._machines.clear()
@@ -372,15 +382,26 @@ class EstimateReader:
         raw_name = self._cell(cells, columns.name)
         code = " ".join(self._cell(cells, columns.code).split())
         unit = " ".join(self._cell(cells, columns.unit).split())
-        quantity = self._quantity(cells, columns)
         number = " ".join(self._cell(cells, 0).split()) if columns.code else ""
-
-        amount = " ".join(self._amount(cells, columns).split())
+        if row.merged_qty:
+            quantity, amount = None, ""
+            self.result.warnings.append(
+                f"DOCX, таблица {row.table}, строка {row.row} — количество объединено по вертикали. "
+                "Проверьте общий итог, отдельное количество не определено"
+            )
+        else:
+            quantity = self._quantity(cells, columns)
+            amount = " ".join(self._amount(cells, columns).split())
 
         # Расценка остаётся позицией, даже если в ней забыли номер или количество.
+        kind = code_kind(code)
         priced = _is_priced(code)
         numbered = _NUMBER_RE.fullmatch(number) is not None
-        known = quantity is not None and (numbered or bool(unit) and priced) or priced and (numbered or bool(amount))
+        known = (
+            quantity is not None and (numbered or bool(unit) and priced)
+            or priced and (numbered or bool(amount) or row.merged_qty or row.short_grid)
+            or numbered and kind is CodeKind.MACHINE
+        )
         if columns.loose and not columns.proven:
             if not priced:
                 self._doubt(row, number, code, raw_name, unit, amount)
@@ -388,17 +409,38 @@ class EstimateReader:
             columns.proven = True
             self.result.leftovers.rows.extend(self._doubts)
             self._doubts = []
+        # Для распознавания работы используем исходную строку, но при
+        # неразмеченном пропуске число в графе количества может быть ценой.
+        if row.short_grid:
+            quantity = None
+        if kind is CodeKind.MACHINE and quantity is None:
+            # Шифр машины встречается и в служебных строках сметы.
+            name = clean_name(raw_name)
+            if (
+                not any(char.isalpha() for char in name)
+                or _COST_UNIT_RE.match(unit)
+                or _SERVICE_RE.match(name)
+                or _COST_RE.fullmatch(name)
+            ):
+                return
         if raw_name and (code or unit) and known:
             self._close()
             if unit != "%":  # доля от стоимости, а не позиция: вспомогательные материалы
+                if row.short_grid:
+                    amount = ""
+                    if _number(unit) is not None:
+                        unit = ""
                 self._item = _Item(row, code, raw_name, unit, quantity, self._place(), self._title, amount)
             return
         if self._item is not None and not (unit or quantity is not None) and self._continues(row, columns):
             return
         if self._item is not None:
             self._item.closed = True
-        kind = code_kind(code)
-        if raw_name and unit and quantity is not None and kind in (CodeKind.MACHINE, CodeKind.SUPPLY):
+        if raw_name and unit and kind is CodeKind.MACHINE and (row.short_grid or not amount):
+            # Пустые часы ресурса без номера тоже делают итог неизвестным.
+            # Неразобранный текст количества остаётся в «Не разобрано».
+            self._add_machine(row, clean_name(raw_name), None)
+        elif raw_name and unit and quantity is not None and kind in (CodeKind.MACHINE, CodeKind.SUPPLY):
             self._resource(row, code, clean_name(raw_name), unit, quantity, kind)
         elif (left := self._lost(row, number, code, raw_name, unit, amount)) is not None:
             self.result.leftovers.rows.append(left)
@@ -476,12 +518,12 @@ class EstimateReader:
             return
         self._found += 1
         name = clean_name(join_lines(item.name.split("\n")))
-        unit = item.unit or self._unit_of_name(item.name)
+        unit = item.unit if item.row.short_grid else item.unit or self._unit_of_name(item.name)
         if not name:
             return
         kind = code_kind(item.code)
         if kind is CodeKind.MACHINE:
-            self._add_machine(item.row, name, item.quantity or 0.0)
+            self._add_machine(item.row, name, item.quantity)
             return
         if kind is None:
             by_name = name_kind(name) is not None or is_priced_work(name)
@@ -491,6 +533,8 @@ class EstimateReader:
             return
 
         note = [f"расценка {item.code}"] if item.code else []
+        if item.row.short_grid:
+            note.append("возможно смещение граф, проверьте единицу и количество по исходной строке")
         if item.quantity is None and item.amount:
             note.append(f"количество в смете: {item.amount}")
         if _ADDITION_RE.search(norm_text(name)):
@@ -524,11 +568,24 @@ class EstimateReader:
             return JobKind.DEMOUNT
         return name_kind(clean_name(item.name)) or JobKind.BUILD
 
-    def _add_machine(self, row: Row, name: str, hours: float) -> None:
+    def _add_machine(self, row: Row, name: str, hours: float | None) -> None:
+        """Для полного итога нужны часы каждой строки, в том числе явные нули."""
         name = " ".join(name.split())
-        machine = self._machines.setdefault(norm_text(name), _Machine(row, name))
-        machine.hours += hours
-        machine.works += 1
+        key = norm_text(name)
+        if key not in self._machines:
+            self._machines[key] = _Machine(row, name, hours)
+            return
+        machine = self._machines[key]
+        machine.extra_sources.append(
+            SourceRef(
+                file=self.path, sheet=row.sheet, page=row.page, table=row.table,
+                row=row.row, snippet=self._snippet(row),
+            )
+        )
+        if hours is None:
+            machine.hours = None
+        elif machine.hours is not None:
+            machine.hours += hours
 
     def _add_supply(
         self, row: Row, code: str, name: str, unit: str, quantity: float | None, note: str
@@ -712,13 +769,16 @@ def _read_word(path: Path, reader: EstimateReader) -> None:
             reader.read([Row([block.text])])
             continue
         number += 1
-        for index, row in enumerate(block.rows, 1):
-            # Объединённая ячейка повторяется в каждой графе: нужна только первая.
-            cells = [
-                "" if place and row.cells[place - 1]._tc is cell._tc else cell.text
-                for place, cell in enumerate(row.cells)
-            ]
-            reader.read([Row(cells, table=number, row=index)])
+        for index, row in enumerate(grid_rows(block, number, reader.result.warnings), 1):
+            if row.unplaced:
+                reader.result.leftovers.rows.append(
+                    left_row(row.unplaced, UNREAD_TABLE, file=reader.path, table=number, row=index)
+                )
+                continue
+            columns = reader._columns
+            cells = row.values({"name": columns.name, "qty": columns.qty}) if columns else row.cells
+            merged_qty = columns is not None and columns.qty in row.continued
+            reader.read([Row(cells, table=number, row=index, merged_qty=merged_qty, short_grid=row.short)])
     reader.result.stats["tables"] = number
 
 

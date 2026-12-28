@@ -105,7 +105,7 @@ def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
     """Начало текста документа; ошибки чтения уходят в ``record.warnings``."""
     if ext in _TEXT_EXTS:
         try:
-            return extract_head(path)
+            return extract_head(path, warnings=record.warnings)
         except Exception as error:  # noqa: BLE001 - обход описи не должен падать.
             record.warnings.append(f"не удалось прочитать: {error}")
             return ""

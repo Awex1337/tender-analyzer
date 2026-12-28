@@ -8,7 +8,7 @@ import openpyxl
 import pytest
 from docx import Document
 from pdf_helpers import draw_table, make_pdf_cyr
-from record_helpers import make_docx, record
+from record_helpers import make_docx, record, word_table
 
 from tender.assemble.cleanup import clean_positions
 from tender.extract.base import ExtractResult
@@ -319,3 +319,39 @@ def test_unknown_header_with_codes_is_shown(tmp_path: Path) -> None:
     result = _read(path)
     assert len(result.works) == 1
     assert [item.sheet for item in result.leftovers.sheets] == ["Вторая"]
+
+
+@pytest.mark.parametrize("number", ["2", ""])
+def test_unknown_machine_hours_prevent_partial_total(tmp_path, number):
+    doc = Document()
+    known = ["1", "91.01.01-001", "Тележка ручная", "маш.-ч", "3", "30"]
+    unknown = [number, *known[1:4], "" if number else "6", ""]
+    table = word_table(doc, _HEADER, known, unknown)
+    if not number:
+        row = table.rows[2]._tr
+        row.remove(row.tc_lst[-1])
+    path = tmp_path / "hours.docx"
+    doc.save(path)
+    result = _read(path)
+    machine, = result.machines
+    assert machine.quantity is None
+    assert sorted([machine.row, *(s.row for s in machine.extra_sources)]) == [2, 3]
+    assert any("итог неизвестен" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("number", ["", "1"])
+def test_empty_machine_amount_does_not_create_service_items(tmp_path, number):
+    doc = Document()
+    word_table(
+        doc, _HEADER,
+        ("", "", "", "", "", ""),
+        _HEADER,
+        (number, "91.01.01-001", "Итого по разделу", "маш.-ч", "", ""),
+        (number, "91.01.01-001", "Эксплуатация машин", "руб.", "", ""),
+        (number, "91.01.01-001", "", "маш.-ч", "", ""),
+    )
+    path = tmp_path / "service.docx"
+    doc.save(path)
+    result = _read(path)
+    assert not result.machines
+    assert not any("итог неизвестен" in w for w in result.warnings)

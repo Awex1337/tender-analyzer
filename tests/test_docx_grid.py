@@ -6,7 +6,7 @@ import pytest
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from record_helpers import record, unmatched_merge_doc, word_table as _table
+from record_helpers import controlled_word_doc, record, unmatched_merge_doc, word_table as _table, wrap_word_cells
 
 from tender.extract import docx_tables, estimate
 from tender.extract.left_rows import UNREAD_TABLE
@@ -232,3 +232,91 @@ def test_short_estimate_keeps_original_work_without_shifted_fields(tmp_path, qua
     assert (work.table, work.row) == (1, 2)
     assert work.snippet == f"ГЭСН01-01-001-01 | Укладка плитки | {quantity} | {price}"
     assert "смещение граф" in work.note and "количество в смете" not in work.note
+
+
+def test_sdt_inventory_and_mixed_cells(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    path = raw / "101-ПД-ООС т1.docx"
+    controlled_word_doc().save(path)
+    warnings = []
+    head = extract_head(path, warnings=warnings)
+    assert not warnings
+    assert head.splitlines() == [
+        "Техническое задание", "№", "Наименование", "Ед. изм.", "Количество",
+        "1", "Ролик", "шт", "7", "2", "Лента", "м", "11",
+    ]
+    item, = build_inventory(raw, tmp_path / "work", "t").documents
+    assert item.doc_type == DocType.TECH_PART and item.relevant and not item.warnings
+    assert docx_table(path, 1, 1).rows == [["Техническое задание"] * 4]
+    result = docx_tables.extract(item, path)
+    assert not result.warnings
+    assert [(p.name, p.unit, p.quantity) for p in result.positions] == [
+        ("Ролик", "шт", 7), ("Лента", "м", 11),
+    ]
+
+
+def test_sdt_vertical_merge_and_inner_table(tmp_path):
+    doc = Document()
+    table = _table(
+        doc, _HEADER, ("1", "Лист", "шт", "3", ""), ("2", "Крюк", "", "8", ""),
+    )
+    table.cell(1, 2).merge(table.cell(2, 2))
+    inner = table.cell(1, 1).add_table(rows=1, cols=2)
+    inner.cell(0, 0).text = "Вложенная строка"
+    inner.cell(0, 1).text = "999"
+    wrap_word_cells(table.rows[1], 1, 2)
+    wrap_word_cells(table.rows[2], 2)
+    path = tmp_path / "nested.docx"
+    doc.save(path)
+    head = extract_head(path)
+    assert "Вложенная строка" not in head and "999" not in head
+    assert head.count("Лист") == 1
+    result = docx_tables.extract(record(path.name), path)
+    assert not result.warnings
+    assert [(p.name, p.unit, p.quantity) for p in result.positions] == [
+        ("Лист", "шт", 3), ("Крюк", "шт", 8),
+    ]
+
+
+def test_sdt_estimate(tmp_path):
+    doc = Document()
+    table = _table(
+        doc, ("№", "Обоснование", "Наименование работ и затрат", "Ед.", "Количество", "Цена"),
+        ("1", "ГЭСН01-01-001-01", "Окраска стен", "м2", "8", "250"),
+    )
+    wrap_word_cells(table.rows[0], 0, 6)
+    wrap_word_cells(table.rows[1], 2, 3)
+    path = tmp_path / "estimate.docx"
+    doc.save(path)
+    result = estimate.extract(record(path.name, DocType.ESTIMATE), path)
+    assert not result.warnings
+    assert [(w.name, w.unit, w.quantity) for w in result.works] == [("Окраска стен", "м2", 8)]
+
+
+@pytest.mark.parametrize("damage", ["span", "wrapper", "missing_content"])
+def test_sdt_bad_grid_or_unsupported_wrapper_keeps_diagnostic(tmp_path, damage):
+    doc = Document()
+    table = _table(
+        doc, _HEADER, ("1", "Лист", "шт", "3", "120"), ("2", "Крюк", "шт", "8", ""),
+    )
+    content = wrap_word_cells(table.rows[1], 2)
+    if damage == "span":
+        content[0].get_or_add_tcPr().get_or_add_gridSpan().val = 0
+    elif damage == "wrapper":
+        wrapper = OxmlElement("w:customXml")
+        wrapper.append(content[0])
+        content.append(wrapper)
+    else:
+        content.getparent().remove(content)
+    path = tmp_path / "bad.docx"
+    doc.save(path)
+    warnings = []
+    head = extract_head(path, warnings=warnings)
+    assert "Лист" in head and "Крюк" in head
+    assert warnings[0].startswith("не удалось прочитать: DOCX, таблица 1, строка 2")
+    result = docx_tables.extract(record(path.name), path)
+    assert result.warnings == warnings
+    assert [(p.name, p.quantity) for p in result.positions] == [("Крюк", 8)]
+    row, = result.leftovers.rows
+    assert row.row == 2 and "Лист" in row.text and "120" in row.text

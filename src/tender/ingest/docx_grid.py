@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from docx.oxml.exceptions import InvalidXmlError
+from docx.oxml.ns import qn
+from docx.oxml.table import CT_Row, CT_Tc
 from docx.table import Table, _Cell
 
 
@@ -78,6 +80,42 @@ def _same_columns(widths: list[int], reference: list[int]) -> bool:
     return start == ref_start
 
 
+def _physical_cells(tr: CT_Row) -> tuple[list[CT_Tc], bool]:
+    """Ячейки по порядку и признак того, что все обёртки удалось разобрать.
+
+    Внутри sdt читаем только сохранённое содержимое. В tc не спускаемся:
+    у таблицы внутри ячейки своя сетка.
+    """
+    cells: list[CT_Tc] = []
+
+    def visit(parent) -> bool:
+        complete = True
+        for child in parent:
+            if child.tag == qn("w:tc"):
+                cells.append(child)
+            elif child.tag == qn("w:sdt"):
+                before = len(cells)
+                contents = child.findall(qn("w:sdtContent"))
+                if len(contents) != 1 or any(
+                    node.tag not in (qn("w:sdtPr"), qn("w:sdtEndPr"), qn("w:sdtContent"))
+                    for node in child
+                ):
+                    complete = False
+                for content in contents:
+                    if not visit(content):
+                        complete = False
+                if len(cells) == before:
+                    complete = False
+            elif child.tag not in (qn("w:trPr"), qn("w:tblPrEx")) and (len(child) or child.text):
+                # Неизвестная обёртка может скрывать графы. Пустые метки
+                # диапазонов (например, закладки) места в сетке не занимают.
+                complete = False
+        return complete
+
+    complete = visit(tr)
+    return cells, complete
+
+
 def grid_rows(
     table: Table, number: int, warnings: list[str], *, align: bool = False
 ) -> Iterator[GridRow]:
@@ -92,7 +130,7 @@ def grid_rows(
     for index, row in enumerate(table.rows, 1):
         where = f"DOCX, таблица {number}, строка {index}"
         failed = f"не удалось прочитать: {where}"
-        physical = row._tr.tc_lst
+        physical, complete = _physical_cells(row._tr)
         texts = []
         for place, tc in enumerate(physical, 1):
             try:
@@ -100,6 +138,12 @@ def grid_rows(
             except (ValueError, InvalidXmlError, TypeError):
                 warnings.append(f"{failed}, ячейка {place} — повреждён текст")
                 texts.append("")
+
+        if not complete:
+            warnings.append(f"{failed} — неясно расположение ячеек внутри элемента строки")
+            previous = {}
+            yield GridRow([], unplaced=texts)
+            continue
 
         try:
             before, after = row.grid_cols_before, row.grid_cols_after

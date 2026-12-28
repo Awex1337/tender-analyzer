@@ -1194,3 +1194,11 @@ def test_estimate_machine_hours_through_excel(lab, amounts, short, expected, num
         assert sheet["C2"].value == expected
     finally:
         book.close()
+
+
+def test_word_sdt_is_read_without_control_error(lab):
+    from record_helpers import controlled_word_doc
+
+    assert _word_result(lab, controlled_word_doc()) == (
+        [("Ролик", "шт", 7), ("Лента", "м", 11)], "успех", [], [],
+    )

@@ -21,6 +21,7 @@ def use_tmp_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     Подменяем ``data_dir`` в ``tender.config``: и ``runner``, и ``assemble``
     выводят свои пути (``work/<slug>``) из него.
     """
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("tender.config.data_dir", lambda: tmp_path)
     for mod in (
         "tender.jobs.runner",
@@ -83,7 +84,10 @@ def test_run_job_error_without_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     """Нет сырой папки — состояние ``error``, а не исключение."""
     use_tmp_data(tmp_path, monkeypatch)
 
+    raw = tmp_path / "tenders/t/raw"
+    raw.mkdir(parents=True)
     job = submit("t", no_llm=True, no_ocr=True)
+    raw.rmdir()
     status = run_job(job.id, forbidden_factory, forbidden_factory)
 
     assert status.state == "error"

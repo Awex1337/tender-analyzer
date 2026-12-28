@@ -11,6 +11,7 @@ from tender.config import work_dir
 from tender.edited_export import STALE_TEXT, write_feedback
 from tender.edits import Edits, open_edits, save_edits
 from tender.schema import Position
+from tender.storage_lock import storage_lock
 from tender.ui.selection import set_current
 from tender.ui.state import set_error
 
@@ -51,6 +52,7 @@ def update_journal(slug: str) -> None:
         pass
 
 
+@storage_lock()
 def save_change(
     slug: str, label: str, change: Callable[[list[Position], Edits], Edits]
 ) -> None:
@@ -103,6 +105,7 @@ def can_undo(slug: str, edits: Edits) -> str | None:
     return steps[-1].label
 
 
+@storage_lock()
 def undo(slug: str) -> None:
     """Отменить последнее действие с правками."""
     work = work_dir(slug)

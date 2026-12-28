@@ -108,6 +108,7 @@ def test_broken_connection(work: Path, report: str, warning: str) -> None:
 def test_without_model(work: Path, shift: timedelta, expected: str) -> None:
     """Задание без модели учитывается, пока отчёт не обновили из консоли."""
     _report(work / "extract_report.md")
+    (work.parents[1] / "tenders/t/raw").mkdir(parents=True)
     status = read_status(submit("t").id)
     status.state = "done"
     status.warnings = [NO_LLM_WARNING]

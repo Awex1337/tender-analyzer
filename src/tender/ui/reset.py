@@ -9,6 +9,7 @@ import streamlit as st
 
 from tender.config import work_dir
 from tender.edits import load_reset, reset_edits, restore_reset, transfer_saved
+from tender.storage_lock import storage_lock
 from tender.ui.edit_store import bump, update_journal
 from tender.ui.state import set_error
 
@@ -26,7 +27,8 @@ def _done(slug: str) -> None:
 def _transfer(slug: str) -> None:
     """Перенести сохранённые правки на заново собранный перечень."""
     try:
-        transfer_saved(work_dir(slug))
+        with storage_lock():
+            transfer_saved(work_dir(slug))
     except (ValueError, OSError) as error:
         set_error(error)
         return
@@ -44,7 +46,8 @@ def _confirm(slug: str, text: str, label: str, action: Callable[[Path], int]) ->
     with st.container(horizontal=True):
         if st.button(label, key="reset-yes", type="primary"):
             try:
-                action(work_dir(slug))
+                with storage_lock():
+                    action(work_dir(slug))
             except (ValueError, OSError) as error:
                 st.error(str(error))
                 return

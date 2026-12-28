@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 from dataclasses import dataclass
@@ -142,22 +143,25 @@ def _move_all(moves: list[tuple[Path, Path]], folder: Path, *, restoring: bool) 
     info = folder / _INFO_NAME
     if restoring:
         _move(info, marker)
-    done: list[tuple[Path, Path]] = []
+    # Намерение записываем ДО rename. Сигнал может прийти после системного
+    # вызова, даже если Python ещё не получил управление из _move.
+    attempted: list[tuple[Path, Path, os.stat_result]] = []
     try:
         for source, target in moves:
+            attempted.append((source, target, source.lstat()))
             _move(source, target)
-            done.append((source, target))
-        if restoring:
-            marker.unlink()
-        else:
-            _move(marker, info)
     except BaseException as error:
-        failed = []
-        for source, target in reversed(done):
+        failed = False
+        for source, target, original in reversed(attempted):
             try:
+                if _present(source) and os.path.samestat(source.lstat(), original):
+                    continue
+                if not os.path.samestat(target.lstat(), original):
+                    failed = True
+                    continue
                 _move(target, source)
             except (OSError, ValueError):
-                failed.append(target.name)
+                failed = True
         if failed:
             raise ValueError(f"{_MANUAL} Папка корзины «{folder.name}»") from error
         if restoring:
@@ -166,6 +170,15 @@ def _move_all(moves: list[tuple[Path, Path]], folder: Path, *, restoring: bool) 
             marker.unlink()
             folder.rmdir()
         raise
+
+    # Все данные на месте. После публикации/удаления маркера откат уже опасен.
+    try:
+        if restoring:
+            marker.unlink()
+        else:
+            _move(marker, info)
+    except OSError as error:
+        raise ValueError(f"{_MANUAL} Папка корзины «{folder.name}»") from error
 
 
 @storage_lock()

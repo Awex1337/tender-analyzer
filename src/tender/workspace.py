@@ -23,7 +23,7 @@ from tender.config import data_dir, gold_dir, work_dir
 from tender.gold import load_gold
 from tender.jobs.queue import JobStatus, latest_status
 from tender.schema import save_positions
-from tender.storage_lock import storage_lock
+from tender.storage_lock import active_folder, storage_lock
 from tender.upload_paths import upload_paths
 
 # Максимальная длина слага и запас для суффикса «-2», «-3» и т. п.
@@ -214,10 +214,7 @@ def list_tenders() -> list[TenderInfo]:
 
 def require_tender(slug: str) -> None:
     """Отказать, если тендера уже нет: например, его удалили в другой вкладке."""
-    if not (tenders_dir() / slug / _RAW_NAME).is_dir():
-        raise ValueError(
-            "Тендер удалён. Вернуть его можно из корзины на экране «Тендеры»"
-        )
+    active_folder(slug)
 
 
 def _unique_slug(slug: str) -> str:
@@ -325,6 +322,7 @@ def create_tender(
     return slug
 
 
+@storage_lock()
 def rename_tender(slug: str, title: str) -> None:
     """Сменить название тендера; папка и дата создания остаются прежними."""
     name = title.strip()

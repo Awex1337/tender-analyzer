@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 from pathlib import Path
+from threading import Event
 
 import pytest
 import tender.trash as trash
 
 from tender.config import gold_dir, work_dir
+from tender.jobs import queue, worker
 from tender.jobs.queue import (
     JobStatus,
     latest_processing,
@@ -21,8 +28,9 @@ from tender.jobs.queue import (
     submit,
     write_status,
 )
+from tender.tender_files import add_documents
 from tender.trash import delete_tender, empty_trash, list_trash, restore_tender
-from tender.workspace import create_tender, list_tenders
+from tender.workspace import create_tender, list_tenders, rename_tender, require_tender
 
 
 @pytest.fixture
@@ -443,3 +451,201 @@ def test_queue_cleanup_retry(slug: str, monkeypatch: pytest.MonkeyPatch) -> None
     assert list_trash()[0].erasing
     empty_trash([folder.name])
     assert latest_status(slug) is None
+
+
+@pytest.mark.parametrize("restoring", [False, True])
+def test_interrupt_after_work_rename(slug: str, restoring: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SIGINT после системного вызова, до возврата из rename. У старой записи нет описи."""
+    work = work_dir(slug)
+    (work / "edits.json").unlink()
+    (work / ".a8/history").mkdir(parents=True)
+    (work / ".a8/history/result.json").write_bytes(b"before")
+    (work / "result.json").write_bytes(b"after")
+    if restoring:
+        folder = trashed(slug)
+        info = folder / "info.json"
+        old = json.loads(info.read_text())
+        del old["inventory"]
+        info.write_text(json.dumps(old))
+
+    rename = Path.rename
+
+    def interrupt(source: Path, target: Path) -> None:
+        rename(source, target)
+        if (target if restoring else source) == work:
+            signal.raise_signal(signal.SIGINT)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            if restoring:
+                restore_tender(folder.name)
+            else:
+                delete_tender(slug)
+    if restoring:
+        assert json.loads(info.read_text()) == old
+        assert (folder / "work/result.json").read_bytes() == b"after"
+        restore_tender(folder.name)
+        assert not folder.exists()
+    else:
+        assert not list(trash.trash_dir().iterdir())
+    assert (work / "result.json").read_bytes() == b"after"
+    assert (work / ".a8/history/result.json").read_bytes() == b"before"
+    assert places(slug)[0].read_bytes() == b"1"
+
+
+def test_interrupt_at_commit(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = contents(slug)
+    rename, unlink = Path.rename, Path.unlink
+
+    def publish(source: Path, target: Path) -> None:
+        rename(source, target)
+        if target.name == "info.json":
+            raise KeyboardInterrupt
+
+    def finish(path: Path) -> None:
+        unlink(path)
+        if path.name == "moving.json":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", publish)
+        with pytest.raises(KeyboardInterrupt):
+            delete_tender(slug)
+    item = list_trash()[0]
+    assert not any(path.exists() for path in places(slug))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", finish)
+        with pytest.raises(KeyboardInterrupt):
+            restore_tender(item.name)
+    assert contents(slug) == original
+    assert not list_trash()
+
+
+def test_stale_beat_during_launch(slug: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Остановку между выбором и запуском подтверждает сам обработчик."""
+    job = submit(slug)
+    queue._write_json(queue.queue_dir() / queue.BEAT_NAME,
+                      {"pid": os.getpid(), "time": time.time() - 15.5})
+    ready, release = Event(), Event()
+    started = tmp_path / "started"
+
+    def command(job_id: str) -> list[str]:
+        ready.set()
+        assert release.wait(5)
+        return [sys.executable, "-c", f"open({str(started)!r}, 'w').close()"]
+
+    stop = queue.request_stop
+
+    def notify(job_id: str) -> None:
+        stop(job_id)
+        assert queue.read_status(job_id).state == "running"
+        release.set()
+
+    monkeypatch.setattr(queue, "request_stop", notify)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(worker.run_next, command, 0.01)
+        try:
+            assert ready.wait(5)
+            assert not queue.worker_alive()
+            worker.recover()
+            assert queue.read_status(job.id).state == "running"
+            folder = trashed(slug)
+        finally:
+            release.set()
+        assert future.result(5) == job.id
+    assert not started.exists() and not work_dir(slug).exists()
+    assert queue.read_status(job.id).state == "stopped"
+    assert (folder / "tender/raw/а.txt").read_bytes() == b"1"
+    assert (folder / "work/logs/job.log").read_bytes() == b""
+
+
+def test_child_keeps_lock_after_parent_closes(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Даже конечный статус не разрешает перемещение, пока жив дочерний процесс."""
+    original = contents(slug)
+    job = submit(slug)
+    write_status(JobStatus(id=job.id, slug=slug, state="done"))
+    with queue.processing_lock(slug) as fd:
+        assert fd is not None
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE, pass_fds=(fd,),
+        )
+    try:
+        monkeypatch.setattr(trash, "stop_and_wait", lambda s: stop_and_wait(s, timeout=0))
+        with pytest.raises(ValueError, match="не остановилась"):
+            delete_tender(slug)
+        assert contents(slug) == original and not list_trash()
+    finally:
+        process.communicate(timeout=5)
+    assert restore_tender(trashed(slug).name) == slug
+    assert contents(slug) == original
+
+
+def test_stale_submit_after_cleanup(slug: str) -> None:
+    require_tender(slug)
+    empty_trash([trashed(slug).name])
+    with pytest.raises(ValueError, match="удалён"):
+        submit(slug)
+    assert worker.run_next() is None
+    assert not list(queue.queue_dir().glob("*"))
+    assert not work_dir(slug).exists()
+    assert create_tender("Щит", [("новый", io.BytesIO(b"new"))]) == slug
+    assert (trash.tenders_dir() / slug / "raw/новый").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_queue_links_during_stop(slug: str, tmp_path: Path, running: bool) -> None:
+    job = submit(slug)
+    outside = tmp_path / "control"
+    outside.write_bytes(b"protected")
+    stamp = outside.stat().st_mtime_ns
+    status = queue.queue_dir() / f"{job.id}.status.json"
+    status.with_suffix(".json.tmp").symlink_to(outside)
+    if running:
+        write_status(JobStatus(id=job.id, slug=slug, state="running"))
+        flag = queue.queue_dir() / f"{job.id}.stop"
+        flag.symlink_to(outside)
+        queue.request_stop(job.id)
+        assert not flag.is_symlink() and flag.read_bytes() == b""
+    delete_tender(slug)
+    assert outside.read_bytes() == b"protected" and outside.stat().st_mtime_ns == stamp
+    assert not status.is_symlink() and queue.read_status(job.id).state == "stopped"
+    assert list_trash()[0].slug == slug
+
+
+@pytest.mark.parametrize("rename", [True, False])
+def test_change_after_inventory(slug: str, monkeypatch: pytest.MonkeyPatch, rename: bool) -> None:
+    """Вторая вкладка дошла именно до захвата блокировки после подготовки описи."""
+    inventory_ready, waiting = Event(), Event()
+    move_all, flock = trash._move_all, fcntl.flock
+    original = contents(slug)
+
+    def pause(*args, **kwargs) -> None:
+        inventory_ready.set()
+        assert waiting.wait(5)
+        move_all(*args, **kwargs)
+
+    def observe(fd: int, operation: int) -> None:
+        if inventory_ready.is_set() and operation == fcntl.LOCK_EX:
+            waiting.set()
+        flock(fd, operation)
+
+    monkeypatch.setattr(trash, "_move_all", pause)
+    monkeypatch.setattr(fcntl, "flock", observe)
+    with ThreadPoolExecutor(2) as pool:
+        deletion = pool.submit(trashed, slug)
+        assert inventory_ready.wait(5)
+        if rename:
+            change = pool.submit(rename_tender, slug, "Другое название")
+        else:
+            change = pool.submit(add_documents, slug, [("ещё", io.BytesIO(b"two"))])
+        folder = deletion.result(6)
+        with pytest.raises(ValueError):
+            change.result(5)
+    info = json.loads((folder / "info.json").read_text())
+    assert info["title"] == "Щит" and info["files"] == 1
+    assert restore_tender(folder.name) == slug
+    assert contents(slug) == original
+    assert list_tenders()[0].title == "Щит"
+    assert not (trash.tenders_dir() / slug / "raw/ещё").exists()

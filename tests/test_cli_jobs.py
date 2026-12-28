@@ -57,6 +57,9 @@ def test_job_reports_error_for_missing_raw(data_dir: Path) -> None:
     """Задача без сырой папки падает, а ``job --id`` возвращает 1."""
     from tender.cli import main
 
+    raw = data_dir / "tenders/t/raw"
+    raw.mkdir(parents=True)
     job = submit("t", no_llm=True, no_ocr=True)
+    raw.rmdir()
     assert main(["job", "--id", job.id]) == 1
     assert read_status(job.id).state == "error"

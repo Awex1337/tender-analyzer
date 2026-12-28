@@ -2,22 +2,60 @@
 
 import fcntl
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from tender.config import data_dir
+
+_local = threading.local()
 
 
 @contextmanager
 def storage_lock() -> Iterator[None]:
-    """Один дескриптор на вход. Закрытие снимает блокировку и при аварии."""
+    """Вложенные изменения из одного потока используют уже взятую блокировку."""
     root = data_dir()
+    key = (os.getpid(), root)
+    if getattr(_local, "owner", None) == key:
+        yield
+        return
     root.mkdir(parents=True, exist_ok=True)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if (root / "queue").is_symlink():
             raise ValueError("Папка очереди не должна быть ссылкой")
+        _local.owner = key
         yield
+    finally:
+        _local.owner = None
+        os.close(fd)
+
+
+def active_folder(slug: str) -> Path:
+    """Проверять под общей блокировкой непосредственно перед изменением."""
+    root = data_dir() / "tenders"
+    folder = root / slug
+    raw = folder / "raw"
+    if (
+        not slug or slug.startswith(".") or Path(slug).name != slug or "\\" in slug
+        or root.is_symlink() or folder.is_symlink() or raw.is_symlink() or not raw.is_dir()
+    ):
+        raise ValueError("Тендер удалён или недоступен. Обновите список тендеров")
+    return folder
+
+
+@contextmanager
+def processing_lock(slug: str) -> Iterator[int | None]:
+    """Блокировка папки на время обработки. Никогда не ждать под общей блокировкой."""
+    fd = os.open(active_folder(slug), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield fd
     finally:
         os.close(fd)

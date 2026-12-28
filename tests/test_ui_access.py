@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
+from starlette.datastructures import URL
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
@@ -72,6 +73,27 @@ def test_nothing_is_served_without_login(method: str, path: str) -> None:
     assert "секрет" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("scope_path", "url_path", "expected"),
+    [
+        ("/media/file.pdf", "/_stcore/health", 401),
+        ("/_stcore/health", "/media/file.pdf", 200),
+    ],
+)
+def test_access_uses_scope_path(
+    monkeypatch: pytest.MonkeyPatch, scope_path: str, url_path: str, expected: int
+) -> None:
+    """При расхождении путей доступ определяет тот же путь ASGI, что и маршрутизацию."""
+    monkeypatch.setattr(access.Request, "url", property(lambda self: URL(SITE + url_path)))
+    response = make_client(access.new_password()).get(scope_path)
+    assert response.status_code == expected
+
+
+def test_login_redirects_to_first_page() -> None:
+    response = make_client(access.new_password()).get("/login")
+    assert response.status_code == 303 and response.headers["location"] == "/"
+
+
 def test_first_page_asks_password() -> None:
     """Вместо программы показана форма входа."""
     response = make_client(access.new_password()).get("/")
@@ -88,6 +110,7 @@ def test_login_opens_everything() -> None:
     cookie = response.headers["set-cookie"].lower()
     assert "httponly" in cookie and "secure" in cookie and "samesite=lax" in cookie
     assert password not in cookie
+    assert client.get("/").text == "секрет"
     assert client.get("/media/file.pdf").text == "секрет"
     with client.websocket_connect(SOCKET_URL, headers={"Origin": SITE}) as socket:
         assert socket.receive_text() == "нет"

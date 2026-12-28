@@ -153,7 +153,7 @@ class PasswordGate:
 
     async def _http(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
-        path = request.url.path
+        path = scope["path"]
         if path == _LOGIN_PATH and request.method == "POST":
             await (await self._login(request))(scope, receive, send)
         elif path == _HEALTH_PATH or self._origin_mark(request.headers) is not None:

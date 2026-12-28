@@ -394,12 +394,13 @@ class EstimateReader:
             amount = " ".join(self._amount(cells, columns).split())
 
         # Расценка остаётся позицией, даже если в ней забыли номер или количество.
+        kind = code_kind(code)
         priced = _is_priced(code)
         numbered = _NUMBER_RE.fullmatch(number) is not None
         known = (
             quantity is not None and (numbered or bool(unit) and priced)
             or priced and (numbered or bool(amount) or row.merged_qty or row.short_grid)
-            or numbered and code_kind(code) is CodeKind.MACHINE
+            or numbered and kind is CodeKind.MACHINE
         )
         if columns.loose and not columns.proven:
             if not priced:
@@ -412,6 +413,16 @@ class EstimateReader:
         # неразмеченном пропуске число в графе количества может быть ценой.
         if row.short_grid:
             quantity = None
+        if kind is CodeKind.MACHINE and quantity is None:
+            # Шифр машины встречается и в служебных строках сметы.
+            name = clean_name(raw_name)
+            if (
+                not any(char.isalpha() for char in name)
+                or _COST_UNIT_RE.match(unit)
+                or _SERVICE_RE.match(name)
+                or _COST_RE.fullmatch(name)
+            ):
+                return
         if raw_name and (code or unit) and known:
             self._close()
             if unit != "%":  # доля от стоимости, а не позиция: вспомогательные материалы
@@ -425,9 +436,9 @@ class EstimateReader:
             return
         if self._item is not None:
             self._item.closed = True
-        kind = code_kind(code)
-        if raw_name and unit and kind is CodeKind.MACHINE and row.short_grid:
-            # Без номера машина идёт ресурсом расценки, но участвует в том же итоге.
+        if raw_name and unit and kind is CodeKind.MACHINE and (row.short_grid or not amount):
+            # Пустые часы ресурса без номера тоже делают итог неизвестным.
+            # Неразобранный текст количества остаётся в «Не разобрано».
             self._add_machine(row, clean_name(raw_name), None)
         elif raw_name and unit and quantity is not None and kind in (CodeKind.MACHINE, CodeKind.SUPPLY):
             self._resource(row, code, clean_name(raw_name), unit, quantity, kind)

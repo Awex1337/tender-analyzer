@@ -1143,15 +1143,19 @@ def test_word_estimate_missing_unit_does_not_turn_price_into_quantity(lab):
         (["6", "2"], {0, 1}, None),
         (["6", "2"], {0}, None),
         (["6", "2"], {1}, None),
+        (["6", ""], set(), None),
+        (["", ""], set(), None),
+        (["", "6"], set(), None),
     ],
 )
-def test_estimate_machine_hours_through_excel(lab, amounts, short, expected):
+@pytest.mark.parametrize("numbered", [True, False])
+def test_estimate_machine_hours_through_excel(lab, amounts, short, expected, numbered):
     from openpyxl import load_workbook
     from tender.schema import Category, load_positions
 
     doc = Document()
     name = "Подъёмник мачтовый"
-    rows = [(str(i), "91.01.01-001", name, "маш.-ч", value, "720")
+    rows = [(str(i) if numbered else "", "91.01.01-001", name, "маш.-ч", value, "720")
             for i, value in enumerate(amounts, 1)]
     table = word_table(doc, (*_WORD_ESTIMATE, "Цена"), *rows)
     for index in short:
@@ -1161,8 +1165,10 @@ def test_estimate_machine_hours_through_excel(lab, amounts, short, expected):
     doc.save(lab.raw / filename)
     result = run(lab)
     package_result, = result["packages"]
-    assert result["status"] == ("проверить" if short else "успех")
-    assert result["accepted"] == (not short)
+    assert result["status"] == ("проверить" if expected is None else "успех")
+    assert result["accepted"] == (expected is not None)
+    if expected is None:
+        assert any("итог неизвестен" in w for w in package_result["warnings"])
     if short:
         assert any("смещение граф" in warning for warning in package_result["warnings"])
     work = output(lab, result) / "work/alpha"
@@ -1173,12 +1179,14 @@ def test_estimate_machine_hours_through_excel(lab, amounts, short, expected):
     positions = load_positions(work / "result.json").positions
     item, = [p for p in positions if p.category == Category.MACHINE]
     assert (item.name, item.quantity) == (name, expected)
-    if short:
+    if expected is None:
         assert [(s.file, s.table, s.row) for s in item.sources] == [
             (filename, 1, i + 2) for i in range(len(amounts))
         ]
-        for source, amount in zip(item.sources, amounts, strict=True):
-            assert f"маш.-ч | {amount}" in source.snippet
+        assert len(machine["extra_sources"]) == len(rows) - 1
+        for index, (source, row) in enumerate(zip(item.sources, rows, strict=True)):
+            cells = row[:-1] if index in short else row
+            assert source.snippet == " | ".join(filter(None, cells))
     book = load_workbook(work / "result.xlsx", data_only=True)
     try:
         sheet = book["Машины"]

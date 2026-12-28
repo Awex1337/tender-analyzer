@@ -337,3 +337,21 @@ def test_unknown_machine_hours_prevent_partial_total(tmp_path, number):
     assert machine.quantity is None
     assert sorted([machine.row, *(s.row for s in machine.extra_sources)]) == [2, 3]
     assert any("итог неизвестен" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("number", ["", "1"])
+def test_empty_machine_amount_does_not_create_service_items(tmp_path, number):
+    doc = Document()
+    word_table(
+        doc, _HEADER,
+        ("", "", "", "", "", ""),
+        _HEADER,
+        (number, "91.01.01-001", "Итого по разделу", "маш.-ч", "", ""),
+        (number, "91.01.01-001", "Эксплуатация машин", "руб.", "", ""),
+        (number, "91.01.01-001", "", "маш.-ч", "", ""),
+    )
+    path = tmp_path / "service.docx"
+    doc.save(path)
+    result = _read(path)
+    assert not result.machines
+    assert not any("итог неизвестен" in w for w in result.warnings)

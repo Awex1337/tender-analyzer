@@ -34,6 +34,7 @@ from tender.ingest.unpack import (
     unpack_all,
 )
 from tender.schema import save_positions
+from tender.storage_lock import storage_lock
 from tender.upload_paths import upload_paths
 from tender.workspace import save_file, tenders_dir
 
@@ -90,6 +91,7 @@ def _move(source: Path, target: Path) -> None:
     os.replace(source, target)
 
 
+@storage_lock()
 def add_documents(slug: str, files: list[tuple[str, IO[bytes]]]) -> list[str]:
     """Добавить файлы в ``raw``; вернуть пути добавленных.
 
@@ -200,6 +202,7 @@ def _save_removed_types(slug: str, types: dict[str, dict]) -> None:
     os.replace(tmp, path)
 
 
+@storage_lock()
 def remove_document(slug: str, path: str) -> str:
     """Убрать файл из тендера в ``removed``; вернуть путь убранного файла.
 
@@ -234,6 +237,7 @@ def remove_document(slug: str, path: str) -> str:
     return removed
 
 
+@storage_lock()
 def restore_document(slug: str, path: str) -> None:
     """Вернуть убранный файл на прежнее место вместе с типом, заданным вручную."""
     if path not in removed_files(slug):
@@ -259,6 +263,7 @@ def restore_document(slug: str, path: str) -> None:
     _save_removed_types(slug, types)
 
 
+@storage_lock()
 def replace_book(slug: str, name: str, stream: IO[bytes]) -> None:
     """Добавить или заменить книгу «Расчет».
 

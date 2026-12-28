@@ -74,6 +74,7 @@ def _wait_until(predicate: Any, limit: float, step: float = 0.05) -> bool:
 def test_job_exit_code_becomes_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ненулевой код возврата задачи记: состояние error и этот же код."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
+    (tmp_path / "tenders/test/raw").mkdir(parents=True)
     job = queue.submit("test")
 
     done = worker.run_next(command=lambda job_id: [sys.executable, "-c", "import os; os._exit(7)"])
@@ -89,6 +90,7 @@ def test_stop_request_kills_job(
 ) -> None:
     """Запрос остановки убивает задачу и помечает её остановленной."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
+    (tmp_path / "tenders/test/raw").mkdir(parents=True)
     job = queue.submit("test")
     timer = threading.Timer(1, queue.request_stop, [job.id])
     timer.start()
@@ -110,6 +112,7 @@ def test_recover_marks_running_as_error(
 ) -> None:
     """Восстановление помечает прерванные задачи ошибкой."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
+    (tmp_path / "tenders/test/raw").mkdir(parents=True)
     job = queue.submit("test")
     status = queue.read_status(job.id)
     status.state = "running"
@@ -149,6 +152,7 @@ def test_signals_kill_job_and_clear_beat(
 ) -> None:
     """Сигналы обработчика убивают задачу и убирают отметку воркера."""
     monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
+    (tmp_path / "tenders/test/raw").mkdir(parents=True)
     job = queue.submit("test")
     pid_file = tmp_path / "child.pid"
     # Команда задачи: процесс, который игнорирует SIGTERM и пишет свой номер.
@@ -171,3 +175,17 @@ def test_signals_kill_job_and_clear_beat(
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_old_job_without_tender(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: queue.State) -> None:
+    """Устаревшая запись не создаёт рабочую папку и не останавливает очередь."""
+    monkeypatch.setenv(TENDER_DATA_DIR, str(tmp_path))
+    queue.write_status(queue.JobStatus(id="old", slug="gone", state=state))
+    worker.recover()
+    if state == "queued":
+        assert worker.run_next() == "old"
+    status = queue.read_status("old")
+    assert status.state == "error" and "Тендер удалён" in (status.error or "")
+    assert not (tmp_path / "work").exists()
+    assert worker.run_next() is None

@@ -162,13 +162,18 @@ def _table(infos: list[TenderInfo]) -> None:
 
 def _trash() -> None:
     """Корзина: удалённые тендеры, возврат и очистка."""
-    items = list_trash()
+    issues: list[str] = []
+    items = list_trash(issues)
     with st.container(
         horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
         st.subheader("Корзина", width="content")
         if items and st.button("Очистить корзину", key="danger-empty-trash", type="tertiary"):
             _empty_dialog(items)
+    for issue in issues:
+        st.warning(issue)
+    if not items and issues:
+        return
     if not items:
         muted("Пусто. Удалённые тендеры появятся здесь, их можно вернуть вместе с документами и правками.")
         return
@@ -178,6 +183,9 @@ def _trash() -> None:
                 columns = st.columns([5.1, 3.5, 3.2], vertical_alignment="center")
                 _cell(columns[0], item.title, contents_text(item.files, item.edits))
                 columns[1].write(f"Удалён {item.deleted_at:%d.%m.%Y %H:%M}")
+                if item.erasing:
+                    columns[2].warning("Очистка прервана. Повторите очистку корзины.")
+                    continue
                 columns[2].button(
                     "Вернуть", key=f"restore-{item.name}", on_click=_restore, args=(item.name,)
                 )

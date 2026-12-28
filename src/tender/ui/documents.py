@@ -30,6 +30,7 @@ from tender.ingest.overrides import (
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
 from tender.jobs.queue import JobStatus, latest_status, submit
 from tender.review import source_place
+from tender.storage_lock import storage_lock
 from tender.tender_files import (
     add_documents,
     raw_files,
@@ -195,11 +196,12 @@ def forget_choices(slug: str) -> None:
 def _change(slug: str, action: Callable[[], None]) -> None:
     """Изменить опись, если обработка не идёт; ошибку показать на экране."""
     try:
-        require_tender(slug)
-        status = latest_status(slug)
-        if status is not None and status.active:
-            raise ValueError("Дождитесь окончания обработки или остановите её")
-        action()
+        with storage_lock():
+            require_tender(slug)
+            status = latest_status(slug)
+            if status is not None and status.active:
+                raise ValueError("Дождитесь окончания обработки или остановите её")
+            action()
     except (ValueError, OSError) as error:
         set_error(error)
     _bump()

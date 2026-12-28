@@ -2,7 +2,7 @@
 
 Каждая задача — это пара файлов ``{id}.job.json`` и ``{id}.status.json``
 в каталоге ``<data_dir>/queue``; остановка — пустой файл ``{id}.stop``.
-Любая запись идёт во временный файл ``{name}.tmp`` в том же каталоге
+Любая запись идёт в уникальный временный файл в том же каталоге
 и затем атомарно переименовывается через ``os.replace``.
 """
 
@@ -13,11 +13,13 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel
 
 from tender.config import data_dir
+from tender.storage_lock import active_folder, processing_lock, storage_lock
 
 Step = Literal["ingest", "extract", "assemble"]
 State = Literal["queued", "running", "done", "error", "stopped"]
@@ -69,25 +71,39 @@ class JobStatus(BaseModel):
 
 def queue_dir() -> Path:
     """Каталог очереди задач."""
-    return data_dir() / "queue"
+    folder = data_dir() / "queue"
+    if folder.is_symlink():
+        raise ValueError("Папка очереди не должна быть ссылкой")
+    return folder
+
+
+def _publish(path: Path, text: str) -> None:
+    """Не открывать существующий файл на запись, включая ссылки и флаги остановки."""
+    if path.parent != queue_dir():
+        raise ValueError("Недопустимый путь файла очереди")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        mode="w", dir=path.parent, encoding="utf-8", delete_on_close=False
+    ) as tmp:
+        tmp.write(text)
+        tmp.close()
+        os.replace(tmp.name, path)
 
 
 def _write_json(path: Path, payload: BaseModel | dict[str, Any]) -> None:
-    """Записать JSON во временный файл и атомарно переименовать его."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    """Опубликовать JSON атомарно."""
     data = payload.model_dump(mode="json") if isinstance(payload, BaseModel) else payload
-    tmp.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.replace(tmp, path)
+    _publish(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _read_json(path: Path, model: type[ModelT]) -> ModelT:
     """Прочитать JSON-файл и проверить его моделью."""
+    if path.parent != queue_dir() or path.is_symlink():
+        raise ValueError("Недопустимый путь файла очереди")
     return model.model_validate(json.loads(path.read_text(encoding="utf-8")))
 
 
+@storage_lock()
 def submit(
     slug: str,
     steps: list[Step] | None = None,
@@ -95,6 +111,9 @@ def submit(
     no_ocr: bool = False,
 ) -> Job:
     """Поставить задачу в очередь; возвращает описание задачи."""
+    if (data_dir() / "trash").is_symlink():
+        raise ValueError("Папка корзины не должна быть ссылкой")
+    active_folder(slug)
     for status in list_statuses():
         if status.slug == slug and status.state in ("queued", "running"):
             raise ValueError(f"тендер {slug} уже обрабатывается")
@@ -135,7 +154,9 @@ def list_statuses() -> list[JobStatus]:
     result: list[JobStatus] = []
     for path in sorted(folder.glob("*.status.json")):
         try:
-            result.append(_read_json(path, JobStatus))
+            status = _read_json(path, JobStatus)
+            if path.name == f"{status.id}.status.json":
+                result.append(status)
         except (OSError, ValueError):
             continue
     return result
@@ -167,28 +188,33 @@ def forget_jobs(slug: str) -> None:
                 (queue_dir() / f"{status.id}.{ending}").unlink(missing_ok=True)
 
 
+@storage_lock()
 def stop_and_wait(slug: str, timeout: float = 20.0, poll: float = 0.25) -> None:
     """Остановить задачу тендера и дождаться, пока она освободит его файлы.
 
-    Если обработчик не запущен, задача уже не выполняется и просто помечается
-    остановленной.
-
-    Raises:
-        ValueError: Задача не остановилась за ``timeout`` секунд.
+    Вызов из удаления держит storage_lock и не даёт взять новую задачу.
+    Дескриптор папки остаётся у воркера и дочернего процесса до их выхода.
     """
     deadline = time.monotonic() + timeout
-    while (status := latest_status(slug)) is not None and status.active:
-        if status.state == "running" and not worker_alive():
-            status.state = "stopped"
-            status.finished_at = datetime.now()
-            write_status(status)
-            return
-        request_stop(status.id)
-        if time.monotonic() > deadline:
+    while True:
+        with processing_lock(slug) as free:
+            status = latest_status(slug)
+            if free is not None:
+                if status is None or not status.active:
+                    return
+                if status.state == "running" and not worker_alive():
+                    status.state = "stopped"
+                    status.finished_at = datetime.now()
+                    write_status(status)
+                    return
+        if status is not None and status.active:
+            request_stop(status.id)
+        if time.monotonic() >= deadline:
             raise ValueError("Обработка ещё не остановилась. Подождите и повторите")
         time.sleep(poll)
 
 
+@storage_lock()
 def request_stop(job_id: str) -> None:
     """Запросить остановку задачи."""
     status = read_status(job_id)
@@ -197,7 +223,7 @@ def request_stop(job_id: str) -> None:
         status.finished_at = datetime.now()
         write_status(status)
     elif status.state == "running":
-        (queue_dir() / f"{job_id}.stop").touch()
+        _publish(queue_dir() / f"{job_id}.stop", "")
 
 
 def stop_requested(job_id: str) -> bool:

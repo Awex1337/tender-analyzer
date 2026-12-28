@@ -204,3 +204,17 @@ def test_open_button_does_not_raise(
     at.button(key="open-a").click().run()
 
     assert not at.exception
+
+
+def test_interrupted_cleanup_no_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    make_tender(tmp_path, "a", "Проба")
+    delete_tender("a")
+    folder = tmp_path / "trash" / list_trash()[0].name
+    (folder / "info.json").rename(folder / "erasing.json")
+    at = run_app()
+    assert any("Очистка прервана" in warning.value for warning in at.warning)
+    assert not any(button.label == "Вернуть" for button in at.button)
+    at.button(key="danger-empty-trash").click().run()
+    at.button(key="empty-confirm").click().run()
+    assert not at.exception and not folder.exists()

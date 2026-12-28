@@ -18,6 +18,8 @@ from tender.jobs import queue
 def qdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Каталог очереди во временной папке."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    for slug in ("tender-a", "tender-b"):
+        (tmp_path / "tenders" / slug / "raw").mkdir(parents=True)
     return queue.queue_dir()
 
 
@@ -112,3 +114,36 @@ def test_worker_alive_false_for_broken_json(qdir: Path) -> None:
     (qdir / "worker.json").write_text("{не json", encoding="utf-8")
 
     assert queue.worker_alive() is False
+
+
+@pytest.mark.parametrize("level", ["tenders", "tenders/tender-a", "tenders/tender-a/raw"])
+def test_submit_refuses_linked_tender(qdir: Path, level: str) -> None:
+    link = qdir.parent / level
+    outside = qdir.parent / "outside"
+    link.rename(outside)
+    link.symlink_to(outside)
+    with pytest.raises(ValueError, match="недоступен"):
+        queue.submit("tender-a")
+    assert not qdir.exists() and not (qdir.parent / "work").exists()
+
+
+def test_submit_refuses_linked_trash(qdir: Path) -> None:
+    (qdir.parent / "trash").symlink_to(qdir.parent / "outside")
+    with pytest.raises(ValueError, match="ссылкой"):
+        queue.submit("tender-a")
+    assert not qdir.exists()
+
+
+def test_failed_status_publication(qdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """При сбое публикации прежний статус цел, временный файл убран."""
+    job = queue.submit("tender-a")
+    before = {p.name: p.read_bytes() for p in qdir.iterdir()}
+
+    def fail(source: str, target: Path) -> None:
+        raise OSError("диск")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="диск"):
+        queue.request_stop(job.id)
+    assert {p.name: p.read_bytes() for p in qdir.iterdir()} == before
+    assert queue.read_status(job.id).state == "queued"

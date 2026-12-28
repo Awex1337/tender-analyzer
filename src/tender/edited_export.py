@@ -20,6 +20,7 @@ from tender.export.result_xlsx import export_result_xlsx
 from tender.leftovers import view_leftovers
 from tender.review import first_source, source_place
 from tender.schema import NodeDetail, Position, RejectedPosition
+from tender.storage_lock import storage_lock
 
 __all__ = [
     "STALE_TEXT",
@@ -125,6 +126,7 @@ def feedback_text(slug: str) -> str:
     return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in _feedback_rows(slug))
 
 
+@storage_lock()
 def write_feedback(slug: str) -> Path:
     """Записать журнал правок ``feedback.jsonl`` каталога работы и вернуть путь.
 

@@ -23,6 +23,7 @@ from tender.config import data_dir, gold_dir, work_dir
 from tender.gold import load_gold
 from tender.jobs.queue import JobStatus, latest_status
 from tender.schema import save_positions
+from tender.storage_lock import storage_lock
 from tender.upload_paths import upload_paths
 
 # Максимальная длина слага и запас для суффикса «-2», «-3» и т. п.
@@ -150,6 +151,8 @@ def _read_info(path: Path) -> tuple[str, datetime]:
     Второй элемент кортежа — дата создания из файла либо ``None``, если файла
     нет или он не читается; тогда список берёт дату изменения каталога.
     """
+    if path.is_symlink():
+        return "", datetime.min
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -177,14 +180,14 @@ def list_tenders() -> list[TenderInfo]:
     которых начинается с точки (временные), пропускаются.
     """
     folder = tenders_dir()
-    if not folder.is_dir():
+    if folder.is_symlink() or not folder.is_dir():
         return []
 
     result: list[TenderInfo] = []
     for path in folder.iterdir():
-        if not path.is_dir() or path.name.startswith("."):
+        if path.is_symlink() or not path.is_dir() or path.name.startswith("."):
             continue
-        if not (path / _RAW_NAME).is_dir():
+        if (path / _RAW_NAME).is_symlink() or not (path / _RAW_NAME).is_dir():
             continue
 
         slug = path.name
@@ -223,10 +226,16 @@ def _unique_slug(slug: str) -> str:
     Слаги тендеров из корзины тоже заняты: иначе удалённый тендер было бы некуда вернуть.
     """
     folder = tenders_dir()
-    trashed = {path.name.partition(TRASH_SEPARATOR)[0] for path in trash_dir().glob("*")}
+    for root in (folder, trash_dir(), gold_dir(), work_dir("")):
+        if root.is_symlink():
+            raise ValueError("Каталог данных не должен быть ссылкой")
+    trashed = {path.name.rpartition(TRASH_SEPARATOR)[0] for path in trash_dir().glob("*")}
 
     def taken(name: str) -> bool:
-        return folder.joinpath(name).exists() or name in trashed
+        return name in trashed or any(
+            os.path.lexists(path)
+            for path in (folder / name, work_dir(name), gold_dir() / f"{name}.json")
+        )
 
     if not taken(slug):
         return slug
@@ -252,6 +261,7 @@ def _read_book(path: Path, slug: str) -> object:
         raise ValueError(f"не удалось прочитать книгу «{path.name}»: {error}") from error
 
 
+@storage_lock()
 def create_tender(
     title: str,
     files: list[tuple[str, IO[bytes]]],

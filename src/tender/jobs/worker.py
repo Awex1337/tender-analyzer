@@ -29,6 +29,7 @@ from tender.jobs.queue import (
     worker_alive,
     write_status,
 )
+from tender.storage_lock import storage_lock
 
 JobCommand = Callable[[str], list[str]]
 
@@ -73,15 +74,16 @@ def recover() -> None:
 
 def run_next(command: JobCommand = job_command, poll: float = _POLL) -> str | None:
     """Выполнить ближайшую задачу из очереди; вернуть её номер или None."""
-    queued = next((status for status in list_statuses() if status.state == "queued"), None)
-    if queued is None:
-        return None
-    job_id, slug = queued.id, queued.slug
+    with storage_lock():
+        queued = next((status for status in list_statuses() if status.state == "queued"), None)
+        if queued is None:
+            return None
+        job_id, slug = queued.id, queued.slug
 
-    status = read_status(job_id)
-    status.state = "running"
-    status.started_at = datetime.now()
-    write_status(status)
+        status = read_status(job_id)
+        status.state = "running"
+        status.started_at = datetime.now()
+        write_status(status)
 
     logs = work_dir(slug) / "logs"
     logs.mkdir(parents=True, exist_ok=True)

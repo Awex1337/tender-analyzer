@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 import pytest
+import tender.trash as trash
 
 from tender.config import gold_dir, work_dir
 from tender.jobs.queue import (
@@ -65,14 +69,14 @@ def test_deleted_name_is_not_reused(slug: str) -> None:
 
 def test_failed_delete_returns_everything(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Сбой посередине не оставляет тендер разорванным."""
-    real = shutil.move
+    real = Path.rename
 
     def move(source: Path, target: Path) -> object:
         if Path(target).name == "tender":
             raise OSError("диск")
         return real(source, target)
 
-    monkeypatch.setattr("tender.trash.shutil.move", move)
+    monkeypatch.setattr("tender.trash.Path.rename", move)
     with pytest.raises(OSError, match="диск"):
         delete_tender(slug)
     assert all(path.is_file() for path in places(slug))
@@ -179,3 +183,263 @@ def test_failed_erase_stays_in_trash(slug: str, monkeypatch: pytest.MonkeyPatch)
     assert [item.name for item in list_trash()] == names
     empty_trash(names)
     assert list_trash() == []
+
+
+def trashed(slug: str) -> Path:
+    delete_tender(slug)
+    return trash.trash_dir() / list_trash()[0].name
+
+
+def contents(slug: str) -> list[bytes]:
+    return [path.read_bytes() for path in places(slug)]
+
+
+def test_book_result_and_edits(slug: str) -> None:
+    book = places(slug)[0].parents[1] / "book.xlsx"
+    result = work_dir(slug) / "result.json"
+    book.write_bytes(b"book")
+    result.write_bytes(b"result")
+    original = contents(slug)
+    restore_tender(trashed(slug).name)
+    assert contents(slug) == original
+    assert (book.read_bytes(), result.read_bytes()) == (b"book", b"result")
+
+
+def test_unprocessed_and_occupied_gold(slug: str) -> None:
+    new = create_tender("Проба", [("x", io.BytesIO(b"new"))])
+    folder = trashed(new)
+    gold = gold_dir() / f"{new}.json"
+    gold.write_bytes(b"other")
+    with pytest.raises(ValueError, match="уже есть"):
+        restore_tender(folder.name)
+    assert gold.read_bytes() == b"other"
+    gold.unlink()
+    restore_tender(folder.name)
+    assert (trash.tenders_dir() / new / "raw/x").read_bytes() == b"new"
+    assert not work_dir(new).exists() and not gold.exists()
+
+
+@pytest.mark.parametrize("missing", ["work", "gold.json", "tender", "tender/raw/а.txt", "work/edits.json"])
+def test_incomplete_set(slug: str, missing: str) -> None:
+    folder = trashed(slug)
+    (folder / missing).rename(folder.parent.parent / "saved")
+    with pytest.raises(ValueError):
+        restore_tender(folder.name)
+    assert not any(path.exists() for path in places(slug))
+    assert (folder / "info.json").is_file()
+
+
+@pytest.mark.parametrize("restoring", [False, True])
+def test_failed_rollback(slug: str, monkeypatch: pytest.MonkeyPatch, restoring: bool) -> None:
+    original = contents(slug)
+    if restoring:
+        folder = trashed(slug)
+    real = trash._move
+
+    def fail(source: Path, target: Path) -> None:
+        if target.name in ("tender", slug) and target.parent != work_dir(slug).parent:
+            raise OSError("диск")
+        if source.name in ("gold.json", f"{slug}.json") and (
+            (target.name == "gold.json") == restoring
+        ):
+            raise OSError("откат")
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trash, "_move", fail)
+        with pytest.raises(ValueError, match="ручного"):
+            if restoring:
+                restore_tender(folder.name)
+            else:
+                delete_tender(slug)
+    folder = next(trash.trash_dir().iterdir())
+    assert (folder / "moving.json").is_file()
+    with pytest.raises(ValueError):
+        restore_tender(folder.name)
+    empty_trash([folder.name])
+    saved = [folder / "tender/raw/а.txt", folder / "work/edits.json", folder / "gold.json"]
+    for live, kept, expected in zip(places(slug), saved, original, strict=True):
+        assert live.exists() != kept.exists()
+        assert (live if live.exists() else kept).read_bytes() == expected
+
+
+def test_interrupted_erase(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = trashed(slug)
+    real = shutil.rmtree
+
+    def partial(path: Path) -> None:
+        real(path)
+        raise OSError("диск")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", partial)
+        with pytest.raises(ValueError, match="Повторите"):
+            empty_trash([folder.name])
+    with pytest.raises(ValueError, match="очистка"):
+        restore_tender(folder.name)
+    assert not any(path.exists() for path in places(slug))
+    empty_trash([folder.name])
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("first,second", [("restore", "restore"), ("restore", "erase"), ("erase", "restore")])
+def test_competing_operations(
+    slug: str, monkeypatch: pytest.MonkeyPatch, first: str, second: str
+) -> None:
+    original = contents(slug)
+    folder = trashed(slug)
+    entered, competing, release = Event(), Event(), Event()
+    real = trash._move
+
+    def pause(source: Path, target: Path) -> None:
+        real(source, target)
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+
+    def run(action: str) -> None:
+        if action == "erase":
+            empty_trash([folder.name])
+        else:
+            restore_tender(folder.name)
+
+    def compete() -> None:
+        competing.set()
+        run(second)
+
+    monkeypatch.setattr(trash, "_move", pause)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(run, first)
+        try:
+            assert entered.wait(5)
+            two = pool.submit(compete)
+            assert competing.wait(5)
+            assert not two.done()
+        finally:
+            release.set()
+        one.result()
+        if second == "restore":
+            with pytest.raises(ValueError):
+                two.result()
+        else:
+            two.result()
+    assert not folder.exists()
+    if first == "restore":
+        assert contents(slug) == original
+    else:
+        assert not any(path.exists() for path in places(slug))
+
+
+@pytest.mark.parametrize("level", ["tender", "item", "info", "nested", "work", "root"])
+def test_link_boundaries(slug: str, tmp_path: Path, level: str) -> None:
+    outside = tmp_path / "outside"
+    if level == "tender":
+        path = trash.tenders_dir() / slug
+        path.rename(outside)
+        path.symlink_to(outside)
+        with pytest.raises(ValueError):
+            delete_tender(slug)
+        assert (outside / "raw/а.txt").read_bytes() == b"1"
+        return
+    folder = trashed(slug)
+    path = {"item": folder, "info": folder / "info.json", "nested": folder / "tender/raw/а.txt",
+            "work": folder / "work", "root": folder.parent}[level]
+    path.rename(outside)
+    path.symlink_to(outside)
+    check = outside if outside.is_file() else next(p for p in outside.rglob("*") if p.is_file())
+    expected = check.read_bytes()
+    with pytest.raises(ValueError):
+        restore_tender(folder.name)
+    if level == "root":
+        with pytest.raises(ValueError):
+            empty_trash([folder.name])
+    else:
+        empty_trash([folder.name])
+    assert check.read_bytes() == expected
+
+
+@pytest.mark.parametrize("bad", ["../other", "/outside", "other", "..", None, ""])
+def test_invalid_info(slug: str, bad: str | None) -> None:
+    folder = trashed(slug)
+    path = folder / "info.json"
+    data = json.loads(path.read_text())
+    data["slug"] = bad
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        restore_tender(folder.name)
+    empty_trash([folder.name])
+    assert (folder / "tender/raw/а.txt").read_bytes() == b"1"
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_old_format(slug: str, lost: bool) -> None:
+    original = contents(slug)
+    folder = trashed(slug)
+    path = folder / "info.json"
+    data = json.loads(path.read_text())
+    del data["inventory"]
+    path.write_text(json.dumps(data))
+    if lost:
+        (folder / "work/edits.json").unlink()
+        with pytest.raises(ValueError):
+            restore_tender(folder.name)
+    else:
+        restore_tender(folder.name)
+        assert contents(slug) == original
+
+
+def test_cannot_queue_deleted(slug: str) -> None:
+    folder = trashed(slug)
+    with pytest.raises(ValueError, match="удалён"):
+        submit(slug)
+    assert (folder / "tender/raw/а.txt").read_bytes() == b"1"
+
+
+def test_restore_rollback_with_leftover(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = contents(slug)
+    folder = trashed(slug)
+    work_dir(slug).mkdir()
+    leftover = work_dir(slug) / "later"
+    leftover.write_bytes(b"later")
+    real = trash._move
+
+    def fail(source: Path, target: Path) -> None:
+        if source.name == "tender":
+            raise OSError("диск")
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trash, "_move", fail)
+        with pytest.raises(OSError, match="диск"):
+            restore_tender(folder.name)
+    assert leftover.read_bytes() == b"later"
+    restore_tender(folder.name)
+    assert (folder / "leftover/later").read_bytes() == b"later"
+    assert contents(slug) == original
+
+
+@pytest.mark.parametrize("broken", ["{", "{}", "[]"])
+def test_unreadable_info_is_protected(slug: str, broken: str) -> None:
+    folder = trashed(slug)
+    (folder / "info.json").write_text(broken)
+    issues: list[str] = []
+    assert not list_trash(issues)
+    assert issues and folder.name in issues[0]
+    empty_trash([folder.name])
+    assert (folder / "tender/raw/а.txt").read_bytes() == b"1"
+
+
+def test_queue_cleanup_retry(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    submit(slug)
+    folder = trashed(slug)
+
+    def fail(name: str) -> None:
+        raise OSError("диск")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trash, "forget_jobs", fail)
+        with pytest.raises(ValueError, match="диск"):
+            empty_trash([folder.name])
+    assert list_trash()[0].erasing
+    empty_trash([folder.name])
+    assert latest_status(slug) is None

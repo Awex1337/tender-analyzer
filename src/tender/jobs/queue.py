@@ -18,6 +18,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel
 
 from tender.config import data_dir
+from tender.storage_lock import storage_lock
 
 Step = Literal["ingest", "extract", "assemble"]
 State = Literal["queued", "running", "done", "error", "stopped"]
@@ -88,6 +89,7 @@ def _read_json(path: Path, model: type[ModelT]) -> ModelT:
     return model.model_validate(json.loads(path.read_text(encoding="utf-8")))
 
 
+@storage_lock()
 def submit(
     slug: str,
     steps: list[Step] | None = None,
@@ -95,6 +97,14 @@ def submit(
     no_ocr: bool = False,
 ) -> Job:
     """Поставить задачу в очередь; возвращает описание задачи."""
+    root = data_dir()
+    trash = root / "trash"
+    if trash.is_symlink() or (root / "tenders").is_symlink():
+        raise ValueError("Каталог данных не должен быть ссылкой")
+    if not (root / "tenders" / slug).exists() and any(
+        path.name.startswith(f"{slug}__") for path in trash.glob("*")
+    ):
+        raise ValueError("Тендер удалён")
     for status in list_statuses():
         if status.slug == slug and status.state in ("queued", "running"):
             raise ValueError(f"тендер {slug} уже обрабатывается")

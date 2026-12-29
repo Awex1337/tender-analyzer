@@ -97,6 +97,97 @@ def test_valid_position_accepted_with_confidence() -> None:
     assert position.sources[0].snippet == CABLE_TEXT
 
 
+@pytest.mark.parametrize(
+    ("text", "name", "quantity", "unit"),
+    [
+        (CABLE_TEXT, "Кабель ВВГнг(А)-3х4", 120, "м"),
+        ("Труба Ø50 — 12,5 м", "Труба Ø50", 12.5, "м"),
+        ("Труба Ø50, 12.5 м", "Труба Ø50", 12.5, "м"),
+        ("Кабель\nВВГнг(А)-3х4 —\n120\u00a0м.", "Кабель ВВГнг(А)-3х4", 120, "м"),
+        ("Клемма WDU 5, количество 5 шт.", "Клемма WDU 5", 5, "шт"),
+        ("Шкаф — 0 шт.", "Шкаф", 0, "шт"),
+        ("Шкаф — 2 штуки", "Шкаф", 2, "шт"),
+    ],
+)
+def test_confirmed_quantity(text: str, name: str, quantity: float, unit: str) -> None:
+    llm = FakeLLM(items=[{"cell_id": "A", "positions": [
+        {"name": name, "quantity": quantity, "unit": unit}
+    ]}])
+    result = extract_hard_cells([_cell("A", text)], llm)
+    assert result.positions[0].quantity == quantity
+    assert result.warnings == []
+    assert result.positions[0].flags == []
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "quantity", "unit"),
+    [
+        ("Кабель 3х4, 120 м", "Кабель 3х4", 999, "м"),
+        ("Кабель 3х4", "Кабель 3х4", 4, "м"),
+        ("Клемма WDU 2,5", "Клемма WDU 2,5", 2.5, "шт"),
+        ("Труба Ø50", "Труба Ø50", 50, "м"),
+        ("Автомат 220 В", "Автомат", 220, "В"),
+        ("Двигатель 5 кВт", "Двигатель", 5, "кВт"),
+        ("Кабель силовой — 120 м", "Кабель силовой", 12, "м"),
+        ("Труба стальная — 12,5 м", "Труба стальная", 12, "м"),
+        ("Кабель силовой — 12–15 м", "Кабель силовой", 15, "м"),
+        ("Кабель силовой — 12 м на комплект, всего 24 м", "Кабель силовой", 12, "м"),
+        ("Кабель силовой — 12 м; итого 24 м", "Кабель силовой", 24, "м"),
+        ("Кабель силовой — 2 × 5 м", "Кабель силовой", 10, "м"),
+        ("Кабель силовой — -5 м", "Кабель силовой", 5, "м"),
+        ("Кабель силовой длина 120 м", "Кабель силовой", 120, "м"),
+        ("Кабель силовой — 120 м", "Кабель силовой", 120, "шт"),
+        ("Кабель силовой — 12 м или 15 м", "Кабель силовой", 12, "м"),
+        ("Кабель силовой — 12 или 15 м", "Кабель силовой", 15, "м"),
+        ("Кабель силовой ГОСТ 12345", "Кабель силовой", 12345, "шт"),
+    ],
+)
+def test_unconfirmed_quantity_keeps_position(
+    text: str, name: str, quantity: float, unit: str
+) -> None:
+    llm = FakeLLM(items=[{"cell_id": "A", "positions": [
+        {"name": name, "quantity": quantity, "unit": unit}
+    ]}])
+    result = extract_hard_cells([_cell("A", text)], llm)
+    position, = result.positions
+    assert position.quantity is None
+    assert position.flags == ["qty_unverified"]
+    assert position.sources[0].snippet == text
+    assert "не подтверждено" in result.warnings[0]
+
+
+def test_quantities_belong_to_each_material() -> None:
+    text = "Кабель 3х4 — 120 м; Труба Ø50 — 12,5 м; Шкаф — 2 шт"
+    llm = FakeLLM(items=[{"cell_id": "A", "positions": [
+        {"name": "Кабель 3х4", "quantity": 120, "unit": "м"},
+        {"name": "Труба Ø50", "quantity": 120, "unit": "м"},
+        {"name": "Шкаф", "quantity": 2, "unit": "шт"},
+    ]}])
+    result = extract_hard_cells([_cell("A", text)], llm)
+    assert [p.quantity for p in result.positions] == [120, None, 2]
+    assert len(result.warnings) == 1
+
+
+def test_context_cannot_confirm_quantity_and_null_stays_null() -> None:
+    llm = FakeLLM(items=[{"cell_id": "A", "positions": [
+        {"name": "Кабель силовой", "quantity": 999, "unit": "м"},
+        {"name": "Труба стальная", "quantity": None, "unit": "м"},
+    ]}])
+    cell = _cell("A", "Кабель силовой — 120 м; Труба стальная — 5 м")
+    cell.work_name = "Монтаж 999 м"
+    result = extract_hard_cells([cell], llm)
+    assert [p.quantity for p in result.positions] == [None, None]
+    assert result.positions[1].flags == []
+
+
+def test_model_mark_cannot_hide_another_quantity() -> None:
+    llm = FakeLLM(items=[{"cell_id": "A", "positions": [
+        {"name": "Кабель силовой", "mark": "12 м", "quantity": 15, "unit": "м"}
+    ]}])
+    result = extract_hard_cells([_cell("A", "Кабель силовой — 12 м, 15 м")], llm)
+    assert result.positions[0].quantity is None
+
+
 def test_invented_position_dropped_with_warning() -> None:
     """Позиция, которой нет в тексте ячейки, отбрасывается с предупреждением."""
     llm = FakeLLM(
@@ -220,3 +311,96 @@ def test_cells_schema_is_strict() -> None:
     assert CELLS_SCHEMA["required"] == ["items"]
     assert CellAnswer.model_json_schema()["title"] == "CellAnswer"
     assert CellsAnswer.model_json_schema()["title"] == "CellsAnswer"
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "mark", "number", "unit"),
+    [
+        ("Бак объёмом=40 л.", "Бак объёмом", None, 40, "л"),
+        ("Профиль длина=6 м.", "Профиль", "длина", 6, "м"),
+        ("Смесь в мешках массой=25 кг.", "Смесь в мешках массой", None, 25, "кг"),
+        ("Ёмкость объёмом 20 л – 40 л", "Ёмкость", "объёмом 20 л", 40, "л"),
+        ("Панель шириной 2 м", "Панель", "шириной", 2, "м"),
+        ("Труба 12,5 м\nКран =2 шт.", "Труба 12", None, 5, "м"),
+        ("Труба 12.5 м", "Труба", "12", 5, "м"),
+        ("Лента 12 – 15 м\nНож =1 шт.", "Лента 12", None, 15, "м"),
+        ("Лента 12 — 15 шт", "Лента 12", None, 15, "шт"),
+        ("Лента от 12 — 15 шт", "Лента от 12", None, 15, "шт"),
+        ("Профиль ДН 12–15 шт", "Профиль ДН 12", None, 15, "шт"),
+        ("Труба Ду 50 — 4 шт", "Труба Ду", None, 50, "шт"),
+        ("Клемма WDU 2,5 — 10 шт", "Клемма WDU 2", None, 5, "шт"),
+        ("Бак 40 л количество=2 шт", "Бак", None, 40, "л"),
+        ("Канистра 20 л — 3 штуки", "Канистра", None, 20, "л"),
+        ("Кабель =12 м — 8 шт", "Кабель", "=12 м", 8, "шт"),
+        ("Шнур 12 м — 15 м", "Шнур 12 м", None, 15, "м"),
+        ("Лента 12 - 15 м", "Лента", "12", 15, "м"),
+        ("Кабель =12 м; Трос =8 м.", "Кабель", "=12 м; Трос", 8, "м"),
+        ("Кабель =12 м, Трос =8 м.", "Кабель =12 м, Трос", None, 8, "м"),
+        ("Кабель =12 м или 15 м", "Кабель", "=12 м или", 15, "м"),
+        ("Груз =1 250 кг", "Груз", "=1", 250, "кг"),
+    ],
+)
+def test_model_fields_cannot_change_source_boundaries(text, name, mark, number, unit):
+    pos = {"name": name, "mark": mark, "quantity": number, "unit": unit}
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": [pos]}]))
+    position, = result.positions
+    assert position.quantity is None
+    assert position.flags == ["qty_unverified"]
+    assert position.sources[0].snippet == text
+    assert "не подтверждено" in result.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "mark", "number", "unit"),
+    [
+        ("Бак 40 л количество=2 шт", "Бак 40 л", None, 2, "шт"),
+        ("Бак 40 л количество=2 шт", "Бак", None, 2, "шт"),
+        ("Труба Ду 50 — 4 шт\nКран =2 шт", "Труба Ду 50", None, 4, "шт"),
+        ("Клемма WDU 2,5 — 10 шт\nКран =2 шт", "Клемма WDU 2,5", None, 10, "шт"),
+        ("Клемма WDU 2,5 — 10 шт\nКран =2 шт", "Клемма", "WDU 2,5", 10, "шт"),
+        ("Канистра 20 л — 3 штуки", "Канистра 20 л", None, 3, "штуки"),
+        ("Баллон 8 кг — 5 шт", "Баллон", "8 кг", 5, "шт"),
+        ("Бак объёмом=40 л — 2 шт.", "Бак", None, 2, "шт"),
+        ("Ёмкость — 2 шт.", "Ёмкость", None, 2, "шт"),
+        ("Провод длиной 2 м, количество 10 м", "Провод", None, 10, "м"),
+        ("Лента А =7 м; Лента Б =3 м", "Лента", "А", 7, "м"),
+        ("Бак объёмом=40 л — 2 шт.", "Бак объёмом=40 л", None, 2, "шт"),
+        ("Профиль длина=6 м, количество 4 шт.", "Профиль", "длина=6 м", 4, "шт"),
+        ("Кабель ВВГ 3×4 — 20 м", "Кабель", "ВВГ 3×4", 20, "м"),
+        ("Хомут =2 штуки", "Хомут", None, 2, "штуки"),
+    ],
+)
+def test_explicit_count_with_characteristics_or_unit_alias(text, name, mark, number, unit):
+    pos = {"name": name, "mark": mark, "quantity": number, "unit": unit}
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": [pos]}]))
+    position, = result.positions
+    assert position.quantity == number
+    assert position.unit == ("шт" if unit == "штуки" else unit)
+    assert not result.warnings
+
+
+@pytest.mark.parametrize("separator", ["; ", "\n", ", "])
+def test_per_item_scope_is_local(separator):
+    text = separator.join(["Лента =2 м на комплект", "Провод =12 м", "Бак объёмом=40 л"])
+    positions = [
+        {"name": "Лента", "quantity": 2, "unit": "м"},
+        {"name": "Провод", "quantity": 12, "unit": "м"},
+        {"name": "Бак", "mark": "объёмом", "quantity": 40, "unit": "л"},
+    ]
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": positions}]))
+    assert [p.quantity for p in result.positions] == [None, 12, None]
+    assert len(result.warnings) == 2
+
+
+@pytest.mark.parametrize("template", ["{}; {}", "1. {}\n2. {}", "1) {}; 2) {}", "{} , {}"])
+def test_source_list_independent_of_model_order_and_omissions(template):
+    text = template.format("Кабель силовой =120 м", "Труба стальная =12,5 м")
+    cable = {"name": "Кабель силовой", "quantity": 120, "unit": "м"}
+    pipe = {"name": "Труба стальная", "quantity": 12.5, "unit": "м"}
+    for positions in ([cable, pipe], [pipe, cable], [cable], [pipe]):
+        llm = FakeLLM([{"cell_id": "A", "positions": positions}])
+        result = extract_hard_cells([_cell("A", text)], llm)
+        assert [(p.name, p.quantity) for p in result.positions] == [
+            (p["name"], p["quantity"]) for p in positions
+        ]
+        assert not result.warnings

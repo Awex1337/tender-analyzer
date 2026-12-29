@@ -17,9 +17,11 @@ from tender.ingest.inventory import (
     DocType,
     DocumentRecord,
     Inventory,
+    load_inventory,
     save_inventory,
 )
 from tender.schema import load_positions
+from tender.extract.llm_cells import CellsAnswer
 
 SLUG = "demo"
 
@@ -144,6 +146,43 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Каталог данных во ``tmp_path`` и подготовленный рабочий каталог тендера."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     return _make_work(tmp_path)
+
+
+def test_llm_quantities_saved_from_excel(work: Path) -> None:
+    """Из сложной ячейки в JSON попадают только подтверждённые количества."""
+    path = work / "files" / "ВОР" / "ВОР 1.xlsx"
+    book = openpyxl.load_workbook(path)
+    book.active["F8"] = "Кабель силовой =120 м; Труба стальная =12,5 м"
+    book.save(path)
+    book.close()
+    inventory = load_inventory(work / "inventory.json")
+    bind_files(work, inventory.documents)
+    save_inventory(inventory, work / "inventory.json")
+
+    class FakeCells:
+        def extract_json(self, system, user, schema, model_cls):
+            assert "Кабель силовой =120 м" in user
+            return CellsAnswer.model_validate({"items": [{
+                "cell_id": "ОПУ!R8",
+                "positions": [
+                    {"name": "Кабель силовой", "quantity": 120, "unit": "м"},
+                    {"name": "Труба стальная", "quantity": 120, "unit": "м"},
+                ],
+            }]})
+
+    summary = run_extract(SLUG, FakeCells())
+    positions = load_positions(work / "positions.json").positions
+    assert any(p.name == "Кабель силовой" for p in positions), (
+        summary.warnings, summary.llm_calls, [p.name for p in positions]
+    )
+    cable = next(p for p in positions if p.name == "Кабель силовой")
+    pipe = next(p for p in positions if p.name == "Труба стальная")
+    assert cable.quantity == 120
+    assert pipe.quantity is None
+    assert pipe.flags == ["qty_unverified"]
+    assert pipe.sources[0].row == 8
+    assert "Труба стальная =12,5 м" in pipe.sources[0].snippet
+    assert any("не подтверждено" in warning for warning in summary.warnings)
 
 
 def test_run_extract_saves_all_results(work: Path) -> None:
@@ -418,3 +457,146 @@ def test_a8_extract_interrupted(work, monkeypatch):
     with pytest.raises(OSError):
         run_extract(SLUG)
     assert before == {p: p.read_bytes() for p in work.iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [((12, 99), None), ((99, 5), None), ((98, 99), None), ((12, 5), 17)],
+)
+def test_excel_cell_quantities_through_assembly_and_export(work: Path, answers, expected):
+    """Неполный итог ВОР остаётся на проверке с обоими источниками."""
+    from tender.assemble.pipeline import run_assemble
+    from tender.export.result_xlsx import export_result_xlsx
+
+    path = work / "files" / "ВОР" / "ВОР 1.xlsx"
+    name = "Кабель силовой"
+    texts = [f"{name} =12 м", f"{name} =5 м"]
+    book = openpyxl.load_workbook(path)
+    book.active["F8"] = texts[0]
+    book.active.append((5, "Прочие работы", "шт", 1, "", texts[1], ""))
+    book.save(path)
+    book.close()
+    inventory = load_inventory(work / "inventory.json")
+    bind_files(work, inventory.documents)
+    save_inventory(inventory, work / "inventory.json")
+
+    class FakeCells:
+        def extract_json(self, system, user, schema, model_cls):
+            assert all(text in user for text in texts)
+            return CellsAnswer.model_validate({"items": [
+                {"cell_id": f"ОПУ!R{row}", "positions": [
+                    {"name": name, "quantity": n, "unit": "м", "category": "material"}
+                ]} for row, n in enumerate(answers, 8)
+            ]})
+
+    run_extract(SLUG, FakeCells())
+    rows = [p for p in load_positions(work / "positions.json").positions if p.name == name]
+    known = [n if n == actual else None for n, actual in zip(answers, (12, 5))]
+    assert [row.quantity for row in rows] == known
+    run_assemble(SLUG)
+    positions = load_positions(work / "result.json").positions
+    cable, = [p for p in positions if p.name == name]
+    assert cable.quantity == expected
+    assert {(s.row, s.snippet) for s in cable.sources} == set(enumerate(texts, 8))
+    if expected is None:
+        assert "qty_unverified" in cable.flags
+        assert "summed" not in cable.flags
+        assert "не подтверждён" in cable.note
+        assert all(str(n) in cable.note for n in known if n is not None)
+        assert not cable.quantity_by_source
+    else:
+        assert "summed" in cable.flags
+        assert "qty_unverified" not in cable.flags
+
+    output = export_result_xlsx(positions, [], [], work / "result.xlsx")
+    book = openpyxl.load_workbook(output, data_only=True)
+    try:
+        material, = [row for row in book["Мат"].values if row[1] == name]
+        assert material[3] == expected
+        checks = [row for row in book["Проверка"].values if row[0] == name]
+        if expected is None:
+            check, = checks
+            assert check[2] is None
+            assert "количество модели не подтверждено" in check[3]
+        else:
+            assert not checks
+    finally:
+        book.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("quantities", [(None, None), (7, None), (None, 10), (7, 10), (None,)])
+def test_vor_total_is_not_allocated_to_specification_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quantities: tuple[int | None, ...], reverse: bool
+) -> None:
+    """Общий итог ВОР можно подставить только единственной строке спецификации."""
+    from tender.assemble.pipeline import run_assemble
+    from tender.export.result_xlsx import export_result_xlsx
+    from tender.schema import QTY_UNALLOCATED, is_supply
+
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    wd = _work_dir(tmp_path)
+    files = wd / "files"
+    files.mkdir(parents=True)
+    name = "Кабель силовой ВВГнг 3х4"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(HEADER)
+    for i, qty in enumerate((7, 10), 1):
+        sheet.append((i, "Прокладка кабеля", "м", qty, "", f"{name} — {qty} м", ""))
+    book.save(files / "Ведомость.xlsx")
+    book.close()
+
+    lines = [(f"Линия {i}", qty) for i, qty in enumerate(quantities, 1)]
+    if reverse:
+        lines.reverse()
+    doc = Document()
+    table = doc.add_table(rows=0, cols=len(DOCX_HEADER))
+    for cell, label in zip(table.add_row().cells, DOCX_HEADER):
+        cell.text = label
+    for i, (line, qty) in enumerate(lines, 1):
+        values = (str(i), name, "м", "" if qty is None else str(qty), line)
+        for cell, value in zip(table.add_row().cells, values):
+            cell.text = value
+    doc.save(files / "Линии.docx")
+    records = [
+        _record("Ведомость.xlsx", ".xlsx", DocType.VOR, True),
+        _record("Линии.docx", ".docx", DocType.TECH_PART, True),
+    ]
+    if reverse:
+        records.reverse()
+    bind_files(wd, records)
+    inventory = Inventory(tender=SLUG, created_at=datetime(2024, 1, 1), documents=records)
+    save_inventory(inventory, wd / "inventory.json")
+
+    run_extract(SLUG)
+    raw = load_positions(wd / "positions.json").positions
+    assert [p.quantity for p in raw if p.sources[0].sheet] == [7, 10]
+    assert [(p.note, p.quantity) for p in raw if p.sources[0].table] == lines
+    run_assemble(SLUG)
+    result = load_positions(wd / "result.json").positions
+    supply = [p for p in result if is_supply(p)]
+    expected = lines if len(lines) > 1 else [(lines[0][0], 17)]
+    assert [(p.note, p.quantity) for p in supply] == expected
+    for i, pos in enumerate(supply, 2):
+        assert pos.unit == "м"
+        assert (QTY_UNALLOCATED in pos.flags) == (pos.quantity is None)
+        assert pos.quantity_by_source["Ведомость.xlsx"] == "17 м"
+        assert {(s.file, s.row) for s in pos.sources} == {
+            ("Линии.docx", i), ("Ведомость.xlsx", 2), ("Ведомость.xlsx", 3)
+        }
+
+    output = export_result_xlsx(result, [], [], wd / "result.xlsx")
+    book = openpyxl.load_workbook(output, data_only=True)
+    try:
+        materials = [r for r in book["Мат"].values if isinstance(r[0], int)]
+        assert [(r[5], r[3]) for r in materials] == expected
+        checks = list(book["Проверка"].values)[1:]
+        assert [r[8] for r in checks] == [i for i, (_, q) in enumerate(expected, 2) if q is None]
+        for check in checks:
+            assert check[2] is None
+            assert "общий итог другого документа" in check[3]
+            assert "Ведомость.xlsx: 17 м" in check[4]
+            assert check[5] == "Линии.docx"
+    finally:
+        book.close()

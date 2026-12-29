@@ -347,3 +347,23 @@ def test_fallback_accepts_only_known_unit_pairs(main_unit, other_unit, value, ex
     assert (position.quantity, position.unit) == expected
     assert QTY_UNVERIFIED in position.flags
     assert ("units_differ" in position.flags) == (expected[0] is None)
+
+
+def test_unallocated_total_preserves_row_diagnostics_and_unit() -> None:
+    """Общий итог не меняет единицу строки и не стирает другие причины проверки."""
+    from tender.schema import QTY_UNALLOCATED
+
+    rows = [
+        _position(1, 7),
+        _position(2, None, mixed=True),
+        *_incomplete_vor(),
+        _position(1, 0.017, sheet="Л", file="Итог.xlsx", unit="км"),
+    ]
+    item, = merge_documents(sum_within(rows, {}))
+    known, missing = build_positions(item)
+    assert (known.quantity, known.unit) == (7, "м")
+    assert QTY_UNALLOCATED not in known.flags and QTY_MIXED not in known.flags
+    assert (missing.quantity, missing.unit) == (None, "м")
+    assert {QTY_MIXED, QTY_UNVERIFIED, QTY_UNALLOCATED} <= set(missing.flags)
+    assert missing.quantity_by_source == {"Итог.xlsx": "0.017 км"}
+    assert "30 / 100" in missing.note

@@ -25,6 +25,7 @@ Flag: TypeAlias = Literal[
     "other_sheets",
     "qty_mixed",
     "qty_unverified",
+    "qty_unallocated",
     "drawing_hold",
     "work_volume",
     "load_table",
@@ -40,6 +41,8 @@ Flag: TypeAlias = Literal[
 QTY_MIXED: Flag = "qty_mixed"
 #: Количество модели не удалось подтвердить в исходной ячейке.
 QTY_UNVERIFIED: Flag = "qty_unverified"
+#: Общий итог другого документа нельзя отнести к конкретной строке.
+QTY_UNALLOCATED: Flag = "qty_unallocated"
 #: Table rows that are not supply: work volumes, electrical loads, an operating scheme.
 WORK_VOLUME: Flag = "work_volume"
 LOAD_TABLE: Flag = "load_table"

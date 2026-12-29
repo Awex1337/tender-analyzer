@@ -16,7 +16,7 @@ from tender.assemble.compare import (
     sum_key,
 )
 from tender.normalize import norm_text
-from tender.schema import QTY_MIXED, QTY_UNVERIFIED, Branch, Position, SourceRef
+from tender.schema import QTY_MIXED, QTY_UNALLOCATED, QTY_UNVERIFIED, Branch, Position, SourceRef
 from tender.sites import differ
 
 __all__ = [
@@ -690,6 +690,7 @@ def build_positions(item: Item) -> list[Position]:
     соседних строк своего документа и сохраняет пометку: количество ей может дать
     только другой документ. Если хотя бы одно слагаемое неизвестно, для
     подстановки нужен полный итог другого документа с совместимой единицей.
+    У нескольких самостоятельных строк спецификации этот итог остаётся справочным.
 
     Args:
         item: Предмет, например результат :func:`sum_within` или
@@ -796,6 +797,14 @@ def build_positions(item: Item) -> list[Position]:
         flags = [flag for flag in main.flags if flag != QTY_MIXED]
         if QTY_MIXED in row.flags:
             flags.append(QTY_MIXED)
+        quantity, row_unit = row.quantity, unit
+        if quantity is None and fallback_qty is not None:
+            if len(main_rows) == 1:
+                quantity, row_unit = fallback_qty, fallback_unit
+            else:
+                # Сопоставлены группы. Привязки итога к отдельной строке нет,
+                # даже если у всех остальных строк количества известны.
+                flags.append(QTY_UNALLOCATED)
         for flag in conflict_flags:
             if flag not in flags:
                 flags.append(flag)
@@ -807,8 +816,8 @@ def build_positions(item: Item) -> list[Position]:
                 update={
                     **common,
                     "branch": _agreed_branch(row, other_rows),
-                    "quantity": row.quantity if row.quantity is not None else fallback_qty,
-                    "unit": unit if row.quantity is not None else fallback_unit,
+                    "quantity": quantity,
+                    "unit": row_unit,
                     "note": _merge_note(row.note, incomplete_note) if incomplete else row.note,
                     "flags": flags,
                     "sources": sources,

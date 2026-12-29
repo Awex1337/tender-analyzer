@@ -522,3 +522,81 @@ def test_excel_cell_quantities_through_assembly_and_export(work: Path, answers, 
             assert not checks
     finally:
         book.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("quantities", [(None, None), (7, None), (None, 10), (7, 10), (None,)])
+def test_vor_total_is_not_allocated_to_specification_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quantities: tuple[int | None, ...], reverse: bool
+) -> None:
+    """Общий итог ВОР можно подставить только единственной строке спецификации."""
+    from tender.assemble.pipeline import run_assemble
+    from tender.export.result_xlsx import export_result_xlsx
+    from tender.schema import QTY_UNALLOCATED, is_supply
+
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    wd = _work_dir(tmp_path)
+    files = wd / "files"
+    files.mkdir(parents=True)
+    name = "Кабель силовой ВВГнг 3х4"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(HEADER)
+    for i, qty in enumerate((7, 10), 1):
+        sheet.append((i, "Прокладка кабеля", "м", qty, "", f"{name} — {qty} м", ""))
+    book.save(files / "Ведомость.xlsx")
+    book.close()
+
+    lines = [(f"Линия {i}", qty) for i, qty in enumerate(quantities, 1)]
+    if reverse:
+        lines.reverse()
+    doc = Document()
+    table = doc.add_table(rows=0, cols=len(DOCX_HEADER))
+    for cell, label in zip(table.add_row().cells, DOCX_HEADER):
+        cell.text = label
+    for i, (line, qty) in enumerate(lines, 1):
+        values = (str(i), name, "м", "" if qty is None else str(qty), line)
+        for cell, value in zip(table.add_row().cells, values):
+            cell.text = value
+    doc.save(files / "Линии.docx")
+    records = [
+        _record("Ведомость.xlsx", ".xlsx", DocType.VOR, True),
+        _record("Линии.docx", ".docx", DocType.TECH_PART, True),
+    ]
+    if reverse:
+        records.reverse()
+    bind_files(wd, records)
+    inventory = Inventory(tender=SLUG, created_at=datetime(2024, 1, 1), documents=records)
+    save_inventory(inventory, wd / "inventory.json")
+
+    run_extract(SLUG)
+    raw = load_positions(wd / "positions.json").positions
+    assert [p.quantity for p in raw if p.sources[0].sheet] == [7, 10]
+    assert [(p.note, p.quantity) for p in raw if p.sources[0].table] == lines
+    run_assemble(SLUG)
+    result = load_positions(wd / "result.json").positions
+    supply = [p for p in result if is_supply(p)]
+    expected = lines if len(lines) > 1 else [(lines[0][0], 17)]
+    assert [(p.note, p.quantity) for p in supply] == expected
+    for i, pos in enumerate(supply, 2):
+        assert pos.unit == "м"
+        assert (QTY_UNALLOCATED in pos.flags) == (pos.quantity is None)
+        assert pos.quantity_by_source["Ведомость.xlsx"] == "17 м"
+        assert {(s.file, s.row) for s in pos.sources} == {
+            ("Линии.docx", i), ("Ведомость.xlsx", 2), ("Ведомость.xlsx", 3)
+        }
+
+    output = export_result_xlsx(result, [], [], wd / "result.xlsx")
+    book = openpyxl.load_workbook(output, data_only=True)
+    try:
+        materials = [r for r in book["Мат"].values if isinstance(r[0], int)]
+        assert [(r[5], r[3]) for r in materials] == expected
+        checks = list(book["Проверка"].values)[1:]
+        assert [r[8] for r in checks] == [i for i, (_, q) in enumerate(expected, 2) if q is None]
+        for check in checks:
+            assert check[2] is None
+            assert "общий итог другого документа" in check[3]
+            assert "Ведомость.xlsx: 17 м" in check[4]
+            assert check[5] == "Линии.docx"
+    finally:
+        book.close()

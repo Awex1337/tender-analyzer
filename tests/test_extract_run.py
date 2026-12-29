@@ -17,9 +17,11 @@ from tender.ingest.inventory import (
     DocType,
     DocumentRecord,
     Inventory,
+    load_inventory,
     save_inventory,
 )
 from tender.schema import load_positions
+from tender.extract.llm_cells import CellsAnswer
 
 SLUG = "demo"
 
@@ -144,6 +146,43 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Каталог данных во ``tmp_path`` и подготовленный рабочий каталог тендера."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     return _make_work(tmp_path)
+
+
+def test_llm_quantities_saved_from_excel(work: Path) -> None:
+    """Из сложной ячейки в JSON попадают только подтверждённые количества."""
+    path = work / "files" / "ВОР" / "ВОР 1.xlsx"
+    book = openpyxl.load_workbook(path)
+    book.active["F8"] = "Кабель силовой =120 м; Труба стальная =12,5 м"
+    book.save(path)
+    book.close()
+    inventory = load_inventory(work / "inventory.json")
+    bind_files(work, inventory.documents)
+    save_inventory(inventory, work / "inventory.json")
+
+    class FakeCells:
+        def extract_json(self, system, user, schema, model_cls):
+            assert "Кабель силовой =120 м" in user
+            return CellsAnswer.model_validate({"items": [{
+                "cell_id": "ОПУ!R8",
+                "positions": [
+                    {"name": "Кабель силовой", "quantity": 120, "unit": "м"},
+                    {"name": "Труба стальная", "quantity": 120, "unit": "м"},
+                ],
+            }]})
+
+    summary = run_extract(SLUG, FakeCells())
+    positions = load_positions(work / "positions.json").positions
+    assert any(p.name == "Кабель силовой" for p in positions), (
+        summary.warnings, summary.llm_calls, [p.name for p in positions]
+    )
+    cable = next(p for p in positions if p.name == "Кабель силовой")
+    pipe = next(p for p in positions if p.name == "Труба стальная")
+    assert cable.quantity == 120
+    assert pipe.quantity is None
+    assert pipe.flags == ["qty_unverified"]
+    assert pipe.sources[0].row == 8
+    assert "Труба стальная =12,5 м" in pipe.sources[0].snippet
+    assert any("не подтверждено" in warning for warning in summary.warnings)
 
 
 def test_run_extract_saves_all_results(work: Path) -> None:

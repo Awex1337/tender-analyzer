@@ -24,6 +24,7 @@ Flag: TypeAlias = Literal[
     "not_in_supply",
     "other_sheets",
     "qty_mixed",
+    "qty_unverified",
     "drawing_hold",
     "work_volume",
     "load_table",

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,75 @@ _UNPARSED_TITLE = "# Неразобранные ячейки"
 
 # Соответствие значения category из ответа модели.
 _CATEGORIES = {"equipment": Category.EQUIPMENT, "material": Category.MATERIAL}
+
+# Единицы после количества в свободном тексте. Технические обозначения
+# внутри наименования не рассматриваются как количества.
+_QTY_UNITS = (
+    r"(?:п\.?\s*м|м\.?\s*п|м\s*[²³23]|"
+    r"штук(?:а|и)?|шт\.?|комплект(?:а|ов)?|компл\.?|"
+    r"км|кг|тн|т|м|л|ед\.?)"
+)
+_AFTER_NAME_QTY = re.compile(
+    r"^(?:[\s,=:–—]|-(?=\s))*"
+    r"(?:(?:количество|кол[.-]?во)\s*[:=–—-]?\s*)?"
+    r"(?P<quantity>\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)"
+    r"\s*(?P<unit>" + _QTY_UNITS + r")(?![\w²³])",
+    re.IGNORECASE,
+)
+_PER_ITEM = re.compile(
+    r"\b(?:на\s+(?:один|одну|1|единицу|комплект|штуку|шт\b)|"
+    r"по\s+\d|удельн\w*|на\s+компл\w*)", re.IGNORECASE
+)
+
+
+def _literal_name(name: str) -> str:
+    """Экранировать название, разрешив переносы и разные пробелы."""
+    return r"\s+".join(re.escape(word) for word in name.split())
+
+
+def _confirmed_quantity(pos: CellPos, cell: HardCell, peers: list[CellPos]) -> bool:
+    """Проверить количество непосредственно после однозначного названия."""
+    if pos.quantity is None or not pos.name.strip() or _PER_ITEM.search(cell.text):
+        return False
+    pattern = r"(?<![\w/–—-])" + _literal_name(pos.name) + r"(?![\w/–—-])"
+    matches = list(re.finditer(pattern, cell.text, re.IGNORECASE))
+    if len(matches) != 1:
+        return False
+    tail = cell.text[matches[0].end():]
+    # Марка может быть вынесена моделью в отдельное поле.
+    if (pos.mark and pos.mark.strip()
+            and not re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*(?:" + _QTY_UNITS + r")?\s*", pos.mark, re.I)):
+        mark = re.match(r"^[\s,]+" + _literal_name(pos.mark) + r"(?![\w/–—-])", tail, re.I)
+        if mark:
+            tail = tail[mark.end():]
+    quantity = _AFTER_NAME_QTY.match(tail)
+    if quantity is None:
+        return False
+    value = float(re.sub(r"\s+", "", quantity["quantity"]).replace(",", "."))
+    if value != pos.quantity:
+        return False
+    raw_unit = quantity["unit"].lower()
+    if raw_unit in {"комплект", "комплекта", "комплектов"}:
+        unit = "компл"
+    elif raw_unit in {"штук", "штука", "штуки"}:
+        unit = "шт"
+    else:
+        unit = fix_unit(raw_unit)
+    if pos.unit and fix_unit(pos.unit) != unit:
+        return False
+    rest = tail[quantity.end():]
+    if not rest.strip(" \t\r\n.,;"):
+        return True
+    # Следующий фрагмент должен начинаться названием другой позиции.
+    separator = re.match(r"^(?:[ \t\u00a0]*[,;][ \t\r\n\u00a0]*|[ \t\u00a0]*\r?\n\s*)", rest)
+    if separator is None:
+        return False
+    following = rest[separator.end():]
+    return any(
+        peer is not pos and peer.name.strip() and
+        re.match(_literal_name(peer.name) + r"(?![\w/–—-])", following, re.I)
+        for peer in peers
+    )
 
 
 class CellPos(BaseModel):
@@ -188,12 +258,12 @@ def make_batches(
     return batches
 
 
-def _to_position(pos: CellPos, cell: HardCell) -> Position:
+def _to_position(pos: CellPos, cell: HardCell, confirmed: bool) -> Position:
     """Собрать :class:`tender.schema.Position` из ответа модели."""
     return Position(
         name=pos.name,
         mark=pos.mark,
-        quantity=pos.quantity,
+        quantity=pos.quantity if confirmed else None,
         unit=fix_unit(pos.unit),
         category=_CATEGORIES.get((pos.category or "").lower()),
         group=cell.sheet,
@@ -209,6 +279,7 @@ def _to_position(pos: CellPos, cell: HardCell) -> Position:
             )
         ],
         confidence=_CONFIDENCE,
+        flags=["qty_unverified"] if pos.quantity is not None and not confirmed else [],
     )
 
 
@@ -241,7 +312,13 @@ def _apply_answer(
                 "в тексте ячейки, отброшена"
             )
             continue
-        result.positions.append(_to_position(pos, cell))
+        confirmed = _confirmed_quantity(pos, cell, answer.positions)
+        if pos.quantity is not None and not confirmed:
+            result.warnings.append(
+                f"ячейка {answer.cell_id}: количество позиции «{pos.name}» "
+                "не подтверждено текстом ячейки, требуется проверка"
+            )
+        result.positions.append(_to_position(pos, cell, confirmed))
 
 
 def extract_hard_cells(cells: list[HardCell], llm: LLMClient | None) -> CellsResult:

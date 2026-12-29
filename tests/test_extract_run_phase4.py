@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from record_helpers import bind_files
 from docx import Document
 from pdf_helpers import draw_table, make_pdf_cyr, make_scan_pdf
 from PIL import Image
@@ -88,6 +89,7 @@ def _make_work(root: Path) -> Path:
             _record("ТЗ/tz.docx", ".docx", DocType.TECH_PART),
         ],
     )
+    bind_files(wd, inventory.documents)
     save_inventory(inventory, wd / "inventory.json")
     return wd
 

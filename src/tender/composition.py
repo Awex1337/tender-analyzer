@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from tender.extract.run import is_supported
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import DocType, DocumentRecord, Inventory
+from tender.ingest.overrides import source_hashes
 from tender.ingest.sections import OTHER_KEY, SECTIONS, Search, section_label
 from tender.ingest.unpack import ARCHIVE_EXTS, UNPACKED_SUFFIX
 from tender.problems import record_reasons
@@ -80,6 +81,7 @@ class FileCheck:
     search: str = ""
     doubt: str = ""
     copy: bool = False
+    source_sha256: str = ""
 
     @property
     def label(self) -> str:
@@ -211,6 +213,7 @@ def check_composition(inv: Inventory) -> Composition:
     """
     files: list[FileCheck] = []
     has_tech_part = False
+    hashes = source_hashes(inv.documents)
     for record in inv.documents:
         if record.converted_to is not None:
             continue
@@ -224,6 +227,7 @@ def check_composition(inv: Inventory) -> Composition:
         files.append(
             FileCheck(
                 path=record.path,
+                source_sha256=hashes[record.path],
                 title=_title(record.path),
                 doc_type=record.doc_type,
                 relevant=record.relevant,

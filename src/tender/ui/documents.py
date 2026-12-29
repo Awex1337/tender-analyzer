@@ -16,15 +16,17 @@ from typing import Any
 import streamlit as st
 
 from tender.composition import Composition, FileCheck, check_composition
-from tender.config import gold_dir, work_dir
+from tender.config import data_dir, gold_dir, work_dir
 from tender.extract.run import is_supported
-from tender.ingest.inventory import DocType, Inventory, load_inventory, save_inventory
+from tender.ingest.pipeline import UNVERIFIED, inventory_warning
+from tender.ingest.inventory import INGEST_PENDING, DocType, Inventory, load_inventory, save_inventory
 from tender.ingest.overrides import (
     OVERRIDES_NAME,
     DocOverride,
     apply_overrides,
     load_overrides,
     save_overrides,
+    source_hashes,
     whole_type,
 )
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
@@ -112,14 +114,31 @@ def _save_choices(slug: str, changed: dict[str, DocOverride]) -> None:
     """Записать правки файлов и применить их к описи."""
     work = work_dir(slug)
     remember_used(slug)
-    save_overrides(work / OVERRIDES_NAME, load_overrides(work / OVERRIDES_NAME) | changed)
     inv = load_inventory(work / _INVENTORY_NAME)
+    hashes = source_hashes(inv.documents)
+    for path, choice in changed.items():
+        choice.source_sha256 = hashes[path]
+    save_overrides(work / OVERRIDES_NAME, load_overrides(work / OVERRIDES_NAME) | changed)
+    inv.warnings = [
+        w for w in inv.warnings
+        if not (w.startswith("правка описи не применена") and w.partition(": ")[2] in changed)
+    ]
     save_inventory(apply_overrides(inv, changed), work / _INVENTORY_NAME)
+
+
+def _current_choices(slug: str, inv: Inventory) -> dict[str, DocOverride]:
+    """Не наследовать тип заменённого файла при новой отметке «Учитывать»."""
+    hashes = source_hashes(inv.documents)
+    choices = load_overrides(work_dir(slug) / OVERRIDES_NAME)
+    return {
+        path: choice for path, choice in choices.items()
+        if choice.source_sha256 is None or choice.source_sha256 == hashes.get(path)
+    }
 
 
 def _override(slug: str, path: str, change: Callable[[DocOverride | None], DocOverride]) -> None:
     """Записать правку одного файла и применить её к описи."""
-    old = load_overrides(work_dir(slug) / OVERRIDES_NAME).get(path)
+    old = _current_choices(slug, load_inventory(work_dir(slug) / _INVENTORY_NAME)).get(path)
     _save_choices(slug, {path: change(old)})
 
 
@@ -172,9 +191,10 @@ def include_all(slug: str) -> None:
     Тип файла остаётся, если такой файл читается; иначе он читается целиком.
     """
     work = work_dir(slug)
-    overrides = load_overrides(work / OVERRIDES_NAME)
+    inv = load_inventory(work / _INVENTORY_NAME)
+    overrides = _current_choices(slug, inv)
     changed = {}
-    for item in check_composition(load_inventory(work / _INVENTORY_NAME)).files:
+    for item in check_composition(inv).files:
         if not _can_include(item):
             continue
         ext = PurePosixPath(item.path).suffix.lower()
@@ -193,7 +213,9 @@ def forget_choices(slug: str) -> None:
     save_overrides(work_dir(slug) / OVERRIDES_NAME, {})
 
 
-def _change(slug: str, action: Callable[[], None]) -> None:
+def _change(
+    slug: str, action: Callable[[], None], shown: FileCheck | list[FileCheck] | None = None
+) -> None:
     """Изменить опись, если обработка не идёт; ошибку показать на экране."""
     try:
         with storage_lock():
@@ -201,33 +223,44 @@ def _change(slug: str, action: Callable[[], None]) -> None:
             status = latest_status(slug)
             if status is not None and status.active:
                 raise ValueError("Дождитесь окончания обработки или остановите её")
+            if shown is not None:
+                current = load_inventory(work_dir(slug) / _INVENTORY_NAME)
+                if isinstance(shown, FileCheck):
+                    actual = source_hashes(current.documents).get(shown.path)
+                    matches = bool(actual) and actual == shown.source_sha256
+                else:
+                    matches = check_composition(current).files == shown
+                if not matches:
+                    raise ValueError("Документы изменились. Обновите страницу и повторите выбор.")
             action()
     except (ValueError, OSError) as error:
         set_error(error)
     _bump()
 
 
-def _on_type(slug: str, path: str, key: str) -> None:
+def _on_type(slug: str, item: FileCheck, key: str) -> None:
     chosen = st.session_state[key]
     if chosen in SECTIONS:
-        _change(slug, lambda: set_section(slug, path, chosen))
+        _change(slug, lambda: set_section(slug, item.path, chosen), item)
     else:
-        _change(slug, lambda: set_type(slug, path, DocType(chosen)))
+        _change(slug, lambda: set_type(slug, item.path, DocType(chosen)), item)
 
 
-def _on_whole(slug: str, path: str, section: str) -> None:
-    _change(slug, lambda: read_whole(slug, path, section or None))
+def _on_whole(slug: str, item: FileCheck) -> None:
+    _change(slug, lambda: read_whole(slug, item.path, item.section or None), item)
 
 
-def _on_checked(slug: str, path: str) -> None:
-    _change(slug, lambda: mark_checked(slug, path))
+def _on_checked(slug: str, item: FileCheck) -> None:
+    _change(slug, lambda: mark_checked(slug, item.path), item)
 
 
-def _on_relevant(slug: str, path: str, key: str) -> None:
-    _change(slug, lambda: set_relevant(slug, path, st.session_state[key]))
+def _on_relevant(slug: str, item: FileCheck, key: str) -> None:
+    _change(slug, lambda: set_relevant(slug, item.path, st.session_state[key]), item)
 
 
-def _files_change(slug: str, action: Callable[[], object]) -> None:
+def _files_change(
+    slug: str, action: Callable[[], object], shown: FileCheck | list[FileCheck] | None = None
+) -> None:
     """Изменить набор файлов и заново проверить состав."""
 
     def run() -> None:
@@ -235,15 +268,21 @@ def _files_change(slug: str, action: Callable[[], object]) -> None:
         action()
         submit(slug, ["ingest"])
 
-    _change(slug, run)
+    _change(slug, run, shown)
 
 
 def _on_check(slug: str) -> None:
-    _files_change(slug, lambda: None)
+    def check() -> None:
+        # Нельзя читать незавершённую опись даже для запоминания состава.
+        if not (work_dir(slug) / INGEST_PENDING).exists():
+            remember_used(slug)
+        submit(slug, ["ingest"])
+
+    _change(slug, check)
 
 
-def _on_remove(slug: str, path: str) -> None:
-    _files_change(slug, lambda: remove_document(slug, path))
+def _on_remove(slug: str, item: FileCheck) -> None:
+    _files_change(slug, lambda: remove_document(slug, item.path), item)
 
 
 def _on_restore(slug: str, path: str) -> None:
@@ -362,7 +401,7 @@ def _kind_box(slug: str, item: FileCheck, key: str, active: bool) -> None:
         label_visibility="collapsed",
         disabled=active or not item.usable,
         on_change=_on_type,
-        args=(slug, item.path, key),
+        args=(slug, item, key),
     )
 
 
@@ -400,7 +439,7 @@ def _doubtful(slug: str, no: int, items: list[FileCheck], active: bool) -> None:
                     key=f"doubt-read-{number}",
                     disabled=active,
                     on_click=_on_whole,
-                    args=(slug, item.path, item.section),
+                    args=(slug, item),
                 )
                 columns[4].button(
                     "Проверен",
@@ -408,7 +447,7 @@ def _doubtful(slug: str, no: int, items: list[FileCheck], active: bool) -> None:
                     type="tertiary",
                     disabled=active,
                     on_click=_on_checked,
-                    args=(slug, item.path),
+                    args=(slug, item),
                 )
 
 
@@ -418,7 +457,7 @@ def widget_id(item: FileCheck) -> str:
     По номеру строки ключ давать нельзя: когда файл убран, поля следующих
     строк показали бы значения соседей.
     """
-    text = f"{item.path}|{item.doc_type.value}|{item.section}|{item.relevant}"
+    text = f"{item.path}|{item.source_sha256}|{item.doc_type.value}|{item.section}|{item.relevant}"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -439,7 +478,7 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             key=relevant_key,
             disabled=active or not item.usable,
             on_change=_on_relevant,
-            args=(slug, item.path, relevant_key),
+            args=(slug, item, relevant_key),
         )
         columns[4].html(
             f'<div class="ta-muted">{html.escape(item.search)}</div>'
@@ -451,7 +490,7 @@ def _file_row(slug: str, no: int, number: int, item: FileCheck, active: bool) ->
             type="tertiary",
             disabled=active,
             on_click=_on_remove,
-            args=(slug, item.path),
+            args=(slug, item),
         )
 
 
@@ -494,7 +533,7 @@ def _all_files(slug: str) -> None:
 
 
 @st.dialog("Добавить все файлы?")
-def _include_dialog(slug: str, count: int, skipped: int) -> None:
+def _include_dialog(slug: str, count: int, skipped: int, items: list[FileCheck]) -> None:
     st.write(
         f"Программа прочитает целиком и те файлы, которые сейчас не учитываются: {count}. "
         "В перечне может появиться много лишних строк."
@@ -503,14 +542,14 @@ def _include_dialog(slug: str, count: int, skipped: int) -> None:
         st.write(f"Не добавятся копии, архивы, книга расчёта и файлы, которые программа не читает: {skipped}.")
     with st.container(horizontal=True):
         if st.button("Добавить все", key="files-yes", type="primary"):
-            _change(slug, lambda: include_all(slug))
+            _change(slug, lambda: include_all(slug), items)
             st.rerun()
         if st.button("Не менять", key="files-no"):
             st.rerun()
 
 
 @st.dialog("Вернуть в исходное состояние?")
-def _forget_dialog(slug: str, count: int) -> None:
+def _forget_dialog(slug: str, count: int, items: list[FileCheck]) -> None:
     st.write(
         f"Файлов, для которых вы что-то выбрали: {count}. Для них снова будет то, что программа "
         "определила сама: что это за файл и учитывать ли его. Отметки «Проверен» тоже снимутся."
@@ -518,7 +557,7 @@ def _forget_dialog(slug: str, count: int) -> None:
     st.write("Ваш выбор сотрётся, вернуть его кнопкой будет нельзя. Сами файлы останутся на месте.")
     with st.container(horizontal=True):
         if st.button("Вернуть в исходное состояние", key="files-yes", type="primary"):
-            _files_change(slug, lambda: forget_choices(slug))
+            _files_change(slug, lambda: forget_choices(slug), items)
             st.rerun()
         if st.button("Не менять", key="files-no"):
             st.rerun()
@@ -535,9 +574,9 @@ def _all_buttons(slug: str, items: list[FileCheck], active: bool) -> None:
         chosen = 0
     with st.container(horizontal=True, key="files-all"):
         if st.button("Добавить все", key="files-include", icon=":material/done_all:", disabled=active or not count):
-            _include_dialog(slug, count, skipped)
+            _include_dialog(slug, count, skipped, items)
         if st.button("Вернуть в исходное состояние", key="files-forget", icon=":material/undo:", disabled=active or not chosen):
-            _forget_dialog(slug, chosen)
+            _forget_dialog(slug, chosen, items)
 
 
 def _files_table(
@@ -702,6 +741,14 @@ def render(slug: str | None) -> None:
         if not active:
             st.info("Состав ещё не проверен.")
     else:
+        if not active:
+            warning = inventory_warning(inv, data_dir() / "tenders" / slug / "raw", work_dir(slug))
+            if warning:
+                action = "" if warning == UNVERIFIED else " Чтобы обновить опись и перечень, запустите обработку."
+                note_box(warning, action.strip())
+        for warning in inv.warnings:
+            if warning.startswith("правка описи не применена"):
+                note_box("Проверьте ручной выбор документов", warning)
         found = check_composition(inv)
         if not found.has_tech_part:
             note_box("Не найдена техническая часть", "Перечень может получиться неполным.")

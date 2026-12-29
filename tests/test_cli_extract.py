@@ -7,6 +7,7 @@ from pathlib import Path
 
 import openpyxl
 import pytest
+from record_helpers import bind_files
 
 from tender.cli import main
 from tender.config import gold_dir
@@ -54,6 +55,7 @@ def _make_work(tmp_path: Path) -> Path:
             _record("ВОР/ВОР 1.xlsx", ".xlsx", DocType.VOR, True),
         ],
     )
+    bind_files(wd, inventory.documents)
     save_inventory(inventory, wd / "inventory.json")
     return wd
 

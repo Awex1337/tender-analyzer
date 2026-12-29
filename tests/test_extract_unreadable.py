@@ -6,7 +6,7 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from record_helpers import record, save_records
+from record_helpers import bind_files, record, save_records
 
 from tender.extract.run import run_extract
 from tender.ingest.inventory import DocType
@@ -17,23 +17,25 @@ _TZ_WARNING = "ТЗ.pdf: участвует, но не разбирается: T
 
 @pytest.fixture
 def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Рабочая папка тендера ``t``: из документов на диске есть только ВОР."""
+    """Рабочая папка тендера ``t``: из документов извлекается только ВОР."""
     monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
     folder = tmp_path / "work" / "t"
-    save_records(
-        folder,
-        [
-            record("План.dwg", DocType.UNKNOWN, relevant=False),
-            record("ТЗ.pdf", DocType.TECH_PART),
-            record("ВОР.xlsx", DocType.VOR),
-            record("б.pdf", DocType.UNKNOWN, relevant=False),
-        ],
-    )
-    (folder / "files").mkdir()
+    documents = [
+        record("План.dwg", DocType.UNKNOWN, relevant=False),
+        record("ТЗ.pdf", DocType.TECH_PART),
+        record("ВОР.xlsx", DocType.VOR),
+        record("б.pdf", DocType.UNKNOWN, relevant=False),
+    ]
+    (folder / "files").mkdir(parents=True)
+    for doc in documents:
+        if doc.doc_type != DocType.VOR:
+            (folder / "files" / doc.path).write_bytes(b"sample")
     book = openpyxl.Workbook()
     book.active.title = "Титул"
     book.active["A1"] = "текст"
     book.save(folder / "files" / "ВОР.xlsx")
+    bind_files(folder, documents)
+    save_records(folder, documents)
     return folder
 
 

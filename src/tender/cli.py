@@ -31,7 +31,7 @@ from tender.extract.run import NoInventoryError, run_extract, validate_only
 from tender.gold import load_gold
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import load_inventory
-from tender.ingest.pipeline import build_inventory, format_table
+from tender.ingest.pipeline import UNVERIFIED, UnverifiedInventory, build_inventory, format_table, inventory_warning
 from tender.ingest.unpack import UnpackError
 from tender.jobs.commands import add_commands
 from tender.legacy_io import load_legacy_xlsx
@@ -152,11 +152,14 @@ def _run_extract(args: argparse.Namespace) -> int:
     inventory = load_inventory(wd / "inventory.json")
     if args.only is not None:
         validate_only(wd, inventory, args.only)
+    warning = inventory_warning(inventory, data_dir() / "tenders" / slug / "raw", wd)
     if inventory.rules_version != RULES_VERSION:
         print(
             "Предупреждение: опись собрана старыми правилами, "
             f"выполните tender ingest --tender {slug}"
         )
+    if warning and (inventory.rules_version == RULES_VERSION or warning == UNVERIFIED):
+        print(f"Предупреждение: {warning} Выполните tender ingest --tender {slug}")
 
     llm = _make_llm(args, wd)
     ocr = _make_ocr(args)
@@ -295,7 +298,13 @@ def _run_ingest(args: argparse.Namespace) -> int:
     raw = root / "tenders" / args.tender / "raw"
     work = root / "work" / args.tender
 
-    inv = build_inventory(raw, work, args.tender, keep=args.keep)
+    try:
+        inv = build_inventory(raw, work, args.tender, keep=args.keep)
+    except UnverifiedInventory as error:
+        if not args.keep:
+            raise
+        print(f"Предупреждение: {error} Показана сохранённая опись.")
+        inv = load_inventory(work / "inventory.json")
 
     print(format_table(inv))
     return _EXIT_OK
@@ -346,7 +355,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest.add_argument(
         "--keep",
         action="store_true",
-        help="Не пересобирать опись, если она уже есть в рабочей папке.",
+        help="Использовать прежнюю опись, если правила и исходные файлы не изменились.",
     )
     ingest.set_defaults(handler=_run_ingest)
 

@@ -311,7 +311,7 @@ def test_drawing_wins_over_its_copy_named_as_section(raw: Path) -> None:
 
 def test_old_tick_reads_section_whole(raw: Path) -> None:
     make_pdf_cyr(raw / "100-ПД-КР.pdf", [_scan], landscape(A3))
-    work_dir("t").mkdir(parents=True)
+    _documents(raw)  # Старой отметке без хеша нужна прежняя опись.
     save_overrides(
         work_dir("t") / "inventory.overrides.json", {"100-ПД-КР.pdf": DocOverride(relevant=True)}
     )
@@ -323,7 +323,7 @@ def test_ticked_file_does_not_hide_the_readable_one(raw: Path) -> None:
     """Отметка у одной копии не выключает другую, которую программа узнала сама."""
     _word(raw / "100-ПД-ООС.docx")
     make_pdf_cyr(raw / "100-ПД-ООС.pdf", [_prose, _prose, _prose, _spec], landscape(A3))
-    work_dir("t").mkdir(parents=True)
+    _documents(raw)  # Старой отметке без хеша нужна прежняя опись.
     save_overrides(
         work_dir("t") / "inventory.overrides.json", {"100-ПД-ООС.docx": DocOverride(relevant=True)}
     )

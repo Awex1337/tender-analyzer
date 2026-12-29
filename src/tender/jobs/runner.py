@@ -11,7 +11,8 @@ from typing import Any
 from tender.assemble.pipeline import run_assemble
 from tender.config import data_dir, work_dir
 from tender.extract.run import run_extract
-from tender.ingest.pipeline import build_inventory
+from tender.ingest.inventory import load_inventory
+from tender.ingest.pipeline import build_inventory, inventory_warning
 from tender.jobs.queue import Job, JobStatus, read_job, read_status, write_status
 from tender.llm.client import LLMUnavailable
 from tender.used_documents import save_used
@@ -69,6 +70,7 @@ def run_job(
 
     llm_cache: dict[str, Any] = {}
     warned = False
+    rebuilt = False
 
     try:
         for step in job.steps:
@@ -81,7 +83,14 @@ def run_job(
 
             if step == "ingest":
                 summary = build_inventory(_raw_dir(job.slug), work_dir(job.slug), job.slug)
+                rebuilt = True
             elif step == "extract":
+                if not rebuilt:
+                    inv = load_inventory(work_dir(job.slug) / "inventory.json")
+                    warning = inventory_warning(inv, _raw_dir(job.slug), work_dir(job.slug))
+                    if warning:
+                        status.warnings.append(warning)
+                        _say(warning)
                 llm = _ensure_llm(job.slug, job, make_llm, llm_cache)
                 if llm is None and not job.no_llm and not warned:
                     warned = True

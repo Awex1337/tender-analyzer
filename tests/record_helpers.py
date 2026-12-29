@@ -9,7 +9,7 @@ from typing import Any
 import openpyxl
 from docx import Document
 
-from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory, save_inventory, sha256_file
 
 
 def record(
@@ -28,6 +28,14 @@ def record(
         relevant=relevant,
         **values,
     )
+
+
+def bind_files(work: Path, documents: list[DocumentRecord]) -> None:
+    """Для тестов извлечения нужна опись именно подготовленных рабочих файлов."""
+    for doc in documents:
+        path = work / "files" / doc.path
+        doc.size = path.stat().st_size
+        doc.sha256 = sha256_file(path)
 
 
 def save_records(work: Path, documents: list[DocumentRecord]) -> None:

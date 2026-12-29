@@ -11,7 +11,9 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 __all__ = [
+    "INGEST_PENDING",
     "DocType",
+    "copies_match",
     "DocumentRecord",
     "Inventory",
     "load_inventory",
@@ -21,6 +23,8 @@ __all__ = [
 
 # Размер куска при подсчёте хеша файла.
 _CHUNK_SIZE = 1024 * 1024
+
+INGEST_PENDING = ".ingest-pending"
 
 
 class DocType(str, Enum):
@@ -85,6 +89,8 @@ class Inventory(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     #: Версия правил классификации; 0 — опись, собранная до введения версий.
     rules_version: int = 0
+    #: Исходники до распаковки и конвертации. У старых описей список неизвестен.
+    raw_hashes: dict[str, str] | None = None
 
 
 def sha256_file(path: Path) -> str:
@@ -105,4 +111,23 @@ def save_inventory(inv: Inventory, path: Path) -> None:
 
 def load_inventory(path: Path) -> Inventory:
     """Прочитать JSON из ``path`` и проверить его как :class:`Inventory`."""
-    return Inventory.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    path = Path(path)
+    if (path.parent / INGEST_PENDING).exists():
+        raise ValueError("Обновление описи не завершено. Повторите проверку состава документов.")
+    return Inventory.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def copies_match(inv: Inventory, work: Path) -> bool:
+    """Даже при неизменных исходниках опись и рабочие копии могли разойтись."""
+    files = work / "files"
+    try:
+        if not files.is_dir() or (work / INGEST_PENDING).exists():
+            return False
+        root = files.resolve()
+        for record in inv.documents:
+            path = files / record.path
+            if not path.resolve().is_relative_to(root) or sha256_file(path) != record.sha256:
+                return False
+    except OSError:
+        return False
+    return True

@@ -19,6 +19,7 @@ from tender.ingest.inventory import (
     Inventory,
     load_inventory,
     save_inventory,
+    sha256_file,
 )
 from tender.ingest.overrides import (
     DocOverride,
@@ -203,7 +204,9 @@ def test_chosen_file_beats_its_copy(tmp_path: Path) -> None:
     work = tmp_path / "work"
     save_overrides(
         work / "inventory.overrides.json",
-        {"Приложение Б.docx": DocOverride(doc_type=DocType.SPEC_DRAWING, relevant=True)},
+        {"Приложение Б.docx": DocOverride(
+            doc_type=DocType.SPEC_DRAWING, relevant=True, source_sha256=sha256_file(raw / "Приложение Б.docx")
+        )},
     )
 
     found = {r.path: r for r in build_inventory(raw, work, "t").documents}
@@ -224,6 +227,7 @@ def test_unreadable_choice_keeps_readable_copy(tmp_path: Path, override: DocOver
     make_docx(raw / "Техническая часть.docx", "Общие сведения")
     make_pdf(raw / "Техническая часть.pdf", ["text"])
     work = tmp_path / "work"
+    override.source_sha256 = sha256_file(raw / "Техническая часть.pdf")
     save_overrides(work / "inventory.overrides.json", {"Техническая часть.pdf": override})
 
     found = {r.path: r for r in build_inventory(raw, work, "t").documents}

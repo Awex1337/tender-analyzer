@@ -23,8 +23,6 @@ from tender.config import DEFAULT_OCR_DPI, DEFAULT_OCR_PSM, data_dir, gold_dir, 
 from tender.evaluate import EvalReport, EvaluationTrace, evaluate
 from tender.extract.run import ExtractSummary, run_extract
 from tender.full_list import full_positions, load_full_rows
-from tender.ingest.classify import RULES_VERSION
-from tender.ingest.inventory import load_inventory
 from tender.ingest.pipeline import build_inventory
 from tender.schema import Position, PositionList, load_positions
 
@@ -42,7 +40,6 @@ __all__ = [
 ]
 
 # Имена файлов в рабочем каталоге тендера.
-INVENTORY_NAME = "inventory.json"
 POSITIONS_NAME = "positions.json"
 RESULT_NAME = "result.json"
 LLM_LOG_NAME = "llm.jsonl"
@@ -411,16 +408,12 @@ def _default_tenders() -> list[str]:
 
 
 def _ensure_inventory(slug: str) -> None:
-    """Собрать опись пакета, если её нет или она собрана старыми правилами."""
-    wd = work_dir(slug)
-    path = wd / INVENTORY_NAME
-    if path.is_file():
-        if load_inventory(path).rules_version == RULES_VERSION:
-            return
+    """Использовать только проверенную опись. При ошибке не начинать извлечение."""
     raw = data_dir() / "tenders" / slug / "raw"
-    if not raw.is_dir():
-        raise FileNotFoundError(f"сырая папка не найдена: {raw}")
-    build_inventory(raw, wd, slug, keep=False)
+    inv = build_inventory(raw, work_dir(slug), slug, keep=True)
+    for warning in inv.warnings:
+        if warning.startswith("правка описи не применена"):
+            print(warning)
 
 
 def _log_offset(path: Path) -> int:

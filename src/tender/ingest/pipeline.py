@@ -14,6 +14,7 @@ import shutil
 from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 from tender.ingest.classify import RULES_VERSION, SECTION_RULE, classify, find_section, is_relevant, section_unclear
 from tender.ingest.convert import ConversionResult, convert_all
@@ -29,10 +30,9 @@ from tender.ingest.inventory import (
 )
 from tender.ingest.names import is_service_path
 from tender.ingest.overrides import (
-    OVERRIDES_NAME,
     apply_overrides,
     chosen_paths,
-    load_overrides,
+    matching_overrides,
     reads_whole,
 )
 from tender.ingest.pdf_features import analyze_pdf
@@ -89,16 +89,6 @@ def _is_inside(child: Path, parent: Path) -> bool:
 def _relative(root: Path, path: Path) -> str:
     """Путь ``path`` относительно ``root`` в posix-виде."""
     return path.relative_to(root).as_posix()
-
-
-def _prepare_files(raw_dir: Path, work_dir: Path) -> Path:
-    """Создать рабочую папку и скопировать сырьё в ``work_dir/files``."""
-    files = work_dir / _FILES_DIRNAME
-    if files.exists():
-        shutil.rmtree(files)
-    (work_dir / _LOGS_DIRNAME).mkdir(parents=True, exist_ok=True)
-    shutil.copytree(raw_dir, files)
-    return files
 
 
 def _read_head(path: Path, ext: str, record: DocumentRecord) -> str:
@@ -275,18 +265,56 @@ def _mark_relevant(records: list[DocumentRecord]) -> None:
         )
 
 
+UNVERIFIED = "Не удалось подтвердить актуальность описи. Проверьте доступность исходных файлов."
+
+
+class UnverifiedInventory(FileNotFoundError):
+    """Сохранённая опись есть, а сверить её с исходниками невозможно."""
+
+
+def _raw_hashes(raw: Path) -> dict[str, str]:
+    """Обход с отказом при недоступной подпапке, без распакованных и созданных файлов."""
+    def fail(error: OSError) -> None:
+        raise error
+
+    hashes = {}
+    for folder, _, names in raw.walk(on_error=fail):
+        for name in names:
+            path = folder / name
+            rel = _relative(raw, path)
+            if not is_office_temp(name) and not is_service_path(rel):
+                hashes[rel] = sha256_file(path)
+    return hashes
+
+
+def inventory_warning(inv: Inventory, raw: Path) -> str | None:
+    """Проверка без записи и без запуска извлечения."""
+    try:
+        hashes = _raw_hashes(raw)
+    except OSError:
+        return UNVERIFIED
+    if not hashes and inv.documents:
+        return UNVERIFIED
+    if inv.rules_version != RULES_VERSION:
+        return "Опись собрана по другой версии правил."
+    if inv.raw_hashes is None:
+        return "В описи нет списка исходных файлов для проверки."
+    if hashes != inv.raw_hashes:
+        return "Состав или содержимое исходных файлов изменились."
+    return None
+
+
 def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False) -> Inventory:
     """Собрать опись пакета тендера из сырой папки ``raw_dir``.
 
     Сырьё копируется в ``work_dir/files``, поэтому исходная папка не изменяется.
-    При ``keep`` и уже существующем ``work_dir/inventory.json`` опись читается с
-    диска и не пересобирается.
+    При ``keep`` повторно используется только проверенная опись.
 
     Args:
         raw_dir: Папка с сырыми файлами пакета тендера.
         work_dir: Рабочая папка; не должна лежать внутри ``raw_dir``.
         slug: Имя тендера, попадает в поле ``tender`` описи.
-        keep: Не пересобирать опись, если она уже сохранена.
+        keep: Использовать актуальную опись.
 
     Returns:
         Готовая опись, сохранённая в ``work_dir/inventory.json``.
@@ -296,25 +324,63 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         ValueError: ``work_dir`` лежит внутри ``raw_dir``.
         UnpackError: Превышен лимит объёма распаковки архивов.
     """
-    # Импорт внутри функции: пакет ingest не должен зависеть от extract при загрузке.
-    from tender.extract.run import is_supported
-
     raw = Path(raw_dir)
     work = Path(work_dir)
     inv_path = work / _INVENTORY_NAME
 
     if keep and inv_path.is_file():
         existing = load_inventory(inv_path)
-        if existing.rules_version == RULES_VERSION:
+        warning = inventory_warning(existing, raw)
+        if warning == UNVERIFIED:
+            raise UnverifiedInventory(UNVERIFIED)
+        if not warning and existing.tender == slug:
             return existing
 
     if not raw.is_dir():
+        if inv_path.is_file():
+            raise UnverifiedInventory(UNVERIFIED)
         raise FileNotFoundError(f"сырая папка не найдена: {raw}")
     if _is_inside(work, raw):
         raise ValueError(f"рабочая папка не может лежать внутри сырой: {work}")
 
     work.mkdir(parents=True, exist_ok=True)
-    files = _prepare_files(raw, work)
+    (work / _LOGS_DIRNAME).mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=work, prefix=".ingest-") as folder:
+        stage = Path(folder)
+        files = stage / _FILES_DIRNAME
+        try:
+            shutil.copytree(raw, files)
+            hashes = _raw_hashes(files)
+        except OSError as error:
+            if inv_path.is_file():
+                raise UnverifiedInventory(f"{UNVERIFIED} {error}") from error
+            raise
+        if not hashes and inv_path.is_file() and load_inventory(inv_path).documents:
+            raise UnverifiedInventory(UNVERIFIED)
+        inv = _scan_inventory(files, work, slug)
+        inv.raw_hashes = hashes
+        save_inventory(inv, stage / _INVENTORY_NAME)
+
+        # До успешного чтения и записи прежняя опись и её файлы остаются вместе.
+        current = work / _FILES_DIRNAME
+        backup = stage / "previous"
+        if current.exists():
+            current.rename(backup)
+        try:
+            files.rename(current)
+            (stage / _INVENTORY_NAME).replace(inv_path)
+        except BaseException:
+            if not files.exists():
+                current.rename(files)
+            if backup.exists():
+                backup.rename(current)
+            raise
+        return inv
+
+
+def _scan_inventory(files: Path, work: Path, slug: str) -> Inventory:
+    # Импорт внутри функции: пакет ingest не должен зависеть от extract при загрузке.
+    from tender.extract.run import is_supported
 
     remove_office_temp(files)
     arch_warn = unpack_all(files)
@@ -327,7 +393,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     _classify_records(records, heads)
     _find_hidden_specs(records, files, table_pages)
     _mark_jobs_only(records, table_pages)
-    overrides = load_overrides(work / OVERRIDES_NAME)
+    overrides, warnings = matching_overrides(work, records, slug)
     chosen = chosen_paths(overrides)
 
     def useful(record: DocumentRecord) -> int:
@@ -357,6 +423,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
         tender=slug,
         created_at=datetime.now(),
         documents=records,
+        warnings=warnings,
         rules_version=RULES_VERSION,
     )
     if found:
@@ -369,7 +436,6 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     if not check_composition(inv).has_tech_part:
         inv.warnings.append(NO_TECH_PART)
 
-    save_inventory(inv, inv_path)
     return inv
 
 

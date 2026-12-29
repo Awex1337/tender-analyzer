@@ -25,6 +25,7 @@ from tender.ingest.overrides import (
     DocOverride,
     load_overrides,
     save_overrides,
+    source_hashes,
 )
 from tender.ingest.unpack import (
     ARCHIVE_EXTS,
@@ -226,6 +227,15 @@ def remove_document(slug: str, path: str) -> str:
     override = overrides.pop(path, None)
     removed = target.relative_to(raw.parent / _REMOVED_NAME).as_posix()
     if override is not None:
+        # Сохранить связь до проверки состава, которая уберёт запись из описи.
+        inventory = work_dir(slug) / "inventory.json"
+        if override.source_sha256 is None and inventory.is_file():
+            try:
+                inv = load_inventory(inventory)
+            except (OSError, ValueError):
+                override.source_sha256 = ""
+            else:
+                override.source_sha256 = source_hashes(inv.documents).get(path, "") if inv.tender == slug else ""
         types = _load_removed_types(slug)
         types[removed] = {
             "path": path,

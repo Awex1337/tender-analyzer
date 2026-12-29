@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from tender.ingest.classify import is_relevant
-from tender.ingest.inventory import DocType, DocumentRecord, Inventory
+from tender.ingest.inventory import DocType, DocumentRecord, Inventory, load_inventory
 
 __all__ = ["DocOverride", "apply_overrides", "chosen_paths", "load_overrides", "reads_whole", "save_overrides", "whole_type"]
 
@@ -36,6 +36,57 @@ class DocOverride(BaseModel):
     relevant: bool | None = None
     section: str | None = None
     checked: bool = False
+    # None — прежний формат, пустая строка — исходный файл установить не удалось.
+    source_sha256: str | None = None
+
+
+def source_hashes(records: list[DocumentRecord]) -> dict[str, str]:
+    """У конвертированных документов сравниваем исходник, а не результат LibreOffice."""
+    hashes = {r.path: r.sha256 for r in records}
+    return {r.path: hashes.get(r.converted_from or r.path, "") for r in records}
+
+
+def matching_overrides(
+    work: Path, records: list[DocumentRecord], slug: str
+) -> tuple[dict[str, DocOverride], list[str]]:
+    """Отделить старый выбор до поиска копий. Не забывать привязку при исчезновении файла."""
+    path = work / OVERRIDES_NAME
+    saved = load_overrides(path)
+    previous = work / "inventory.json"
+    current = source_hashes(records)
+    old = {}
+    if saved and previous.is_file():
+        inv = load_inventory(previous)
+        if inv.tender == slug:
+            old = source_hashes(inv.documents)
+    elif saved and not (work / "files").exists() and not (work / "result.json").exists():
+        # До первой сборки возможен явный выбор. Старый JSON без привязки
+        # и без прежней описи не подтверждает тождество документов.
+        old = {
+            name: current[name] for name, choice in saved.items()
+            if name in current and "source_sha256" in choice.model_fields_set
+        }
+
+    matched = {}
+    warnings = []
+    changed = False
+    for name, choice in saved.items():
+        expected = choice.source_sha256
+        if expected is None:
+            expected = old.get(name, "")
+        if expected and expected == current.get(name):
+            matched[name] = choice
+            continue
+        if choice.source_sha256 is None:
+            choice.source_sha256 = expected
+            changed = True
+        reason = "файла нет" if name not in current else (
+            "содержимое изменилось" if expected else "не удалось подтвердить исходный файл"
+        )
+        warnings.append(f"правка описи не применена, {reason}: {name}")
+    if changed:
+        save_overrides(path, saved)
+    return matched, warnings
 
 
 def whole_type(path: str) -> DocType:

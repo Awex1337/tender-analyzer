@@ -85,6 +85,8 @@ class Inventory(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     #: Версия правил классификации; 0 — опись, собранная до введения версий.
     rules_version: int = 0
+    #: Исходники до распаковки и конвертации. У старых описей список неизвестен.
+    raw_hashes: dict[str, str] | None = None
 
 
 def sha256_file(path: Path) -> str:

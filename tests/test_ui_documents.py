@@ -386,3 +386,12 @@ def test_choices_can_be_forgotten(tender_dir: Path) -> None:
     status = latest_status(SLUG)
     assert status is not None and status.check_only
     assert at.button(key="files-include").disabled
+
+
+def test_open_old_inventory_warns_without_rebuilding(tender_dir: Path) -> None:
+    path = work_dir(SLUG) / "inventory.json"
+    before = path.read_bytes()
+    at = open_documents()
+    assert "другой версии" in html_text(at)
+    assert path.read_bytes() == before
+    assert latest_status(SLUG) is None

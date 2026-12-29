@@ -16,8 +16,9 @@ from typing import Any
 import streamlit as st
 
 from tender.composition import Composition, FileCheck, check_composition
-from tender.config import gold_dir, work_dir
+from tender.config import data_dir, gold_dir, work_dir
 from tender.extract.run import is_supported
+from tender.ingest.pipeline import UNVERIFIED, inventory_warning
 from tender.ingest.inventory import DocType, Inventory, load_inventory, save_inventory
 from tender.ingest.overrides import (
     OVERRIDES_NAME,
@@ -25,6 +26,7 @@ from tender.ingest.overrides import (
     apply_overrides,
     load_overrides,
     save_overrides,
+    source_hashes,
     whole_type,
 )
 from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search, section_label
@@ -112,14 +114,31 @@ def _save_choices(slug: str, changed: dict[str, DocOverride]) -> None:
     """Записать правки файлов и применить их к описи."""
     work = work_dir(slug)
     remember_used(slug)
-    save_overrides(work / OVERRIDES_NAME, load_overrides(work / OVERRIDES_NAME) | changed)
     inv = load_inventory(work / _INVENTORY_NAME)
+    hashes = source_hashes(inv.documents)
+    for path, choice in changed.items():
+        choice.source_sha256 = hashes[path]
+    save_overrides(work / OVERRIDES_NAME, load_overrides(work / OVERRIDES_NAME) | changed)
+    inv.warnings = [
+        w for w in inv.warnings
+        if not (w.startswith("правка описи не применена") and w.partition(": ")[2] in changed)
+    ]
     save_inventory(apply_overrides(inv, changed), work / _INVENTORY_NAME)
+
+
+def _current_choices(slug: str, inv: Inventory) -> dict[str, DocOverride]:
+    """Не наследовать тип заменённого файла при новой отметке «Учитывать»."""
+    hashes = source_hashes(inv.documents)
+    choices = load_overrides(work_dir(slug) / OVERRIDES_NAME)
+    return {
+        path: choice for path, choice in choices.items()
+        if choice.source_sha256 is None or choice.source_sha256 == hashes.get(path)
+    }
 
 
 def _override(slug: str, path: str, change: Callable[[DocOverride | None], DocOverride]) -> None:
     """Записать правку одного файла и применить её к описи."""
-    old = load_overrides(work_dir(slug) / OVERRIDES_NAME).get(path)
+    old = _current_choices(slug, load_inventory(work_dir(slug) / _INVENTORY_NAME)).get(path)
     _save_choices(slug, {path: change(old)})
 
 
@@ -172,9 +191,10 @@ def include_all(slug: str) -> None:
     Тип файла остаётся, если такой файл читается; иначе он читается целиком.
     """
     work = work_dir(slug)
-    overrides = load_overrides(work / OVERRIDES_NAME)
+    inv = load_inventory(work / _INVENTORY_NAME)
+    overrides = _current_choices(slug, inv)
     changed = {}
-    for item in check_composition(load_inventory(work / _INVENTORY_NAME)).files:
+    for item in check_composition(inv).files:
         if not _can_include(item):
             continue
         ext = PurePosixPath(item.path).suffix.lower()
@@ -702,6 +722,14 @@ def render(slug: str | None) -> None:
         if not active:
             st.info("Состав ещё не проверен.")
     else:
+        if not active:
+            warning = inventory_warning(inv, data_dir() / "tenders" / slug / "raw")
+            if warning:
+                action = "" if warning == UNVERIFIED else " Чтобы обновить опись и перечень, запустите обработку."
+                note_box(warning, action.strip())
+        for warning in inv.warnings:
+            if warning.startswith("правка описи не применена"):
+                note_box("Проверьте ручной выбор документов", warning)
         found = check_composition(inv)
         if not found.has_tech_part:
             note_box("Не найдена техническая часть", "Перечень может получиться неполным.")

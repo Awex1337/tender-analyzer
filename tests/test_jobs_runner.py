@@ -131,3 +131,39 @@ def test_run_job_warns_once_when_llm_unavailable(
     assert status.state == "done"
     assert status.warnings.count("модель недоступна, обработка идёт без неё") == 1
     capsys.readouterr()
+
+
+def test_repeat_job_rebuilds_old_inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tender.ingest.classify import RULES_VERSION
+    from tender.ingest.inventory import load_inventory, save_inventory
+
+    use_tmp_data(tmp_path, monkeypatch)
+    make_tender_doc(tmp_path / "tenders" / "t" / "raw")
+    path = tmp_path / "work" / "t" / "inventory.json"
+    for attempt in range(2):
+        job = submit("t", no_llm=True, no_ocr=True)
+        assert run_job(job.id, forbidden_factory, forbidden_factory).state == "done"
+        inv = load_inventory(path)
+        assert inv.rules_version == RULES_VERSION and inv.documents
+        if attempt == 0:
+            inv.rules_version = 15
+            inv.documents.clear()
+            save_inventory(inv, path)
+
+
+def test_extract_only_warns_without_rebuilding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tender.ingest.inventory import save_inventory
+
+    use_tmp_data(tmp_path, monkeypatch)
+    raw = tmp_path / "tenders" / "t" / "raw"
+    make_tender_doc(raw)
+    work = tmp_path / "work" / "t"
+    inv = runner.build_inventory(raw, work, "t")
+    inv.rules_version = 17
+    path = work / "inventory.json"
+    save_inventory(inv, path)
+    before = path.read_bytes()
+    job = submit("t", ["extract"], no_llm=True, no_ocr=True)
+    status = run_job(job.id, forbidden_factory, forbidden_factory)
+    assert status.state == "done" and any("другой версии" in w for w in status.warnings)
+    assert path.read_bytes() == before

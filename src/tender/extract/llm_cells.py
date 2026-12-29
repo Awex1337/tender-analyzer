@@ -90,6 +90,8 @@ _PARAMETER = re.compile(
     r"(?:\s+(?:нетто|брутто|изделия|упаковки|рулона))?$|\b[lvhbd]$", re.I
 )
 _QTY_LABEL = re.compile(r"\b(?:количество|кол[.-]?во)\s*[:=–—-]?$", re.I)
+# Числовой типоразмер после буквенного обозначения в составе названия.
+_SIZE_CODE = re.compile(r"\S\s+(?!(?i:от)\s)(?:[A-ZА-ЯЁ]{2,}|[А-ЯЁ][а-яё])\s+\d+(?:[.,]\d+)?$")
 
 
 def _cell_unit(raw: str | None) -> str | None:
@@ -127,13 +129,15 @@ def _description(fragment: str, amount: re.Match[str]) -> str | None:
     label = _QTY_LABEL.search(prefix)
     if label:
         return prefix[:label.start()].rstrip(" ,")
-    # Тире после отдельного числа может быть знаком диапазона. Цифры,
-    # входящие в марку или сечение (М12, 3х4), такого признака не дают.
+    # Само по себе тире между числами не отличает количество от конца
+    # диапазона. У типоразмера есть обозначение, за ним отдельно считают изделия.
+    title = prefix.rstrip(" ,:=–—-")
     if re.search(r"(?:^|[\s=:,])\d+(?:[.,]\d+)?\s*[-–—,]$", prefix):
-        return None
+        if not (_SIZE_CODE.search(title) and _cell_unit(amount["unit"]) == "шт"
+                and re.search(r"\s[-–—]$", prefix)):
+            return None
     if re.search(r"(?:[+*/×÷−]|\b(?:или|до|по|х|x))$", prefix, re.I):
         return None
-    title = prefix.rstrip(" ,:=–—-")
     parameter = _PARAMETER.search(title)
     if parameter and (parameter.start() > 0 or _cell_unit(amount["unit"]) != "шт"):
         return None
@@ -155,20 +159,29 @@ def _source_quantities(text: str) -> dict[str, re.Match[str] | None]:
         title = _description(fragment, amount)
         if not title:
             continue
-        # Предыдущее число с единицей допустимо только как явная
-        # характеристика изделия, например «объёмом 40 л — 2 шт».
+        # У характеристики может не быть подписи. Тогда требуется
+        # отдельное указание количества изделий после неё.
         titles = [title]
         for earlier in measures[:-1]:
-            before = fragment[:earlier.start()].rstrip(" :=–—-")
+            prefix = fragment[:earlier.start()]
+            before = prefix.rstrip().rstrip(":=–—-").rstrip()
             parameter = _PARAMETER.search(before)
+            ends_title = len(measures) == 2 and title == fragment[:earlier.end()]
             if not parameter:
-                break
+                separator = fragment[earlier.end():amount.start()].strip()
+                if not (
+                    ends_title and before and prefix[-1].isspace() and before == prefix.rstrip()
+                    and _cell_unit(earlier["unit"]) not in {"шт", "компл"}
+                    and _cell_unit(amount["unit"]) == "шт"
+                    and (separator in {"—", "–", "-"} or _QTY_LABEL.fullmatch(separator))
+                ):
+                    break
             # «Длина 1 м – 2 м» может быть диапазоном.
             if (_cell_unit(earlier["unit"]) == _cell_unit(amount["unit"])
                     and not _QTY_LABEL.search(fragment[:amount.start()].rstrip())):
                 break
-            if len(measures) == 2 and title == fragment[:earlier.end()]:
-                titles.append(before[:parameter.start()].rstrip(" ,"))
+            if ends_title:
+                titles.append((before[:parameter.start()] if parameter else before).rstrip(" ,"))
         else:
             complete = amount.end() == len(fragment) and not _PER_ITEM.search(fragment)
             for candidate in titles:

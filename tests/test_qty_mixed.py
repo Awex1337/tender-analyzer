@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import openpyxl
 import pytest
 
 from tender.assemble.cleanup import clean_positions
 from tender.assemble.merge import build_positions, merge_documents, sum_within
 from tender.assemble.nodes import apply_nodes
+from tender.assemble.pipeline import run_assemble
+from tender.export.result_xlsx import export_result_xlsx
 from tender.extract.pdf_spec import TableContext, table_positions
 from tender.extract.vor_formula import fix_unit
 from tender.pdf.table import RawTable
 from tender.review import check_reasons, needs_check
-from tender.schema import QTY_MIXED, Category, Position, PositionList, SourceRef
+from tender.schema import (
+    QTY_MIXED, QTY_UNVERIFIED, Category, Position, PositionList, SourceRef,
+    load_positions, save_positions,
+)
 
 
 def _position(row: int, quantity: float | None, mixed: bool = False, **fields: Any) -> Position:
@@ -211,3 +218,132 @@ def test_unverified_fallback_uses_whole_independent_group() -> None:
     assert position.flags == ["qty_unverified"]
     assert position.quantity_by_source == {"Другая.xlsx": "17 м"}
     assert "12" in position.note
+
+
+def _assembled_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[Position]
+) -> Position:
+    """Проверить одну собранную позицию в JSON и на обоих листах выгрузки."""
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path))
+    wd = tmp_path / "work" / "t"
+    save_positions(wd / "positions.json", PositionList(tender="t", origin="pipeline", positions=rows))
+    run_assemble("t")
+    position, = load_positions(wd / "result.json").positions
+    assert {(s.file, s.row) for s in position.sources} == {
+        (p.sources[0].file, p.sources[0].row) for p in rows
+    }
+    path = export_result_xlsx([position], [], [], wd / "result.xlsx")
+    book = openpyxl.load_workbook(path, data_only=True)
+    try:
+        material, = [row for row in book["Мат"].values if isinstance(row[0], int)]
+        check, = list(book["Проверка"].values)[1:]
+        assert material[2:4] == check[1:3] == (position.unit, position.quantity)
+        assert material[5] == position.note
+        assert "количество модели не подтверждено" in check[3]
+        if QTY_MIXED in position.flags:
+            assert "в ячейке несколько количеств" in check[3]
+        if "units_differ" in position.flags:
+            assert "разные единицы" in check[3]
+        for value in position.quantity_by_source.values():
+            assert value in check[4]
+    finally:
+        book.close()
+    return position
+
+
+def _incomplete_vor() -> list[Position]:
+    unknown = _position(2, None, sheet="Л")
+    unknown.flags.append(QTY_UNVERIFIED)
+    return [_position(1, 12, sheet="Л"), unknown]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(("value", "unit", "metres"), [(7, "кг", None), (0.017, "км", 17), (17, "м", 17)])
+def test_fallback_units_in_result_and_excel(tmp_path, monkeypatch, reverse, value, unit, metres):
+    """При равном приоритете полная главная ведомость сохраняет свою исходную пару."""
+    first = _incomplete_vor()
+    second = [_position(1, value, unit=unit, sheet="Л", file="Другая.xlsx")]
+    position = _assembled_export(tmp_path, monkeypatch, second + first if reverse else first + second)
+    assert (position.quantity, position.unit) == ((value, unit) if reverse else (metres, "м"))
+    assert position.quantity_by_source == {"Другая.xlsx": f"{value:g} {unit}"}
+    assert ("units_differ" in position.flags) == (unit == "кг")
+    assert QTY_UNVERIFIED in position.flags
+    assert "12" in position.note
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_incomplete_donor_in_result_and_excel(tmp_path, monkeypatch, reverse, mixed):
+    first = _incomplete_vor()
+    if mixed:
+        # У скана ниже приоритет, поэтому он остаётся резервным в обоих порядках.
+        second = [_position(1, 7), _position(2, None, mixed=True)]
+        for row in second:
+            row.sources[0].ocr = True
+    else:
+        second = [_position(i, q, file="Другая.xlsx", sheet="Л") for i, q in enumerate([7, None], 1)]
+    position = _assembled_export(tmp_path, monkeypatch, second + first if reverse else first + second)
+    assert position.quantity is None
+    assert position.quantity_by_source == {}
+    assert QTY_UNVERIFIED in position.flags
+    assert (QTY_MIXED in position.flags) == mixed
+    assert "summed" not in position.flags
+    assert "12" in position.note and "7" in position.note
+    assert ("30 / 100" if mixed else "пропуск количества") in position.note
+    assert QTY_UNVERIFIED not in second[1].flags
+
+
+def test_missing_quantity_is_not_a_rejected_model_number():
+    rows = [_position(1, 7, sheet="Л"), _position(2, None, sheet="Л")]
+    position, = build_positions(sum_within(rows, {})[0])
+    assert position.quantity is None
+    assert QTY_UNVERIFIED not in position.flags and QTY_MIXED not in position.flags
+    assert "пропуск количества" in position.note
+    assert "7" in position.note
+
+
+def test_partial_and_incompatible_groups_do_not_hide_complete_group():
+    rows = [
+        *_incomplete_vor(),
+        _position(1, 7, file="Масса.xlsx", sheet="Л", unit="кг"),
+        _position(1, 9, file="Неполная.xlsx", sheet="Л"),
+        _position(2, None, file="Неполная.xlsx", sheet="Л"),
+        _position(1, 11, file="Полная.xlsx", sheet="Л"),
+        _position(2, 6, file="Полная.xlsx", sheet="Л"),
+    ]
+    item, = merge_documents(sum_within(rows, {}))
+    position, = build_positions(item)
+    assert (position.quantity, position.unit) == (17, "м")
+    assert position.quantity_by_source == {"Масса.xlsx": "7 кг", "Полная.xlsx": "17 м"}
+    assert len(position.sources) == len(rows)
+    assert "units_differ" in position.flags
+
+
+def test_independent_specification_keeps_known_rows():
+    rows = [_position(1, 7), _position(2, None, mixed=True), _position(3, 11)]
+    item, = sum_within(rows, {})
+    positions = build_positions(item)
+    assert [p.quantity for p in positions] == [7, None, 11]
+    assert [p.flags for p in positions] == [[], [QTY_MIXED], []]
+
+
+@pytest.mark.parametrize(
+    ("main_unit", "other_unit", "value", "expected"),
+    [
+        ("кг", "т", 0.025, (25, "кг")),
+        ("км", "м", 17, (17, "м")),
+        ("м", "м", 0, (0, "м")),
+        ("м", None, 9, (None, "м")),
+        ("шт", "компл", 4, (None, "шт")),
+    ],
+)
+def test_fallback_accepts_only_known_unit_pairs(main_unit, other_unit, value, expected):
+    rows = _incomplete_vor()
+    for row in rows:
+        row.unit = main_unit
+    rows.append(_position(1, value, file="Другая.xlsx", sheet="Л", unit=other_unit))
+    item, = merge_documents(sum_within(rows, {}))
+    position, = build_positions(item)
+    assert (position.quantity, position.unit) == expected
+    assert QTY_UNVERIFIED in position.flags
+    assert ("units_differ" in position.flags) == (expected[0] is None)

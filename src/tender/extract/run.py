@@ -39,7 +39,7 @@ from tender.extract.vor_xlsx import extract as extract_vor
 from tender.leftovers import LEFTOVERS_NAME
 from tender.ingest.formats import unreadable_text
 from tender.ingest.sections import ESTIMATE_KEY
-from tender.ingest.inventory import DocType, Inventory, load_inventory
+from tender.ingest.inventory import DocType, Inventory, copies_match, load_inventory
 from tender.ingest.textinfo import extract_head
 from tender.normalize import norm_text
 from tender.schema import Position, PositionList, SourceRef, save_positions
@@ -410,6 +410,8 @@ def run_extract(
         raise NoInventoryError(str(inventory_path))
 
     inventory: Inventory = load_inventory(inventory_path)
+    if inventory.raw_hashes is not None and not copies_match(inventory, wd):
+        raise ValueError("Рабочие копии не совпадают с описью. Повторите подготовку пакета.")
     check_ready(wd)
     if only is not None:
         validate_only(wd, inventory, only)

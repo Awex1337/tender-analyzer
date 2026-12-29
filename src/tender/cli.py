@@ -152,7 +152,7 @@ def _run_extract(args: argparse.Namespace) -> int:
     inventory = load_inventory(wd / "inventory.json")
     if args.only is not None:
         validate_only(wd, inventory, args.only)
-    warning = inventory_warning(inventory, data_dir() / "tenders" / slug / "raw")
+    warning = inventory_warning(inventory, data_dir() / "tenders" / slug / "raw", wd)
     if inventory.rules_version != RULES_VERSION:
         print(
             "Предупреждение: опись собрана старыми правилами, "

@@ -395,3 +395,39 @@ def test_open_old_inventory_warns_without_rebuilding(tender_dir: Path) -> None:
     assert "другой версии" in html_text(at)
     assert path.read_bytes() == before
     assert latest_status(SLUG) is None
+
+
+@pytest.mark.parametrize("action", ["include", "exclude", "type", "section", "whole", "checked"])
+def test_stale_document_choice(tender_dir: Path, action: str) -> None:
+    if action == "exclude":
+        set_type(SLUG, "а.docx", DocType.TECH_PART)
+    at = open_documents()
+    work = work_dir(SLUG)
+    path = work / "inventory.json"
+    inv = load_inventory(path)
+    inv.documents[0].sha256 = "replacement"
+    save_inventory(inv, path)
+    choices = work / "inventory.overrides.json"
+    before = choices.read_bytes() if choices.exists() else None
+    if action in ("include", "exclude"):
+        at.checkbox[0].set_value(action == "include").run()
+    elif action in ("whole", "checked"):
+        key = "doubt-read-0" if action == "whole" else "doubt-checked-0"
+        at.button(key=key).click().run()
+    else:
+        type_boxes(at)[0].set_value("heating" if action == "section" else DocType.TECH_PART).run()
+    assert not at.exception
+    assert (choices.read_bytes() if choices.exists() else None) == before
+    assert load_inventory(path) == inv
+    assert any("обновите страницу" in message.value.lower() for message in at.error)
+
+
+def test_check_can_resume_pending_publication(tender_dir: Path) -> None:
+    work = work_dir(SLUG)
+    (work / ".ingest-pending").mkdir()
+    at = open_documents()
+    assert any("описи не завершено" in e.value for e in at.error)
+    at.button(key="check-start").click().run()
+    assert not at.exception
+    assert latest_status(SLUG).check_only
+    assert not (work / "used_documents.json").exists()

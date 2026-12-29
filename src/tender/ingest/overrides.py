@@ -36,7 +36,8 @@ class DocOverride(BaseModel):
     relevant: bool | None = None
     section: str | None = None
     checked: bool = False
-    # None — прежний формат, пустая строка — исходный файл установить не удалось.
+    # Отсутствие и null равнозначны: нужен хеш из прежней описи.
+    # Пустая строка означает, что привязку уже пытались установить без успеха.
     source_sha256: str | None = None
 
 
@@ -59,13 +60,6 @@ def matching_overrides(
         inv = load_inventory(previous)
         if inv.tender == slug:
             old = source_hashes(inv.documents)
-    elif saved and not (work / "files").exists() and not (work / "result.json").exists():
-        # До первой сборки возможен явный выбор. Старый JSON без привязки
-        # и без прежней описи не подтверждает тождество документов.
-        old = {
-            name: current[name] for name, choice in saved.items()
-            if name in current and "source_sha256" in choice.model_fields_set
-        }
 
     matched = {}
     warnings = []

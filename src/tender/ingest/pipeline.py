@@ -21,15 +21,18 @@ from tender.ingest.convert import ConversionResult, convert_all
 from tender.ingest.dedup import USE_FULL, USE_JOBS, USE_SECTION, mark_answer_books, mark_duplicates
 from tender.ingest.formats import unreadable_text
 from tender.ingest.inventory import (
+    INGEST_PENDING,
     DocType,
     DocumentRecord,
     Inventory,
+    copies_match,
     load_inventory,
     save_inventory,
     sha256_file,
 )
 from tender.ingest.names import is_service_path
 from tender.ingest.overrides import (
+    OVERRIDES_NAME,
     apply_overrides,
     chosen_paths,
     matching_overrides,
@@ -40,6 +43,7 @@ from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
 from tender.sites import path_sites
+from tender.storage_lock import storage_lock
 from tender.ingest.unpack import (
     ARCHIVE_EXTS,
     is_office_temp,
@@ -287,7 +291,7 @@ def _raw_hashes(raw: Path) -> dict[str, str]:
     return hashes
 
 
-def inventory_warning(inv: Inventory, raw: Path) -> str | None:
+def inventory_warning(inv: Inventory, raw: Path, work: Path) -> str | None:
     """Проверка без записи и без запуска извлечения."""
     try:
         hashes = _raw_hashes(raw)
@@ -301,7 +305,49 @@ def inventory_warning(inv: Inventory, raw: Path) -> str | None:
         return "В описи нет списка исходных файлов для проверки."
     if hashes != inv.raw_hashes:
         return "Состав или содержимое исходных файлов изменились."
+    if not copies_match(inv, work):
+        return "Рабочие копии не совпадают с описью."
     return None
+
+
+def _recover_inventory(work: Path) -> None:
+    """Под storage_lock. Каждый шаг повторяем даже после остановки процесса."""
+    pending = work / INGEST_PENDING
+    if not pending.exists():
+        return
+    staged = pending / _FILES_DIRNAME
+    current = work / _FILES_DIRNAME
+    backup = pending / "previous"
+    expected = (pending / "ready").read_text(encoding="ascii")
+    # До атомарной замены JSON прежняя опись остаётся на месте. После замены
+    # подготовленного JSON уже нет, даже если replace не успел вернуть управление.
+    if (pending / _INVENTORY_NAME).exists():
+        if not staged.exists():
+            current.rename(staged)
+        if backup.exists():
+            backup.rename(current)
+    elif not current.is_dir() or sha256_file(work / _INVENTORY_NAME) != expected:
+        raise ValueError("Нельзя подтвердить запись описи. Сохраните папку .ingest-pending для восстановления.")
+
+    # Сначала снимаем признак незавершённой записи одним переименованием.
+    # Только теперь очистка временной папки безопасна.
+    with TemporaryDirectory(dir=work, prefix=".ingest-done-") as folder:
+        pending.rename(Path(folder) / "finished")
+
+
+def _publish_inventory(work: Path, stage: Path) -> None:
+    """Резерв не принадлежит TemporaryDirectory до завершения публикации или отката."""
+    pending = work / INGEST_PENDING
+    current = work / _FILES_DIRNAME
+    (stage / "ready").write_text(sha256_file(stage / _INVENTORY_NAME), encoding="ascii")
+    stage.rename(pending)
+    try:
+        if current.exists():
+            current.rename(pending / "previous")
+        (pending / _FILES_DIRNAME).rename(current)
+        (pending / _INVENTORY_NAME).replace(work / _INVENTORY_NAME)
+    finally:
+        _recover_inventory(work)
 
 
 def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False) -> Inventory:
@@ -328,9 +374,13 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     work = Path(work_dir)
     inv_path = work / _INVENTORY_NAME
 
+    if (work / INGEST_PENDING).exists():
+        with storage_lock():
+            _recover_inventory(work)
+
     if keep and inv_path.is_file():
         existing = load_inventory(inv_path)
-        warning = inventory_warning(existing, raw)
+        warning = inventory_warning(existing, raw, work)
         if warning == UNVERIFIED:
             raise UnverifiedInventory(UNVERIFIED)
         if not warning and existing.tender == slug:
@@ -346,7 +396,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     work.mkdir(parents=True, exist_ok=True)
     (work / _LOGS_DIRNAME).mkdir(exist_ok=True)
     with TemporaryDirectory(dir=work, prefix=".ingest-") as folder:
-        stage = Path(folder)
+        stage = Path(folder) / "next"
         files = stage / _FILES_DIRNAME
         try:
             shutil.copytree(raw, files)
@@ -355,33 +405,24 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
             if inv_path.is_file():
                 raise UnverifiedInventory(f"{UNVERIFIED} {error}") from error
             raise
-        if not hashes and inv_path.is_file() and load_inventory(inv_path).documents:
-            raise UnverifiedInventory(UNVERIFIED)
-        inv = _scan_inventory(files, work, slug)
-        inv.raw_hashes = hashes
-        save_inventory(inv, stage / _INVENTORY_NAME)
-
-        # До успешного чтения и записи прежняя опись и её файлы остаются вместе.
-        current = work / _FILES_DIRNAME
-        backup = stage / "previous"
-        if current.exists():
-            current.rename(backup)
-        try:
-            files.rename(current)
-            (stage / _INVENTORY_NAME).replace(inv_path)
-        except BaseException:
-            if not files.exists():
-                current.rename(files)
-            if backup.exists():
-                backup.rename(current)
-            raise
+        records, heads, found = _scan_inventory(files)
+        with storage_lock():
+            _recover_inventory(work)
+            current = work / _FILES_DIRNAME
+            if not hashes and (
+                (inv_path.is_file() and load_inventory(inv_path).documents)
+                or (current.is_dir() and any(current.iterdir()))
+                or any((work / name).is_file() for name in (OVERRIDES_NAME, "result.json", "edits.json"))
+            ):
+                raise UnverifiedInventory(UNVERIFIED)
+            inv = _finish_inventory(work, slug, records, heads, found)
+            inv.raw_hashes = hashes
+            save_inventory(inv, stage / _INVENTORY_NAME)
+            _publish_inventory(work, stage)
         return inv
 
 
-def _scan_inventory(files: Path, work: Path, slug: str) -> Inventory:
-    # Импорт внутри функции: пакет ingest не должен зависеть от extract при загрузке.
-    from tender.extract.run import is_supported
-
+def _scan_inventory(files: Path) -> tuple[list[DocumentRecord], dict[str, str], bool]:
     remove_office_temp(files)
     arch_warn = unpack_all(files)
     conversions = convert_all(files)
@@ -393,6 +434,15 @@ def _scan_inventory(files: Path, work: Path, slug: str) -> Inventory:
     _classify_records(records, heads)
     _find_hidden_specs(records, files, table_pages)
     _mark_jobs_only(records, table_pages)
+    return records, heads, found
+
+
+def _finish_inventory(
+    work: Path, slug: str, records: list[DocumentRecord], heads: dict[str, str], found: bool
+) -> Inventory:
+    # Читать ручной выбор и публиковать опись под одной блокировкой с интерфейсом.
+    from tender.extract.run import is_supported
+
     overrides, warnings = matching_overrides(work, records, slug)
     chosen = chosen_paths(overrides)
 

@@ -87,7 +87,7 @@ def run_job(
             elif step == "extract":
                 if not rebuilt:
                     inv = load_inventory(work_dir(job.slug) / "inventory.json")
-                    warning = inventory_warning(inv, _raw_dir(job.slug))
+                    warning = inventory_warning(inv, _raw_dir(job.slug), work_dir(job.slug))
                     if warning:
                         status.warnings.append(warning)
                         _say(warning)

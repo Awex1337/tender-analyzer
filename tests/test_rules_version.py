@@ -246,3 +246,25 @@ def test_unreadable_source_is_not_a_removed_file(package, monkeypatch) -> None:
     with pytest.raises(FileNotFoundError, match="актуальность"):
         _ensure_inventory("demo")
     assert load_inventory(work / "inventory.json") == first
+
+
+@pytest.mark.parametrize("action", ["neighbor", "restore", "null"])
+def test_no_hash_is_not_explicit_consent(package, action):
+    from tender.tender_files import remove_document, restore_document
+
+    raw, work = package
+    path = work / OVERRIDES_NAME
+    path.write_text('{"a.txt":{"relevant":false}}')
+    if action == "neighbor":
+        choices = load_overrides(path)
+        choices["b.txt"] = DocOverride(relevant=True)
+        save_overrides(path, choices)
+    elif action == "restore":
+        restore_document("demo", remove_document("demo", "a.txt"))
+    else:
+        path.write_text('{"a.txt":{"relevant":false,"source_sha256":null}}')
+    (raw / "a.txt").write_bytes(b"def")
+    inv = build_inventory(raw, work, "demo")
+    assert not inv.documents[0].checked
+    assert any("не удалось подтвердить" in w and "a.txt" in w for w in inv.warnings)
+    assert load_overrides(path)["a.txt"].relevant is False

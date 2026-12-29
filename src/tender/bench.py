@@ -411,6 +411,8 @@ def _ensure_inventory(slug: str) -> None:
     """Использовать только проверенную опись. При ошибке не начинать извлечение."""
     raw = data_dir() / "tenders" / slug / "raw"
     inv = build_inventory(raw, work_dir(slug), slug, keep=True)
+    if not inv.raw_hashes or not inv.documents:
+        raise ValueError("Нет исходных документов для замера.")
     for warning in inv.warnings:
         if warning.startswith("правка описи не применена"):
             print(warning)

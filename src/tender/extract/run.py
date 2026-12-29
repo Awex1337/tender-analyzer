@@ -44,6 +44,7 @@ from tender.ingest.textinfo import extract_head
 from tender.normalize import norm_text
 from tender.schema import Position, PositionList, SourceRef, save_positions
 from tender.sites import assign_sites
+from tender.storage_lock import inventory_lock
 
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.llm.client import LLMClient
@@ -403,14 +404,24 @@ def run_extract(
     Raises:
         NoInventoryError: В рабочем каталоге нет ``inventory.json``.
     """
-    started = time.monotonic()
     wd = work_dir(slug)
-    inventory_path = wd / INVENTORY_NAME
-    if not inventory_path.exists():
-        raise NoInventoryError(str(inventory_path))
+    if not (wd / INVENTORY_NAME).is_file():
+        raise NoInventoryError(str(wd / INVENTORY_NAME))
+    with inventory_lock(wd):
+        return _extract_locked(slug, wd, llm, only, ocr, on_progress)
 
-    inventory: Inventory = load_inventory(inventory_path)
-    if inventory.raw_hashes is not None and not copies_match(inventory, wd):
+
+def _extract_locked(
+    slug: str,
+    wd: Path,
+    llm: LLMClient | None,
+    only: str | None,
+    ocr: Any,
+    on_progress: Callable[[int, int, str], None] | None,
+) -> ExtractSummary:
+    started = time.monotonic()
+    inventory = load_inventory(wd / INVENTORY_NAME)
+    if not copies_match(inventory, wd):
         raise ValueError("Рабочие копии не совпадают с описью. Повторите подготовку пакета.")
     check_ready(wd)
     if only is not None:

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import openpyxl
 import pytest
+from record_helpers import bind_files
 from docx import Document
 
 from tender.extract.base import ExtractResult
@@ -123,6 +124,7 @@ def _make_work(tmp_path: Path) -> Path:
     wd = _work_dir(tmp_path)
     _write_vor(wd / "files" / "ВОР" / "ВОР 1.xlsx")
     _write_docx(wd / "files" / "ТЧЗД.docx")
+    (wd / "files" / "Прочее.txt").write_text("Справка")
     inventory = Inventory(
         tender=SLUG,
         created_at=datetime(2024, 1, 1, 12, 0, 0),
@@ -132,6 +134,7 @@ def _make_work(tmp_path: Path) -> Path:
             _record("Прочее.txt", ".txt", DocType.UNKNOWN, False),
         ],
     )
+    bind_files(wd, inventory.documents)
     save_inventory(inventory, wd / "inventory.json")
     return wd
 

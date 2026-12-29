@@ -43,7 +43,7 @@ from tender.ingest.sections import ESTIMATE_KEY, SECTIONS, Search
 from tender.ingest.textinfo import extract_head
 from tender.pdf.spec_pages import find_spec_pages
 from tender.sites import path_sites
-from tender.storage_lock import storage_lock
+from tender.storage_lock import inventory_lock, storage_lock
 from tender.ingest.unpack import (
     ARCHIVE_EXTS,
     is_office_temp,
@@ -311,7 +311,7 @@ def inventory_warning(inv: Inventory, raw: Path, work: Path) -> str | None:
 
 
 def _recover_inventory(work: Path) -> None:
-    """Под storage_lock. Каждый шаг повторяем даже после остановки процесса."""
+    """Под storage_lock и inventory_lock. Каждый шаг повторяем даже после остановки процесса."""
     pending = work / INGEST_PENDING
     if not pending.exists():
         return
@@ -375,7 +375,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
     inv_path = work / _INVENTORY_NAME
 
     if (work / INGEST_PENDING).exists():
-        with storage_lock():
+        with storage_lock(), inventory_lock(work):
             _recover_inventory(work)
 
     if keep and inv_path.is_file():
@@ -406,7 +406,7 @@ def build_inventory(raw_dir: Path, work_dir: Path, slug: str, keep: bool = False
                 raise UnverifiedInventory(f"{UNVERIFIED} {error}") from error
             raise
         records, heads, found = _scan_inventory(files)
-        with storage_lock():
+        with storage_lock(), inventory_lock(work):
             _recover_inventory(work)
             current = work / _FILES_DIRNAME
             if not hashes and (

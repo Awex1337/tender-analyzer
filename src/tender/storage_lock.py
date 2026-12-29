@@ -59,3 +59,21 @@ def processing_lock(slug: str) -> Iterator[int | None]:
             yield fd
     finally:
         os.close(fd)
+
+
+@contextmanager
+def inventory_lock(work: Path) -> Iterator[None]:
+    """Исключить смену рабочих копий во время извлечения и записи его результатов.
+
+    Блокируем work/<slug>, а не папку исходников, которую уже держит воркер.
+    Не ждём освобождения даже при вызове из-под общей блокировки хранилища.
+    """
+    fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Комплект документов занят. Дождитесь окончания операции и повторите.") from error
+        yield
+    finally:
+        os.close(fd)

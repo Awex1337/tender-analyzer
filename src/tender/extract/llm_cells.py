@@ -18,7 +18,7 @@ from rapidfuzz import fuzz
 from tender.llm.client import LLMClient, LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.llm.prompts import load_prompt
 from tender.normalize import norm_text
-from tender.schema import Category, Position, SourceRef
+from tender.schema import QTY_UNVERIFIED, Category, Position, SourceRef
 
 from .base import HardCell
 from .vor_formula import fix_unit
@@ -68,66 +68,133 @@ _QTY_UNITS = (
     r"штук(?:а|и)?|шт\.?|комплект(?:а|ов)?|компл\.?|"
     r"км|кг|тн|т|м|л|ед\.?)"
 )
-_AFTER_NAME_QTY = re.compile(
-    r"^(?:[\s,=:–—]|-(?=\s))*"
-    r"(?:(?:количество|кол[.-]?во)\s*[:=–—-]?\s*)?"
-    r"(?P<quantity>\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)"
-    r"\s*(?P<unit>" + _QTY_UNITS + r")(?![\w²³])",
-    re.IGNORECASE,
+# Сначала выделяем числа и границы в документе. Поля ответа модели
+# участвуют только в сравнении с уже выделенной позицией.
+_MEASURE = re.compile(
+    r"(?<![\w.])(?<!\d,)(?P<quantity>\d+(?:[^\S\n]\d{3})*(?:[.,]\d+)?)"
+    r"\s*(?P<unit>" + _QTY_UNITS + r")(?!\w)", re.I
+)
+_LIST_NUMBER = re.compile(r"^\s*(?:\d+[.)]|\(\d+\))\s*(?=[^\W\d])")
+_BREAK = re.compile(r"[;,\n]\s*(?=(?:\d+[.)]|\(\d+\))?\s*[^\W\d])")
+_CONTINUATION = re.compile(
+    r"^(?:или|либо|до|на|по|всего|итого|суммарно|количество|кол[.-]?во)\b", re.I
 )
 _PER_ITEM = re.compile(
-    r"\b(?:на\s+(?:один|одну|1|единицу|комплект|штуку|шт\b)|"
-    r"по\s+\d|удельн\w*|на\s+компл\w*)", re.IGNORECASE
+    r"\b(?:на\s+(?:один|одну|1\b|единицу|компл\w*|штуку|шт\b)|"
+    r"по\s+\d|удельн\w*)", re.I
 )
+_PARAMETER = re.compile(
+    r"\b(?:объ[её]м|[её]мкост|вместимост|масс|вес|длин|ширин|высот|глубин|"
+    r"толщин|диаметр|радиус|размер|площад|сечени|мощност|напряжени|"
+    r"грузоподъ[её]мност|производительност|расход)\w*\.?"
+    r"(?:\s+(?:нетто|брутто|изделия|упаковки|рулона))?$|\b[lvhbd]$", re.I
+)
+_QTY_LABEL = re.compile(r"\b(?:количество|кол[.-]?во)\s*[:=–—-]?$", re.I)
 
 
-def _literal_name(name: str) -> str:
-    """Экранировать название, разрешив переносы и разные пробелы."""
-    return r"\s+".join(re.escape(word) for word in name.split())
+def _cell_unit(raw: str | None) -> str | None:
+    """Применить одни и те же варианты написания к документу и ответу."""
+    word = (raw or "").lower().strip().rstrip(".")
+    if word in {"комплект", "комплекта", "комплектов"}:
+        return "компл"
+    if word in {"штук", "штука", "штуки"}:
+        return "шт"
+    return fix_unit(raw)
 
 
-def _confirmed_quantity(pos: CellPos, cell: HardCell, peers: list[CellPos]) -> bool:
-    """Проверить количество непосредственно после однозначного названия."""
-    if pos.quantity is None or not pos.name.strip() or _PER_ITEM.search(cell.text):
+def _fragments(text: str) -> list[str]:
+    """Разделить список, сохранив переносы в названии и продолжения количества."""
+    parts = []
+    start = 0
+    for boundary in _BREAK.finditer(text):
+        part = text[start:boundary.start()]
+        following = text[boundary.end():]
+        if _CONTINUATION.match(following):
+            continue
+        if text[boundary.start()] == ";" or _LIST_NUMBER.match(following) or _MEASURE.search(part):
+            parts.append(part)
+            start = boundary.end()
+    parts.append(text[start:])
+    return [_LIST_NUMBER.sub("", part.strip()).strip(" .,;") for part in parts]
+
+
+def _description(fragment: str, amount: re.Match[str]) -> str | None:
+    """Отделить количество от наименования, проверив левую границу числа."""
+    prefix = fragment[:amount.start()]
+    if not prefix or prefix.endswith("-"):
+        return None
+    prefix = prefix.rstrip()
+    label = _QTY_LABEL.search(prefix)
+    if label:
+        return prefix[:label.start()].rstrip(" ,")
+    # Тире после отдельного числа может быть знаком диапазона. Цифры,
+    # входящие в марку или сечение (М12, 3х4), такого признака не дают.
+    if re.search(r"(?:^|[\s=:,])\d+(?:[.,]\d+)?\s*[-–—,]$", prefix):
+        return None
+    if re.search(r"(?:[+*/×÷−]|\b(?:или|до|по|х|x))$", prefix, re.I):
+        return None
+    title = prefix.rstrip(" ,:=–—-")
+    parameter = _PARAMETER.search(title)
+    if parameter and (parameter.start() > 0 or _cell_unit(amount["unit"]) != "шт"):
+        return None
+    return title
+
+
+def _title_key(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _source_quantities(text: str) -> dict[str, re.Match[str] | None]:
+    """Разобрать ячейку один раз. Повтор названия лишает привязку однозначности."""
+    quantities: dict[str, re.Match[str] | None] = {}
+    for fragment in _fragments(text):
+        measures = list(_MEASURE.finditer(fragment))
+        if not measures:
+            continue
+        amount = measures[-1]
+        title = _description(fragment, amount)
+        if not title:
+            continue
+        # Предыдущее число с единицей допустимо только как явная
+        # характеристика изделия, например «объёмом 40 л — 2 шт».
+        titles = [title]
+        for earlier in measures[:-1]:
+            before = fragment[:earlier.start()].rstrip(" :=–—-")
+            parameter = _PARAMETER.search(before)
+            if not parameter:
+                break
+            # «Длина 1 м – 2 м» может быть диапазоном.
+            if (_cell_unit(earlier["unit"]) == _cell_unit(amount["unit"])
+                    and not _QTY_LABEL.search(fragment[:amount.start()].rstrip())):
+                break
+            if len(measures) == 2 and title == fragment[:earlier.end()]:
+                titles.append(before[:parameter.start()].rstrip(" ,"))
+        else:
+            complete = amount.end() == len(fragment) and not _PER_ITEM.search(fragment)
+            for candidate in titles:
+                key = _title_key(candidate)
+                quantities[key] = amount if complete and key not in quantities else None
+    return quantities
+
+
+def _confirmed_quantity(pos: CellPos, quantities: dict[str, re.Match[str] | None]) -> bool:
+    """Сопоставить позицию с готовой записью, не сдвигая границ числа или марки."""
+    if pos.quantity is None or not pos.name.strip():
         return False
-    pattern = r"(?<![\w/–—-])" + _literal_name(pos.name) + r"(?![\w/–—-])"
-    matches = list(re.finditer(pattern, cell.text, re.IGNORECASE))
-    if len(matches) != 1:
+    name = _title_key(pos.name)
+    mark = _title_key(pos.mark or "")
+    keys = [name]
+    if mark:
+        keys = [f"{name} {mark}", f"{name}, {mark}"]
+        if mark in name:
+            keys.append(name)
+    matches = [quantities[key] for key in keys if key in quantities]
+    if len(matches) != 1 or matches[0] is None:
         return False
-    tail = cell.text[matches[0].end():]
-    # Марка может быть вынесена моделью в отдельное поле.
-    if (pos.mark and pos.mark.strip()
-            and not re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*(?:" + _QTY_UNITS + r")?\s*", pos.mark, re.I)):
-        mark = re.match(r"^[\s,]+" + _literal_name(pos.mark) + r"(?![\w/–—-])", tail, re.I)
-        if mark:
-            tail = tail[mark.end():]
-    quantity = _AFTER_NAME_QTY.match(tail)
-    if quantity is None:
-        return False
-    value = float(re.sub(r"\s+", "", quantity["quantity"]).replace(",", "."))
-    if value != pos.quantity:
-        return False
-    raw_unit = quantity["unit"].lower()
-    if raw_unit in {"комплект", "комплекта", "комплектов"}:
-        unit = "компл"
-    elif raw_unit in {"штук", "штука", "штуки"}:
-        unit = "шт"
-    else:
-        unit = fix_unit(raw_unit)
-    if pos.unit and fix_unit(pos.unit) != unit:
-        return False
-    rest = tail[quantity.end():]
-    if not rest.strip(" \t\r\n.,;"):
-        return True
-    # Следующий фрагмент должен начинаться названием другой позиции.
-    separator = re.match(r"^(?:[ \t\u00a0]*[,;][ \t\r\n\u00a0]*|[ \t\u00a0]*\r?\n\s*)", rest)
-    if separator is None:
-        return False
-    following = rest[separator.end():]
-    return any(
-        peer is not pos and peer.name.strip() and
-        re.match(_literal_name(peer.name) + r"(?![\w/–—-])", following, re.I)
-        for peer in peers
+    amount = matches[0]
+    value = float("".join(amount["quantity"].split()).replace(",", "."))
+    return value == pos.quantity and (
+        not pos.unit or _cell_unit(pos.unit) == _cell_unit(amount["unit"])
     )
 
 
@@ -264,7 +331,7 @@ def _to_position(pos: CellPos, cell: HardCell, confirmed: bool) -> Position:
         name=pos.name,
         mark=pos.mark,
         quantity=pos.quantity if confirmed else None,
-        unit=fix_unit(pos.unit),
+        unit=_cell_unit(pos.unit),
         category=_CATEGORIES.get((pos.category or "").lower()),
         group=cell.sheet,
         section=cell.section,
@@ -279,7 +346,7 @@ def _to_position(pos: CellPos, cell: HardCell, confirmed: bool) -> Position:
             )
         ],
         confidence=_CONFIDENCE,
-        flags=["qty_unverified"] if pos.quantity is not None and not confirmed else [],
+        flags=[QTY_UNVERIFIED] if pos.quantity is not None and not confirmed else [],
     )
 
 
@@ -305,6 +372,7 @@ def _apply_answer(
         )
         return
 
+    quantities = _source_quantities(cell.text)
     for pos in answer.positions:
         if not _check_name(pos, cell):
             result.warnings.append(
@@ -312,7 +380,7 @@ def _apply_answer(
                 "в тексте ячейки, отброшена"
             )
             continue
-        confirmed = _confirmed_quantity(pos, cell, answer.positions)
+        confirmed = _confirmed_quantity(pos, quantities)
         if pos.quantity is not None and not confirmed:
             result.warnings.append(
                 f"ячейка {answer.cell_id}: количество позиции «{pos.name}» "

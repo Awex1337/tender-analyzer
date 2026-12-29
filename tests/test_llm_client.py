@@ -219,3 +219,23 @@ def test_log_records_cache_hit(tmp_path: Path) -> None:
     assert lines[1]["cache_hit"] is True
     assert lines[0]["prompt_tokens"] == 10
     assert lines[0]["completion_tokens"] == 5
+
+
+def test_cached_cell_answer_still_requires_source_quantity(tmp_path: Path) -> None:
+    from tender.extract.base import HardCell
+    from tender.extract.llm_cells import extract_hard_cells
+
+    requests = []
+    cell = HardCell(cell_id="A", text="Профиль длина=6 м; Хомут =2 штуки")
+    answer = {"items": [{"cell_id": "A", "positions": [
+        {"name": "Профиль", "mark": "длина", "quantity": 6, "unit": "м"},
+        {"name": "Хомут", "quantity": 2, "unit": "штуки"},
+    ]}]}
+    first = _client(requests, [_chat(json.dumps(answer))], cache_dir=tmp_path)
+    extract_hard_cells([cell], first)
+    cached = _client(requests, cache_dir=tmp_path)
+    result = extract_hard_cells([cell], cached)
+    assert len(requests) == cached.cache_hits == 1
+    assert [p.quantity for p in result.positions] == [None, 2]
+    assert result.positions[0].flags == ["qty_unverified"]
+    assert len(result.warnings) == 1

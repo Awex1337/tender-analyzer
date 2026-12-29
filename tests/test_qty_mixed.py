@@ -162,3 +162,52 @@ def test_model_does_not_choose_quantity() -> None:
 def test_repeated_unit(raw: str, expected: str) -> None:
     """Единица, повторённая в строках ячейки, берётся один раз; настоящие «мм» не меняются."""
     assert fix_unit(raw) == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unverified_group_cannot_supply_partial_fallback(reverse: bool) -> None:
+    """Вторая неполная ведомость тоже не даёт ни одного слагаемого взаймы."""
+    rows = []
+    for file, known in [("Первая.xlsx", 12), ("Вторая.xlsx", 7)]:
+        unknown = _position(2, None, file=file, sheet="Л")
+        unknown.flags.append("qty_unverified")
+        rows.extend([_position(1, known, file=file, sheet="Л"), unknown])
+    items = sum_within(rows[::-1] if reverse else rows, {})
+    assert [item.members[0].quantity for item in items] == [None, None]
+    merged, = merge_documents(items)
+    position, = build_positions(merged)
+    assert position.quantity is None
+    assert position.flags == ["qty_unverified"]
+    assert len(position.sources) == 4
+    assert needs_check(position)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unverified_group_keeps_independent_document_quantity(reverse: bool) -> None:
+    """Сохраняются приоритет спецификации и предупреждение по ведомости."""
+    unknown = _position(2, None, sheet="Л")
+    unknown.flags.append("qty_unverified")
+    rows = [_position(1, 12, sheet="Л"), unknown, _position(3, 17)]
+    merged, = merge_documents(sum_within(rows[::-1] if reverse else rows, {}))
+    position, = build_positions(merged)
+    assert position.quantity == 17
+    assert position.flags == ["qty_unverified"]
+    assert position.quantity_by_source == {"Спецификация.pdf": "17 м"}
+    assert len(position.sources) == 3
+    assert needs_check(position)
+
+
+def test_unverified_fallback_uses_whole_independent_group() -> None:
+    unknown = _position(2, None, sheet="Л")
+    unknown.flags.append("qty_unverified")
+    rows = [
+        _position(1, 12, sheet="Л"), unknown,
+        _position(1, 7, file="Другая.xlsx", sheet="Л"),
+        _position(2, 10, file="Другая.xlsx", sheet="Л"),
+    ]
+    item, = merge_documents(sum_within(rows, {}))
+    position, = build_positions(item)
+    assert position.quantity == 17
+    assert position.flags == ["qty_unverified"]
+    assert position.quantity_by_source == {"Другая.xlsx": "17 м"}
+    assert "12" in position.note

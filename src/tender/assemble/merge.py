@@ -16,7 +16,7 @@ from tender.assemble.compare import (
     sum_key,
 )
 from tender.normalize import norm_text
-from tender.schema import QTY_MIXED, Branch, Position, SourceRef
+from tender.schema import QTY_MIXED, QTY_UNVERIFIED, Branch, Position, SourceRef
 from tender.sites import differ
 
 __all__ = [
@@ -176,8 +176,16 @@ def _area(p: Position) -> tuple:
     return (src.file,)
 
 
+def _has_unverified(rows: list[Position]) -> bool:
+    """Есть ли слагаемое, для которого модель предложила неподтверждённое число."""
+    return any(row.quantity is None and QTY_UNVERIFIED in row.flags for row in rows)
+
+
 def _total(members: list[Position]) -> float | None:
     """Сумма известных количеств, округлённая до шести знаков, или ``None``."""
+    # Частичная сумма не должна попасть даже в промежуточный итог по документу.
+    if _has_unverified(members):
+        return None
     known = [p.quantity for p in members if p.quantity is not None]
     if not known:
         return None
@@ -579,14 +587,6 @@ def _conflict_flags(
     return conflict, ["units_differ"] if units_differ else []
 
 
-def _vor_quantity(rows: list[Position]) -> float | None:
-    """Суммарное количество строк ВОР, округлённое до шести знаков."""
-    known = [row.quantity for row in rows if row.quantity is not None]
-    if not known:
-        return None
-    return round(sum(known), _QTY_PRECISION)
-
-
 def _collect_sources(positions: list[Position]) -> list[SourceRef]:
     """Источники строк в порядке следования, без повторов."""
     result: list[SourceRef] = []
@@ -661,7 +661,8 @@ def build_positions(item: Item) -> list[Position]:
 
     Строка с несколькими количествами в ячейке (``qty_mixed``) не берёт число у
     соседних строк своего документа и сохраняет пометку: количество ей может дать
-    только другой документ.
+    только другой документ. При неподтверждённом слагаемом (``qty_unverified``)
+    итог ведомости неизвестен, известные слагаемые остаются в примечании.
 
     Args:
         item: Предмет, например результат :func:`sum_within` или
@@ -679,6 +680,10 @@ def build_positions(item: Item) -> list[Position]:
     main_rows = _main_rows(item)
     other_rows = _other_rows(item)
 
+    # Если группа неполная, для подстановки нужны итоги других групп.
+    # Отдельная известная строка неполной ведомости не даёт итога.
+    incomplete = [rows for rows in item.rows if _has_unverified(rows)]
+    fallback_sources = members[1:] if incomplete else other_rows
     quantity = main.quantity if main.quantity is not None else _first_known_quantity(members)
     unit = _common_unit(main, members)
     gost = _first_field(members, "gost")
@@ -696,10 +701,17 @@ def build_positions(item: Item) -> list[Position]:
     # строки одной группы не противоречат друг другу и не дают конфликта.
     main_for_compare = main
     if len(main_rows) > 1:
-        total = _vor_quantity(main_rows)
+        total = _total(main_rows)
         if total is not None:
             main_for_compare = main.model_copy(update={"quantity": total})
     qty_conflict, conflict_flags = _conflict_flags(main_for_compare, conflict_members)
+
+    incomplete_note = None
+    if incomplete:
+        conflict_flags.append(QTY_UNVERIFIED)
+        for rows in incomplete:
+            note = _merge_note("итог по ведомости не подтверждён", _mixed_note(rows))
+            incomplete_note = _merge_note(incomplete_note, note)
 
     common: dict[str, object] = {
         "unit": unit,
@@ -717,13 +729,16 @@ def build_positions(item: Item) -> list[Position]:
     if _kind(main) == "vor":
         flags = [*main.flags]
         note = main.note
-        total = _vor_quantity(main_rows)
-        if any(_is_mixed(row) for row in main_rows):
+        total = _total(main_rows)
+        mixed = any(_is_mixed(row) for row in main_rows)
+        unverified = _has_unverified(main_rows)
+        if mixed or unverified:
             # Одно из слагаемых неизвестно, поэтому сумма остальных была бы занижена.
             total = None
-            quantity = _first_known_quantity(other_rows)
-            note = _mixed_note(main_rows)
-            if QTY_MIXED not in flags:
+            quantity = _first_known_quantity(fallback_sources)
+            if not unverified:
+                note = _mixed_note(main_rows)
+            if mixed and QTY_MIXED not in flags:
                 flags.append(QTY_MIXED)
         elif len(main_rows) > 1:
             if "summed" not in flags:
@@ -741,7 +756,7 @@ def build_positions(item: Item) -> list[Position]:
                     **common,
                     "branch": _agreed_branch(main_rows[0], other_rows) if len(main_rows) == 1 else None,
                     "quantity": total if total is not None else quantity,
-                    "note": note,
+                    "note": _merge_note(note, incomplete_note) if incomplete else note,
                     "flags": flags,
                     "sources": sources,
                 }
@@ -755,7 +770,7 @@ def build_positions(item: Item) -> list[Position]:
         fallback = quantity
         if QTY_MIXED in row.flags:
             flags.append(QTY_MIXED)
-            fallback = _first_known_quantity(other_rows)
+            fallback = _first_known_quantity(fallback_sources)
         for flag in conflict_flags:
             if flag not in flags:
                 flags.append(flag)
@@ -768,7 +783,7 @@ def build_positions(item: Item) -> list[Position]:
                     **common,
                     "branch": _agreed_branch(row, other_rows),
                     "quantity": row.quantity if row.quantity is not None else fallback,
-                    "note": row.note,
+                    "note": _merge_note(row.note, incomplete_note) if incomplete else row.note,
                     "flags": flags,
                     "sources": sources,
                 }

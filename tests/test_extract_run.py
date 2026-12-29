@@ -457,3 +457,68 @@ def test_a8_extract_interrupted(work, monkeypatch):
     with pytest.raises(OSError):
         run_extract(SLUG)
     assert before == {p: p.read_bytes() for p in work.iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [((12, 99), None), ((99, 5), None), ((98, 99), None), ((12, 5), 17)],
+)
+def test_excel_cell_quantities_through_assembly_and_export(work: Path, answers, expected):
+    """Неполный итог ВОР остаётся на проверке с обоими источниками."""
+    from tender.assemble.pipeline import run_assemble
+    from tender.export.result_xlsx import export_result_xlsx
+
+    path = work / "files" / "ВОР" / "ВОР 1.xlsx"
+    name = "Кабель силовой"
+    texts = [f"{name} =12 м", f"{name} =5 м"]
+    book = openpyxl.load_workbook(path)
+    book.active["F8"] = texts[0]
+    book.active.append((5, "Прочие работы", "шт", 1, "", texts[1], ""))
+    book.save(path)
+    book.close()
+    inventory = load_inventory(work / "inventory.json")
+    bind_files(work, inventory.documents)
+    save_inventory(inventory, work / "inventory.json")
+
+    class FakeCells:
+        def extract_json(self, system, user, schema, model_cls):
+            assert all(text in user for text in texts)
+            return CellsAnswer.model_validate({"items": [
+                {"cell_id": f"ОПУ!R{row}", "positions": [
+                    {"name": name, "quantity": n, "unit": "м", "category": "material"}
+                ]} for row, n in enumerate(answers, 8)
+            ]})
+
+    run_extract(SLUG, FakeCells())
+    rows = [p for p in load_positions(work / "positions.json").positions if p.name == name]
+    known = [n if n == actual else None for n, actual in zip(answers, (12, 5))]
+    assert [row.quantity for row in rows] == known
+    run_assemble(SLUG)
+    positions = load_positions(work / "result.json").positions
+    cable, = [p for p in positions if p.name == name]
+    assert cable.quantity == expected
+    assert {(s.row, s.snippet) for s in cable.sources} == set(enumerate(texts, 8))
+    if expected is None:
+        assert "qty_unverified" in cable.flags
+        assert "summed" not in cable.flags
+        assert "не подтверждён" in cable.note
+        assert all(str(n) in cable.note for n in known if n is not None)
+        assert not cable.quantity_by_source
+    else:
+        assert "summed" in cable.flags
+        assert "qty_unverified" not in cable.flags
+
+    output = export_result_xlsx(positions, [], [], work / "result.xlsx")
+    book = openpyxl.load_workbook(output, data_only=True)
+    try:
+        material, = [row for row in book["Мат"].values if row[1] == name]
+        assert material[3] == expected
+        checks = [row for row in book["Проверка"].values if row[0] == name]
+        if expected is None:
+            check, = checks
+            assert check[2] is None
+            assert "количество модели не подтверждено" in check[3]
+        else:
+            assert not checks
+    finally:
+        book.close()

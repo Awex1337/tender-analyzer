@@ -38,6 +38,8 @@ Flag: TypeAlias = Literal[
 
 #: Пометка позиции, в ячейке количества которой стояло несколько чисел: её количество неизвестно.
 QTY_MIXED: Flag = "qty_mixed"
+#: Количество модели не удалось подтвердить в исходной ячейке.
+QTY_UNVERIFIED: Flag = "qty_unverified"
 #: Table rows that are not supply: work volumes, electrical loads, an operating scheme.
 WORK_VOLUME: Flag = "work_volume"
 LOAD_TABLE: Flag = "load_table"

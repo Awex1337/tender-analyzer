@@ -311,3 +311,80 @@ def test_cells_schema_is_strict() -> None:
     assert CELLS_SCHEMA["required"] == ["items"]
     assert CellAnswer.model_json_schema()["title"] == "CellAnswer"
     assert CellsAnswer.model_json_schema()["title"] == "CellsAnswer"
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "mark", "number", "unit"),
+    [
+        ("Бак объёмом=40 л.", "Бак объёмом", None, 40, "л"),
+        ("Профиль длина=6 м.", "Профиль", "длина", 6, "м"),
+        ("Смесь в мешках массой=25 кг.", "Смесь в мешках массой", None, 25, "кг"),
+        ("Ёмкость объёмом 20 л – 40 л", "Ёмкость", "объёмом 20 л", 40, "л"),
+        ("Панель шириной 2 м", "Панель", "шириной", 2, "м"),
+        ("Труба 12,5 м\nКран =2 шт.", "Труба 12", None, 5, "м"),
+        ("Труба 12.5 м", "Труба", "12", 5, "м"),
+        ("Лента 12 – 15 м\nНож =1 шт.", "Лента 12", None, 15, "м"),
+        ("Лента 12 - 15 м", "Лента", "12", 15, "м"),
+        ("Кабель =12 м; Трос =8 м.", "Кабель", "=12 м; Трос", 8, "м"),
+        ("Кабель =12 м, Трос =8 м.", "Кабель =12 м, Трос", None, 8, "м"),
+        ("Кабель =12 м или 15 м", "Кабель", "=12 м или", 15, "м"),
+        ("Груз =1 250 кг", "Груз", "=1", 250, "кг"),
+    ],
+)
+def test_model_fields_cannot_change_source_boundaries(text, name, mark, number, unit):
+    pos = {"name": name, "mark": mark, "quantity": number, "unit": unit}
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": [pos]}]))
+    position, = result.positions
+    assert position.quantity is None
+    assert position.flags == ["qty_unverified"]
+    assert position.sources[0].snippet == text
+    assert "не подтверждено" in result.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "mark", "number", "unit"),
+    [
+        ("Бак объёмом=40 л — 2 шт.", "Бак", None, 2, "шт"),
+        ("Ёмкость — 2 шт.", "Ёмкость", None, 2, "шт"),
+        ("Провод длиной 2 м, количество 10 м", "Провод", None, 10, "м"),
+        ("Лента А =7 м; Лента Б =3 м", "Лента", "А", 7, "м"),
+        ("Бак объёмом=40 л — 2 шт.", "Бак объёмом=40 л", None, 2, "шт"),
+        ("Профиль длина=6 м, количество 4 шт.", "Профиль", "длина=6 м", 4, "шт"),
+        ("Кабель ВВГ 3×4 — 20 м", "Кабель", "ВВГ 3×4", 20, "м"),
+        ("Хомут =2 штуки", "Хомут", None, 2, "штуки"),
+    ],
+)
+def test_explicit_count_with_characteristics_or_unit_alias(text, name, mark, number, unit):
+    pos = {"name": name, "mark": mark, "quantity": number, "unit": unit}
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": [pos]}]))
+    position, = result.positions
+    assert position.quantity == number
+    assert position.unit == ("шт" if unit == "штуки" else unit)
+    assert not result.warnings
+
+
+@pytest.mark.parametrize("separator", ["; ", "\n", ", "])
+def test_per_item_scope_is_local(separator):
+    text = separator.join(["Лента =2 м на комплект", "Провод =12 м", "Бак объёмом=40 л"])
+    positions = [
+        {"name": "Лента", "quantity": 2, "unit": "м"},
+        {"name": "Провод", "quantity": 12, "unit": "м"},
+        {"name": "Бак", "mark": "объёмом", "quantity": 40, "unit": "л"},
+    ]
+    result = extract_hard_cells([_cell("A", text)], FakeLLM([{"cell_id": "A", "positions": positions}]))
+    assert [p.quantity for p in result.positions] == [None, 12, None]
+    assert len(result.warnings) == 2
+
+
+@pytest.mark.parametrize("template", ["{}; {}", "1. {}\n2. {}", "1) {}; 2) {}", "{} , {}"])
+def test_source_list_independent_of_model_order_and_omissions(template):
+    text = template.format("Кабель силовой =120 м", "Труба стальная =12,5 м")
+    cable = {"name": "Кабель силовой", "quantity": 120, "unit": "м"}
+    pipe = {"name": "Труба стальная", "quantity": 12.5, "unit": "м"}
+    for positions in ([cable, pipe], [pipe, cable], [cable], [pipe]):
+        llm = FakeLLM([{"cell_id": "A", "positions": positions}])
+        result = extract_hard_cells([_cell("A", text)], llm)
+        assert [(p.name, p.quantity) for p in result.positions] == [
+            (p["name"], p["quantity"]) for p in positions
+        ]
+        assert not result.warnings

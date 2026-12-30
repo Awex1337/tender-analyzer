@@ -2,6 +2,7 @@
 
 from datetime import date
 from pathlib import Path
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import openpyxl
@@ -41,6 +42,14 @@ def test_control_books(tmp_path, numbers, texts, zeros, unknown):
 
 @pytest.mark.parametrize(("value", "expected", "warning"), [
     (3, 3, None), (3.125, 3.125, None), (" 42 ", 42, None),
+    ("+01.234", None, "неоднозначный"), ("-001,000", None, "неоднозначный"),
+    ("-01.234", None, "неоднозначный"), (" +001,000 ", None, "неоднозначный"),
+    ("00.123", None, "неоднозначный"), ("000,123", None, "неоднозначный"),
+    ("-0.125", -0.125, "отрицательное"), ("+0,125", 0.125, None),
+    ("09.12", None, "дата"), ("12.2099", None, "дата"), ("01.1900", None, "дата"),
+    ("12.05", 12.05, None), ("02.13", 2.13, None), ("02,01", 2.01, None),
+    ("13.2026", 13.2026, None), ("12.2100", 12.21, None), (2.01, 2.01, None),
+    ("2.50", 2.5, None), ("2,5", 2.5, None),
     ("0,125", 0.125, None), ("1234.567", 1234.567, None),
     ("+1 234 567,89", 1234567.89, None), ("1\xa0234.5", 1234.5, None),
     ("2\u202f345,678", 2345.678, None),
@@ -132,3 +141,61 @@ def test_old_json(tmp_path):
     row, = load_positions(path).positions
     assert row.quantity is None
     assert row.sources[0].row == 4 and row.sources[0].gold_quantity is None
+
+
+def _text_result(path: Path, text: str) -> Path:
+    """Записать в E4 текстовый кэш формулы, как при сохранении в Excel."""
+    cached = path.with_name("cached.xlsx")
+    with ZipFile(path) as src, ZipFile(cached, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                root = ElementTree.fromstring(data)
+                cell = root.find('.//{*}c[@r="E4"]')
+                cell.set("t", "str")
+                cell.find("{*}v").text = text
+                data = ElementTree.tostring(root)
+            dst.writestr(name, data)
+    return cached
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize(("text", "formula", "warning"), [
+    ("01,234", '=TEXT(1234,"00,000")', "неоднозначный"),
+    ("001,000", '=TEXT(1000,"000,000")', "неоднозначный"),
+    ("02.01", '=TEXT(DATE(2026,1,2),"DD.MM")', "дата"),
+    ("01.2026", '=TEXT(DATE(2026,1,2),"MM.YYYY")', "дата"),
+])
+def test_ambiguous_quantity_cannot_confirm_match(tmp_path, cached, text, formula, warning):
+    path = _book(tmp_path, [formula if cached else text])
+    if cached:
+        path = _text_result(path, text)
+    target = tmp_path / "gold.json"
+    save_positions(target, load_gold(path, "test"))
+    gold = load_positions(target)
+    row, = gold.positions
+    assert row.quantity is None
+    source, = row.sources
+    info = source.gold_quantity
+    assert (source.sheet, source.row, info.cell) == ("Мат (2)", 4, "E4")
+    assert warning in info.warning
+    if cached:
+        assert (info.raw, info.data_type, info.cached, info.cached_type) == (formula, "f", text, "s")
+    else:
+        assert (info.raw, info.data_type) == (text, "s")
+    pred = PositionList(tender="test", origin="pipeline", positions=[
+        Position(name="Опора", quantity=float(text.replace(",", ".")), unit="шт")
+    ])
+    report = evaluate(gold, pred)
+    assert report.matched == 1
+    assert report.quantity_accuracy == 0
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ('=TEXT(DATE(2026,5,12),"DD.MM")', None),
+    ('=TEXT(12.05,"0.00")', 12.05),
+])
+def test_date_format_distinguishes_identical_text(tmp_path, formula, expected):
+    path = _text_result(_book(tmp_path, [formula]), "12.05")
+    row, = load_gold(path, "test").positions
+    assert row.quantity == expected

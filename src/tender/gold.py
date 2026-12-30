@@ -51,13 +51,18 @@ def _cell(row: tuple[Any, ...], index: int) -> Any:
     return row[index] if len(row) > index else None
 
 
-# Единственный знак между 1–3 значащими цифрами и тройкой может отделять тысячи.
-_AMBIGUOUS = re.compile(r"[+-]?[1-9][0-9]{0,2}[.,][0-9]{3}")
+# Группа тысяч бывает дополнена нулями. Одиночный ноль сохраняем для дробей.
+_AMBIGUOUS = re.compile(r"[+-]?(?:[1-9]|[0-9]{2,3})[.,][0-9]{3}")
+# Для ДД.ММ без явной маски даты нужен ведущий ноль дня: 12.05 бывает дробью.
+_DATE_LIKE = re.compile(r"0[1-9]\.(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])\.(?:19|20)[0-9]{2}")
+_DATE_FORMAT = re.compile(r'=TEXT\(.+[,;]\s*"(?:DD\.MM|MM\.YYYY)"\s*\)', re.I | re.S)
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,][0-9]+)?")
 _LOG = logging.getLogger(__name__)
 
 
-def _parse_quantity(value: Any, kind: str) -> tuple[float | None, str | None, str | None]:
+def _parse_quantity(
+    value: Any, kind: str, formula: str = ""
+) -> tuple[float | None, str | None, str | None]:
     """Количество, способ чтения и предупреждение для проверки."""
     if kind == "e":
         return None, None, "ошибка Excel"
@@ -69,6 +74,10 @@ def _parse_quantity(value: Any, kind: str) -> tuple[float | None, str | None, st
         return None, None, "дата или время"
     if isinstance(value, str):
         text = value.strip()
+        if _DATE_LIKE.fullmatch(text) or (
+            _DATE_FORMAT.fullmatch(formula) and re.fullmatch(r"[0-9]{2}\.(?:[0-9]{2}|[0-9]{4})", text)
+        ):
+            return None, None, "возможна текстовая дата вместо количества"
         if _AMBIGUOUS.fullmatch(text):
             return None, None, "неоднозначный разделитель дроби или тысяч"
         if not _NUMBER.fullmatch(text):
@@ -113,7 +122,9 @@ def _quantity(original: Any, result: Any, address: str) -> tuple[float | None, G
             return None, info
         info.cached = str(result.value)
         info.cached_type = result.data_type
-    quantity, info.method, info.warning = _parse_quantity(result.value, result.data_type)
+    quantity, info.method, info.warning = _parse_quantity(
+        result.value, result.data_type, raw if formula else ""
+    )
     return quantity, info
 
 

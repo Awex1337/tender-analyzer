@@ -17,7 +17,7 @@ def _item(name="Муфта", qty=7, unit="шт", site=None):
     return [None, 1, name, unit, qty, None, None, None, None, site]
 
 
-def _write(path, *rows, title="Мат", header=_HEADER, merges=(), bounds=None, cached=None):
+def _write(path, *rows, title="Мат", header=_HEADER, merges=(), bounds=None, cached=None, cache_cell="C2"):
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = title
@@ -37,7 +37,7 @@ def _write(path, *rows, title="Мат", header=_HEADER, merges=(), bounds=None, 
                     if bounds:
                         xml.find("{*}dimension").set("ref", bounds)
                     if cached:
-                        cell = xml.find(".//{*}c[@r='C2']")
+                        cell = xml.find(f".//{{*}}c[@r='{cache_cell}']")
                         cell.set("t", "str")
                         cell.find("{*}v").text = cached
                     data = ET.tostring(xml)
@@ -359,3 +359,72 @@ def test_b6_no_unconfirmed_site_in_json(tmp_path, kind):
 def test_b6_import_stops_at_end_of_merge(tmp_path):
     path = _write(tmp_path / "a.xlsx", _item(site=5), _item(), _item(), merges=("J2:J3",))
     assert [p.site for p in _cli_import(path, tmp_path / "gold.json")] == ["5", "5", None]
+
+
+def _check_imports(path, expected, tmp_path, monkeypatch):
+    from tender.schema import load_positions
+    from tender.tender_files import replace_book
+    from tender.workspace import create_tender
+
+    root = tmp_path / "data"
+    monkeypatch.setenv("TENDER_DATA_DIR", str(root))
+    data = path.read_bytes()
+    cli = _cli_import(path, tmp_path / "out.json")
+    slug = create_tender("Пример", [("лист.pdf", BytesIO(b"pdf"))],
+                         book=(path.name, BytesIO(data)))
+    gold = root / "gold" / f"{slug}.json"
+    created = load_positions(gold).positions
+    replace_book(slug, path.name, BytesIO(data))
+    replaced = load_positions(gold).positions
+    assert path.read_bytes() == data
+    report = compare_books([path])
+    for positions in (cli, created, replaced, [r.position for r in report.books[0].rows]):
+        assert [(p.sources[0].row, p.name, p.site) for p in positions] == expected
+    return report
+
+
+def test_b61_numbered_object(tmp_path, monkeypatch):
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"], _item("Труба"),
+                  [None, 2, "Объект Б"], _item("Кран"))
+    report = _check_imports(path, [(3, "Труба", "Объект А"), (5, "Кран", "Объект Б")],
+                            tmp_path, monkeypatch)
+    assert report.selected.rows[1].position.section == "Объект Б"
+
+
+@pytest.mark.parametrize("kind", ["formula", "error", "gap"])
+def test_b62_invalid_merge(tmp_path, monkeypatch, kind):
+    value = {"formula": '="Объект Б"', "error": "#REF!", "gap": "Объект Б"}[kind]
+    gap = [[]] if kind == "gap" else []
+    end = 4 + len(gap)
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"], _item("Труба", site=value),
+                  *gap, _item("Кран"), merges=(f"J3:J{end}",),
+                  cached="Объект Б" if kind == "formula" else None, cache_cell="J3")
+    report = _check_imports(path, [(3, "Труба", None), (end, "Кран", None)], tmp_path, monkeypatch)
+    assert report.selected is None and f"J3:J{end}" in report.books[0].exclusion
+
+
+@pytest.mark.parametrize("number", [None, 2, "2."])
+def test_b61_object_then_subsection(tmp_path, monkeypatch, number):
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"],
+                  [None, number, "Объект Б"], [None, number, "Электрика"], _item("Кран"))
+    report = _check_imports(path, [(5, "Кран", "Объект Б")], tmp_path, monkeypatch)
+    assert report.books[0].rows[0].position.section == "Электрика"
+
+
+@pytest.mark.parametrize("title", ["Объект:", '="Объект Б"', "#REF!"])
+def test_b61_uncertain_heading_clears_previous(tmp_path, monkeypatch, title):
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"], [None, 2, title], _item("Кран"))
+    report = _check_imports(path, [(4, "Кран", None)], tmp_path, monkeypatch)
+    assert not report.selected and "C3" in report.books[0].exclusion
+
+
+def test_b62_inheritance_resumes_outside_invalid_range(tmp_path, monkeypatch):
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"],
+                  _item("Труба", site="#REF!"), _item("Кран"), _item("Реле"),
+                  [None, 2, "Объект Б"], _item("Щит", site="Объект Б"), _item("Зажим"),
+                  merges=("J3:J4", "J7:J8"))
+    report = _check_imports(path, [
+        (3, "Труба", None), (4, "Кран", None), (5, "Реле", "Объект А"),
+        (7, "Щит", "Объект Б"), (8, "Зажим", "Объект Б"),
+    ], tmp_path, monkeypatch)
+    assert not report.selected

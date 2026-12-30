@@ -66,8 +66,9 @@ def _merged_sites(
     spans: list[CellRange], headers: dict[int, str], values: dict[int, Any],
     by_row: dict[int, Position], issues: list[SheetIssue],
     active: dict[int, tuple[int, Any, SiteSource]], cells: tuple,
-) -> None:
-    """Только вертикальные диапазоны в графе объекта без разрывов между позициями."""
+) -> int:
+    """Активировать корректные диапазоны и вернуть последнюю строку спорных."""
+    blocked_until = 0
     for span in spans:
         for col, title in headers.items():
             if not (_SITE.match(title) and span.min_col <= col <= span.max_col):
@@ -80,12 +81,14 @@ def _merged_sites(
                 or bottom - top + 1 > len(by_row)
                 or any(i not in by_row for i in range(top, bottom + 1))
             ):
+                blocked_until = max(blocked_until, bottom)
                 issues.append(SheetIssue(
                     f"Неясна принадлежность к объекту в объединении {span}.",
                     top, source_cells(values, headers),
                 ))
                 continue
             active[col] = bottom, values[col], SiteSource(str(span), str(values[col]))
+    return blocked_until
 
 
 def _row_site(
@@ -140,6 +143,7 @@ def site_rows(
     by_row = {p.sources[0].row: p for p in positions}
     merges = _merged_ranges(original)
     active = {}
+    blocked_until = 0
     headers: dict[int, str] = {}
     own = False
     site = None
@@ -167,7 +171,8 @@ def site_rows(
                 issues.append(SheetIssue("Неизвестная шапка таблицы.", n, source_cells(values, {})))
         site_issues = []
         if n in merges:
-            _merged_sites(merges[n], headers, values, by_row, site_issues, active, cells)
+            end = _merged_sites(merges[n], headers, values, by_row, site_issues, active, cells)
+            blocked_until = max(blocked_until, end)
         p = by_row.get(n)
         if p is None:
             issues.extend(site_issues)
@@ -175,20 +180,30 @@ def site_rows(
                 continue
             if name.lower().startswith("итого") and num not in values and unit is None:
                 continue
-            if name and unit is None and quantity is None and num not in values:
+            if name and unit is None and quantity is None:
                 cell = cells[num]
-                if cell.data_type in ("f", "e"):
-                    result = cached[num]
-                    if cell.data_type == "f" and isinstance(result, str) and _SITE.match(result.strip()):
-                        site = SiteSource(cell.coordinate, str(cell.value), result)
+                formula = cell.data_type == "f"
+                result = cached[num] if formula else name
+                title = result.strip() if isinstance(result, str) else ""
+                marker = _SITE.match(title)
+                if marker or formula or cell.data_type == "e":
+                    # Номер допустим у заголовка, но сам по себе объект не задаёт.
+                    valid_number = num not in values or re.fullmatch(
+                        r"\d+[.)]?", str(values[num]).strip()
+                    )
+                    if (
+                        marker and title[marker.end():].strip(" :№-")
+                        and cell.data_type != "e" and valid_number
+                        and values.keys() <= {num, num + 1}
+                    ):
+                        site = SiteSource(cell.coordinate, str(cell.value), result if formula else None)
                     else:
                         issues.append(SheetIssue(
                             f"Нельзя определить объект или раздел по заголовку {cell.coordinate}.",
                             n, source_cells(values, headers),
                         ))
                         site = None
-                elif _SITE.match(name):
-                    site = SiteSource(cell.coordinate, str(cell.value))
+                    continue
                 if len(values) == 1:
                     continue  # группа или подзаголовок
             # В частности, загрузчик может принять «количество уточняется»
@@ -200,6 +215,9 @@ def site_rows(
 
         source = _row_site(n, headers, values, active, site_issues, cells, site)
         issues.extend(site_issues)
+        # Диагностика хранится у начала диапазона, запрет наследования действует до конца.
+        if n <= blocked_until:
+            source = None
         if source:
             p.site = source.value or None
         yield SiteRow(p, source, headers, values, cells, own)

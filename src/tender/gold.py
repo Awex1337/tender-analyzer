@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from collections.abc import Iterator
+from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import openpyxl
 
 from tender.normalize import norm_text, norm_unit, split_name_mark
-from tender.schema import Category, Position, PositionList, SourceRef
+from tender.schema import Category, GoldQuantity, Position, PositionList, SourceRef
 
 # Worksheet that stores the reference estimate.
 SHEET_NAME = "Мат"
@@ -47,19 +51,95 @@ def _cell(row: tuple[Any, ...], index: int) -> Any:
     return row[index] if len(row) > index else None
 
 
-def _table_rows(sheet: Any) -> Iterator[tuple[Any, ...]]:
-    """Строки листа в порядке колонок ``B..I`` книги сметчика.
+# Группа тысяч бывает дополнена нулями. Одиночный ноль сохраняем для дробей.
+_AMBIGUOUS = re.compile(r"[+-]?(?:[1-9]|[0-9]{2,3})[.,][0-9]{3}")
+# Для ДД.ММ без явной маски даты нужен ведущий ноль дня: 12.05 бывает дробью.
+_DATE_LIKE = re.compile(r"0[1-9]\.(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])\.(?:19|20)[0-9]{2}")
+_DATE_FORMAT = re.compile(r'=TEXT\(.+[,;]\s*"(?:DD?\.MM?|MM?\.YYYY)"\s*\)', re.I | re.S)
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,][0-9]+)?")
+_LOG = logging.getLogger(__name__)
 
-    Книга самой программы узнаётся по заголовкам, её колонки переставляются.
-    """
+
+def _parse_quantity(
+    value: Any, kind: str, formula: str = ""
+) -> tuple[float | None, str | None, str | None]:
+    """Количество, способ чтения и предупреждение для проверки."""
+    if kind == "e":
+        return None, None, "ошибка Excel"
+    if value is None or isinstance(value, str) and not value.strip():
+        return None, None, "количество отсутствует"
+    if isinstance(value, bool):
+        return None, None, "логическое значение"
+    if kind == "d":
+        return None, None, "дата или время"
+    if isinstance(value, str):
+        text = value.strip()
+        if _DATE_FORMAT.fullmatch(formula) or _DATE_LIKE.fullmatch(text):
+            return None, None, "возможна текстовая дата вместо количества"
+        if not _NUMBER.fullmatch(text):
+            return None, None, "текст нельзя однозначно преобразовать в число"
+        number = Decimal("".join(text.split()).replace(",", "."))
+        # У 00,000 оба прочтения разделителя дают один и тот же ноль.
+        if not number.is_zero() and _AMBIGUOUS.fullmatch(text):
+            return None, None, "неоднозначный разделитель дроби или тысяч"
+        method = "число из текста"
+    elif isinstance(value, (int, float)):
+        number = Decimal(str(value))
+        method = "число Excel"
+    else:
+        return None, None, "неподдерживаемый тип значения"
+
+    quantity = float(number)
+    if not math.isfinite(quantity):
+        return None, None, "число вне допустимого диапазона"
+    # JSON и сверка используют float. Проверяем обратную десятичную запись.
+    if Decimal(str(quantity)) != number:
+        return None, None, "преобразование изменило бы точность количества"
+    warning = None
+    if quantity == 0:
+        warning = "явно указан ноль"
+    elif quantity < 0:
+        warning = "отрицательное количество"
+    return quantity, method, warning
+
+
+def _quantity(original: Any, result: Any, address: str) -> tuple[float | None, GoldQuantity]:
+    """Обе ячейки относятся к одному адресу, с формулой и с её кэшем."""
+    raw = original.value
+    formula = original.data_type == "f"
+    if formula and not isinstance(raw, str):
+        # Массивная формула или таблица данных Excel.
+        raw = getattr(raw, "text", None) or str(dict(raw))
+    info = GoldQuantity(
+        cell=address,
+        raw=str(raw) if raw is not None else None,
+        data_type=original.data_type if raw is not None else None,
+    )
+    if formula:
+        if result.value is None:
+            info.warning = "формула без сохранённого результата"
+            return None, info
+        info.cached = str(result.value)
+        info.cached_type = result.data_type
+    quantity, info.method, info.warning = _parse_quantity(
+        result.value, result.data_type, raw if formula else ""
+    )
+    return quantity, info
+
+
+def _table_rows(sheet: Any, originals: Any) -> Iterator[tuple[int, tuple[Any, ...], Any, Any, str]]:
+    """Значения в порядке B..I, исходная ячейка количества, результат и графа."""
     first = next(sheet.iter_rows(max_row=1, max_col=len(RESULT_HEADERS), values_only=True), ())
-    if tuple(first) != RESULT_HEADERS:
-        yield from sheet.iter_rows(min_col=2, max_col=9, values_only=True)
-        return
-    # Строка 1 — заголовки; пустая строка вместо неё сохраняет нумерацию.
-    yield ()
-    for row in sheet.iter_rows(min_row=2, max_col=len(RESULT_HEADERS), values_only=True):
-        yield (*row[:-1], None, None, row[-1])
+    own = tuple(first) == RESULT_HEADERS
+    start, left, right, column = (2, 1, 6, "D") if own else (1, 2, 9, "E")
+    values = sheet.iter_rows(min_row=start, min_col=left, max_col=right)
+    index = left + COL_QUANTITY
+    raw = originals.iter_rows(min_row=start, min_col=index, max_col=index)
+    for number, (cells, (original,)) in enumerate(zip(values, raw, strict=True), start):
+        row = tuple(cell.value for cell in cells)
+        if own:
+            row = (*row[:-1], None, None, row[-1])
+        yield number, row, original, cells[COL_QUANTITY], f"{column}{number}"
 
 
 def mat_sheets(names: list[str]) -> list[str]:
@@ -94,16 +174,18 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
     Duplicate rows are kept as they are.
     """
     source = Path(xlsx_path)
-    book = openpyxl.load_workbook(source, data_only=True, read_only=True)
-    try:
+    with (
+        closing(openpyxl.load_workbook(source, data_only=True, read_only=True, keep_links=False)) as book,
+        closing(openpyxl.load_workbook(source, read_only=True, keep_links=False)) as originals,
+    ):
         sheet_name = _choose_sheet(book.sheetnames, source.name)
         sheet = book[sheet_name]
         positions: list[Position] = []
         group: str | None = None
         section: str | None = None
 
-        # Rows are numbered from 1, which matches the worksheet rows of the slice.
-        for row_number, row in enumerate(_table_rows(sheet), start=1):
+        rows = _table_rows(sheet, originals[sheet_name])
+        for row_number, row, original, result, address in rows:
             name_cell = _cell(row, COL_NAME)
             unit_cell = _cell(row, COL_UNIT)
             quantity_cell = _cell(row, COL_QUANTITY)
@@ -139,12 +221,11 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
 
             # (5) Everything else is a position.
             name, mark = split_name_mark(text)
-            quantity: float | None = (
-                float(quantity_cell)
-                if isinstance(quantity_cell, (int, float))
-                and not isinstance(quantity_cell, bool)
-                else None
-            )
+            quantity, info = _quantity(original, result, address)
+            if info.warning:
+                _LOG.warning(
+                    "Проверьте количество, лист «%s», %s — %s", sheet_name, info.cell, info.warning
+                )
             unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
             note: str | None = (
                 note_cell.strip()
@@ -176,6 +257,7 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
                             sheet=sheet_name,
                             row=row_number,
                             snippet=text[:300],
+                            gold_quantity=info,
                         )
                     ],
                 )
@@ -183,5 +265,3 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
 
         # (6) Duplicates are not merged.
         return PositionList(tender=tender, origin="gold", positions=positions)
-    finally:
-        book.close()

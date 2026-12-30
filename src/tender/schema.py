@@ -76,6 +76,18 @@ JOB_CATEGORIES = frozenset({Category.WORK, Category.MACHINE})
 SUPPLY_CATEGORIES = (Category.EQUIPMENT, Category.MATERIAL)
 
 
+class GoldQuantity(BaseModel):
+    """Значение ячейки эталона до разбора. Итог хранится в Position.quantity."""
+
+    cell: str = ""
+    raw: str | None = None
+    data_type: str | None = None
+    cached: str | None = None
+    cached_type: str | None = None
+    method: str | None = None
+    warning: str | None = None
+
+
 class SourceRef(BaseModel):
     """Reference to the document fragment a position was extracted from."""
 
@@ -90,6 +102,7 @@ class SourceRef(BaseModel):
     ocr: bool = False
     #: Лист чертежа, а не текстовой части или спецификации.
     drawing: bool = False
+    gold_quantity: GoldQuantity | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Branch(BaseModel):

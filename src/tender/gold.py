@@ -55,7 +55,7 @@ def _cell(row: tuple[Any, ...], index: int) -> Any:
 _AMBIGUOUS = re.compile(r"[+-]?(?:[1-9]|[0-9]{2,3})[.,][0-9]{3}")
 # Для ДД.ММ без явной маски даты нужен ведущий ноль дня: 12.05 бывает дробью.
 _DATE_LIKE = re.compile(r"0[1-9]\.(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])\.(?:19|20)[0-9]{2}")
-_DATE_FORMAT = re.compile(r'=TEXT\(.+[,;]\s*"(?:DD\.MM|MM\.YYYY)"\s*\)', re.I | re.S)
+_DATE_FORMAT = re.compile(r'=TEXT\(.+[,;]\s*"(?:DD?\.MM?|MM?\.YYYY)"\s*\)', re.I | re.S)
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,][0-9]+)?")
 _LOG = logging.getLogger(__name__)
 
@@ -74,15 +74,14 @@ def _parse_quantity(
         return None, None, "дата или время"
     if isinstance(value, str):
         text = value.strip()
-        if _DATE_LIKE.fullmatch(text) or (
-            _DATE_FORMAT.fullmatch(formula) and re.fullmatch(r"[0-9]{2}\.(?:[0-9]{2}|[0-9]{4})", text)
-        ):
+        if _DATE_FORMAT.fullmatch(formula) or _DATE_LIKE.fullmatch(text):
             return None, None, "возможна текстовая дата вместо количества"
-        if _AMBIGUOUS.fullmatch(text):
-            return None, None, "неоднозначный разделитель дроби или тысяч"
         if not _NUMBER.fullmatch(text):
             return None, None, "текст нельзя однозначно преобразовать в число"
         number = Decimal("".join(text.split()).replace(",", "."))
+        # У 00,000 оба прочтения разделителя дают один и тот же ноль.
+        if not number.is_zero() and _AMBIGUOUS.fullmatch(text):
+            return None, None, "неоднозначный разделитель дроби или тысяч"
         method = "число из текста"
     elif isinstance(value, (int, float)):
         number = Decimal(str(value))

@@ -199,3 +199,55 @@ def test_date_format_distinguishes_identical_text(tmp_path, formula, expected):
     path = _text_result(_book(tmp_path, [formula]), "12.05")
     row, = load_gold(path, "test").positions
     assert row.quantity == expected
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("text", ["00,000", "000.000", "-00.000", "+000,000"])
+def test_explicit_zero_with_padding(tmp_path, text, cached):
+    formula = '=TEXT(0,"00,000")' if text == "00,000" else f'="{text}"'
+    path = _book(tmp_path, [formula if cached else text])
+    if cached:
+        path = _text_result(path, text)
+    target = tmp_path / "gold.json"
+    save_positions(target, load_gold(path, "test"))
+    row, = load_positions(target).positions
+    assert row.quantity == 0
+    source, = row.sources
+    info = source.gold_quantity
+    assert (source.sheet, source.row, info.cell) == ("Мат (2)", 4, "E4")
+    assert info.warning == "явно указан ноль"
+    assert info.method == "число из текста"
+    if cached:
+        assert (info.raw, info.data_type, info.cached, info.cached_type) == (formula, "f", text, "s")
+    else:
+        assert (info.raw, info.data_type) == (text, "s")
+
+
+@pytest.mark.parametrize("text", ["00,00,0", "00..000", "00 000", "00.000 шт", "00,001"])
+def test_invalid_or_ambiguous_text_is_not_zero(tmp_path, text):
+    row, = load_gold(_book(tmp_path, [text]), "test").positions
+    assert row.quantity is None
+    info = row.sources[0].gold_quantity
+    assert info.warning and info.warning != "явно указан ноль"
+
+
+@pytest.mark.parametrize(("mask", "text"), [
+    ("D.MM", "12.05"), ("DD.M", "12.5"), ("M.YYYY", "5.2026"),
+    ("D.M", "12.5"), ("DD.MM", "12.05"), ("MM.YYYY", "05.2026"),
+    ("d.m", "2.5"), ("DD.MM", "00.000"),
+])
+def test_date_mask_prevents_quantity_match(tmp_path, mask, text):
+    # Даже при несовместимом кэше явная маска даты имеет приоритет.
+    formula = f'=TEXT(DATE(2026,5,12),"{mask}")'
+    gold = load_gold(_text_result(_book(tmp_path, [formula]), text), "test")
+    row, = gold.positions
+    assert row.quantity is None
+    info = row.sources[0].gold_quantity
+    assert info.cell == "E4" and "дата" in info.warning
+    assert (info.raw, info.data_type, info.cached, info.cached_type) == (formula, "f", text, "s")
+    pred = PositionList(tender="test", origin="pipeline", positions=[
+        Position(name="Опора", quantity=float(text), unit="шт")
+    ])
+    report = evaluate(gold, pred)
+    assert report.matched == 1
+    assert report.quantity_accuracy == 0

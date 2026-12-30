@@ -185,6 +185,10 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
 
 def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position]:
     """Прочитать конкретный лист и его исходные формулы без выбора между листами."""
+    # В XML границы могут как скрывать позиции, так и включать миллионы
+    # пустых ячеек. Оба потока читаем по фактическим строкам до конца листа.
+    sheet.reset_dimensions()
+    originals.reset_dimensions()
     sheet_name = sheet.title
     positions: list[Position] = []
     group: str | None = None

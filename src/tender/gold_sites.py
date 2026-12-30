@@ -40,7 +40,13 @@ class SheetIssue:
 
 NUMBER_HEADERS = {"№", "№ п/п", "номер", "п/п"}
 QTY_TITLE = re.compile(r"кол(?:ичество|-?во|\.)(?:,? ед\.?)?", re.I)
-_SITE = re.compile(r"объект\b", re.I)
+_SITE = re.compile(r"^объект(?:\b|(?=_))", re.I)
+
+
+def _has_site_name(value: str) -> bool:
+    """Служебное слово, знаки и заполнители сами по себе не задают объект."""
+    designation = _SITE.sub("", value.strip(), count=1)
+    return any(char.isalnum() for char in designation)
 
 
 def source_cells(values: dict[int, Any], headers: dict[int, str]) -> Cells:
@@ -75,7 +81,7 @@ def _merged_sites(
                 continue
             top, bottom = span.min_row, span.max_row
             if (
-                span.min_col != span.max_col or not str(values.get(col, "")).strip()
+                span.min_col != span.max_col or not _has_site_name(str(values.get(col, "")))
                 or cells[col - 1].data_type in ("f", "e")
                 or col in active and top <= active[col][0]
                 or bottom - top + 1 > len(by_row)
@@ -117,6 +123,12 @@ def _row_site(
         elif col in values:
             candidate = SiteSource(f"{get_column_letter(col)}{n}", str(values[col]))
         else:
+            continue
+        if not _has_site_name(candidate.value):
+            issues.append(SheetIssue(
+                f"Не заполнено обозначение объекта в {candidate.ref}.",
+                n, source_cells(values, headers),
+            ))
             continue
         if source and source.value != candidate.value:
             issues.append(SheetIssue(
@@ -192,7 +204,7 @@ def site_rows(
                         r"\d+[.)]?", str(values[num]).strip()
                     )
                     if (
-                        marker and title[marker.end():].strip(" :№-")
+                        marker and _has_site_name(title)
                         and cell.data_type != "e" and valid_number
                         and values.keys() <= {num, num + 1}
                     ):

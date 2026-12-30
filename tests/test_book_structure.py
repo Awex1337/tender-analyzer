@@ -428,3 +428,68 @@ def test_b62_inheritance_resumes_outside_invalid_range(tmp_path, monkeypatch):
         (7, "Щит", "Объект Б"), (8, "Зажим", "Объект Б"),
     ], tmp_path, monkeypatch)
     assert not report.selected
+
+
+def _two_sites(path, first, second, quantities):
+    return _write(path, [None, 1, first], _item("Кран", quantities[0]),
+                  [None, 2, second], _item("Кран", quantities[1]))
+
+
+@pytest.mark.parametrize("title", ["Объект —", "Объект № ___"])
+def test_b63_swapped_under_empty_headings(tmp_path, monkeypatch, title):
+    a = _two_sites(tmp_path / "a.xlsx", title, title, (7, 10))
+    b = _two_sites(tmp_path / "b.xlsx", title, title, (10, 7))
+    report = _compare(a, b)
+    assert report.selected is None
+    assert report.pairs[0].relation == Relation.UNAVAILABLE
+    for book in report.books:
+        assert [issue.row for issue in book.sheets[0].issues] == [2, 4]
+        assert [r.position.site for r in book.rows] == [None, None]
+    _check_imports(a, [(3, "Кран", None), (5, "Кран", None)], tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("title", [
+    "Объект -", "Объект –", "Объект —", "Объект №", "Объект № ___", "Объект ______",
+    "Объект ...", "Объект___", "Объект : №\u00a0 / — (___) …", "Объект ***",
+])
+def test_b63_placeholder_resets_until_next_site(tmp_path, title):
+    path = _write(tmp_path / "a.xlsx", [None, None, "Объект А"], _item("Труба"),
+                  [None, 2, title], [None, None, "Зал"], _item("Кран"),
+                  [None, 3, "Объект Б"], [None, None, "Секция"], _item("Реле"))
+    report = compare_books([path])
+    assert not report.selected and "C4" in report.books[0].exclusion
+    imported = _cli_import(path, tmp_path / "out.json")
+    assert [p.site for p in imported] == ["Объект А", None, "Объект Б"]
+    assert [p.sources[0].row for p in imported] == [3, 6, 9]
+
+
+@pytest.mark.parametrize("first,second", [
+    ("Объект А", "Объект Б"), ("Объект № 1", "Объект 2"),
+    ("Объект А-1", "Объект 12Б"), ("Объект «Зал — 2»", "Объект Северо-Запад / 5"),
+])
+def test_b63_real_names_preserved_and_quantities_bound(tmp_path, first, second):
+    a = _two_sites(tmp_path / "a.xlsx", first, second, (7, 10))
+    b = _two_sites(tmp_path / "b.xlsx", first, second, ("7", "10"))
+    equal = _compare(a, b)
+    assert equal.selected and len(equal.pairs[0].matches) == 2
+    imported = _cli_import(equal.selected.path, tmp_path / "out.json")
+    assert [(p.site, p.quantity) for p in imported] == [(first, 7), (second, 10)]
+    _two_sites(b, first, second, (10, 7))
+    changed = _compare(a, b)
+    assert not changed.selected and changed.pairs[0].relation == Relation.SAME_ITEMS
+    assert len(changed.pairs[0].differences) == 2
+
+
+@pytest.mark.parametrize("kind", ["column", "merge", "cached"])
+def test_b63_other_site_sources(tmp_path, kind):
+    path = tmp_path / "a.xlsx"
+    if kind == "cached":
+        _write(path, [None, 1, '="Объект —"'], _item(), cached="Объект —")
+    elif kind == "merge":
+        _write(path, _item(site="№ ___"), _item(), merges=("J2:J3",))
+    else:
+        _write(path, _item(site="Объект ..."))
+    report = compare_books([path])
+    assert not report.selected and report.books[0].sheets[0].issues
+    imported = _cli_import(path, tmp_path / "out.json")
+    assert imported and all(p.site is None for p in imported)

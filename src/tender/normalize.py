@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["norm_text", "numeric_tokens", "norm_unit", "split_name_mark"]
+__all__ = ["norm_text", "numeric_tokens", "norm_unit", "exact_unit", "split_name_mark"]
 
 # Characters that are turned into a plain space before tokenization.
 _SPACE_REPLACEMENTS: tuple[str, ...] = ("\t", "\n", "\r", '"', "«", "»", "“", "”")
@@ -122,6 +122,12 @@ def _build_unit_index() -> tuple[dict[str, str], list[tuple[re.Pattern[str], str
 
 
 _UNIT_LOOKUP, _UNIT_PATTERNS = _build_unit_index()
+
+
+def exact_unit(raw: str | None) -> str | None:
+    """Известная единица только при полном совпадении без множителей и уточнений."""
+    text = " ".join((raw or "").split())
+    return _UNIT_LOOKUP.get(text.lower())
 
 
 def norm_unit(raw: str | None) -> str | None:

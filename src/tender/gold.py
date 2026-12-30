@@ -179,89 +179,95 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
         closing(openpyxl.load_workbook(source, read_only=True, keep_links=False)) as originals,
     ):
         sheet_name = _choose_sheet(book.sheetnames, source.name)
-        sheet = book[sheet_name]
-        positions: list[Position] = []
-        group: str | None = None
-        section: str | None = None
-
-        rows = _table_rows(sheet, originals[sheet_name])
-        for row_number, row, original, result, address in rows:
-            name_cell = _cell(row, COL_NAME)
-            unit_cell = _cell(row, COL_UNIT)
-            quantity_cell = _cell(row, COL_QUANTITY)
-            note_cell = _cell(row, COL_NOTE)
-
-            text = name_cell.strip() if isinstance(name_cell, str) else ""
-
-            # (1) Group header: switch the group and drop the current section.
-            # Заголовок группы пишется в колонку C и не имеет номера в колонке B.
-            if _GROUP_RE.match(text) and _is_empty(_cell(row, 0)):
-                group = text
-                section = None
-                continue
-
-            # (2) Rows without a textual name carry no position data.
-            if not isinstance(name_cell, str) or not text:
-                continue
-
-            # (3) Totals are neither positions nor sections.
-            if text.lower().startswith(_TOTAL_PREFIX):
-                continue
-
-            # (3a) A table header row: the quantity cell holds «кол-во, ед.» text.
-            if isinstance(quantity_cell, str) and norm_text(quantity_cell).startswith(
-                _QTY_HEADER_PREFIX
-            ):
-                continue
-
-            # (4) A row with neither unit nor quantity is a sub-header.
-            if _is_empty(unit_cell) and _is_empty(quantity_cell):
-                section = text
-                continue
-
-            # (5) Everything else is a position.
-            name, mark = split_name_mark(text)
-            quantity, info = _quantity(original, result, address)
-            if info.warning:
-                _LOG.warning(
-                    "Проверьте количество, лист «%s», %s — %s", sheet_name, info.cell, info.warning
-                )
-            unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
-            note: str | None = (
-                note_cell.strip()
-                if isinstance(note_cell, str) and note_cell.strip()
-                else None
-            )
-
-            # Длинное тире — заполнитель пустой единицы в книге результата.
-            has_unit = unit_text != "—"
-            positions.append(
-                Position(
-                    name=name,
-                    mark=mark,
-                    quantity=quantity,
-                    unit_raw=unit_text or None if has_unit else None,
-                    unit=norm_unit(unit_text or None) if has_unit else None,
-                    category=(
-                        Category.EQUIPMENT
-                        if group is not None and group.startswith(_EQUIPMENT_PREFIX)
-                        else Category.MATERIAL
-                    ),
-                    group=group,
-                    section=section,
-                    customer_supplied=_CUSTOMER_HINT in (note or "").lower(),
-                    note=note,
-                    sources=[
-                        SourceRef(
-                            file=source.name,
-                            sheet=sheet_name,
-                            row=row_number,
-                            snippet=text[:300],
-                            gold_quantity=info,
-                        )
-                    ],
-                )
-            )
-
-        # (6) Duplicates are not merged.
+        positions = read_gold_sheet(book[sheet_name], originals[sheet_name], source.name)
         return PositionList(tender=tender, origin="gold", positions=positions)
+
+
+def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position]:
+    """Прочитать конкретный лист и его исходные формулы без выбора между листами."""
+    sheet_name = sheet.title
+    positions: list[Position] = []
+    group: str | None = None
+    section: str | None = None
+
+    rows = _table_rows(sheet, originals)
+    for row_number, row, original, result, address in rows:
+        name_cell = _cell(row, COL_NAME)
+        unit_cell = _cell(row, COL_UNIT)
+        quantity_cell = _cell(row, COL_QUANTITY)
+        note_cell = _cell(row, COL_NOTE)
+
+        text = name_cell.strip() if isinstance(name_cell, str) else ""
+
+        # (1) Group header: switch the group and drop the current section.
+        # Заголовок группы пишется в колонку C и не имеет номера в колонке B.
+        if _GROUP_RE.match(text) and _is_empty(_cell(row, 0)):
+            group = text
+            section = None
+            continue
+
+        # (2) Rows without a textual name carry no position data.
+        if not isinstance(name_cell, str) or not text:
+            continue
+
+        # (3) Totals are neither positions nor sections.
+        if text.lower().startswith(_TOTAL_PREFIX):
+            continue
+
+        # (3a) A table header row: the quantity cell holds «кол-во, ед.» text.
+        if isinstance(quantity_cell, str) and norm_text(quantity_cell).startswith(
+            _QTY_HEADER_PREFIX
+        ):
+            continue
+
+        # (4) A row with neither unit nor quantity is a sub-header.
+        if _is_empty(unit_cell) and _is_empty(quantity_cell):
+            section = text
+            continue
+
+        # (5) Everything else is a position.
+        name, mark = split_name_mark(text)
+        quantity, info = _quantity(original, result, address)
+        if info.warning:
+            _LOG.warning(
+                "Проверьте количество, лист «%s», %s — %s", sheet_name, info.cell, info.warning
+            )
+        unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
+        note: str | None = (
+            note_cell.strip()
+            if isinstance(note_cell, str) and note_cell.strip()
+            else None
+        )
+
+        # Длинное тире — заполнитель пустой единицы в книге результата.
+        has_unit = unit_text != "—"
+        positions.append(
+            Position(
+                name=name,
+                mark=mark,
+                quantity=quantity,
+                unit_raw=unit_text or None if has_unit else None,
+                unit=norm_unit(unit_text or None) if has_unit else None,
+                category=(
+                    Category.EQUIPMENT
+                    if group is not None and group.startswith(_EQUIPMENT_PREFIX)
+                    else Category.MATERIAL
+                ),
+                group=group,
+                section=section,
+                customer_supplied=_CUSTOMER_HINT in (note or "").lower(),
+                note=note,
+                sources=[
+                    SourceRef(
+                        file=file_name,
+                        sheet=sheet_name,
+                        row=row_number,
+                        snippet=text[:300],
+                        gold_quantity=info,
+                    )
+                ],
+            )
+        )
+
+    # (6) Duplicates are not merged.
+    return positions

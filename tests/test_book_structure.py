@@ -233,8 +233,8 @@ def test_b5_full_import_despite_incorrect_dimensions(tmp_path, bounds):
     assert report.selected.path == a
     assert len(report.pairs[0].matches) == 4
     imported = load_gold(a, "test").positions
-    assert [(p.name, p.quantity, p.sources[0].row) for p in imported] == [
-        (r.position.name, r.position.quantity, r.position.sources[0].row) for r in report.selected.rows
+    assert [(p.name, p.quantity, p.site, p.sources[0].row) for p in imported] == [
+        (r.position.name, r.position.quantity, r.position.site, r.position.sources[0].row) for r in report.selected.rows
     ]
 
 
@@ -260,3 +260,102 @@ def test_b4_changed_layout_after_standard_table(tmp_path):
     report = compare_books([path])
     assert not report.selected and "D3" in report.books[0].exclusion
     assert {issue.row for issue in report.books[0].sheets[0].issues} == {1, 2, 3, 4}
+
+
+def _cli_import(path, output):
+    from tender.cli import main
+    from tender.schema import load_positions
+
+    assert main(["gold", "--book", str(path), "--tender", "test", "--out", str(output)]) == 0
+    return load_positions(output).positions
+
+
+@pytest.mark.parametrize("kind", ["merged", "explicit", "formula", "text", "numeric"])
+def test_b6_selected_sites_survive_cli_and_json(tmp_path, kind):
+    a, b = tmp_path / "a.xlsx", tmp_path / "b.xlsx"
+    if kind in ("merged", "explicit"):
+        _sites(a if kind == "merged" else b)
+        expected = [("Труба", "Объект А"), ("Кран", "Объект А"),
+                    ("Хомут", "Объект Б"), ("Зажим", "Объект Б")]
+        _write(b if kind == "merged" else a, *[_item(name, site=site) for name, site in expected])
+    elif kind == "numeric":
+        _write(a, _item(site=12), _item("Кран"), merges=("J2:J3",))
+        _write(b, _item(site=12), _item("Кран", site=12))
+        expected = [("Муфта", "12"), ("Кран", "12")]
+    else:
+        section = [None, None, "Электрика"]
+        _write(a if kind == "formula" else b, [None, None, '="Объект А"'], section,
+               _item(), cached="Объект А")
+        _write(b if kind == "formula" else a, [None, None, "Объект А"], section, _item())
+        expected = [("Муфта", "Объект А")]
+    before = [a.read_bytes(), b.read_bytes()]
+    report = _compare(a, b)
+    assert report.selected.path == a and len(report.pairs[0].matches) == len(expected)
+    assert [(r.position.name, r.position.site) for r in report.selected.rows] == expected
+    imported = _cli_import(report.selected.path, tmp_path / "new.json")
+    assert [(p.name, p.site) for p in imported] == expected
+    assert imported == [r.position for r in report.selected.rows]
+    assert [a.read_bytes(), b.read_bytes()] == before
+
+
+def test_b6_create_replace_and_preserve_previous_gold(tmp_path, monkeypatch):
+    from tender.schema import load_positions
+    from tender.tender_files import replace_book
+    from tender.workspace import create_tender
+
+    root = tmp_path / "data"
+    monkeypatch.setenv("TENDER_DATA_DIR", str(root))
+    a = _sites(tmp_path / "first.xlsx")
+    b = _sites(tmp_path / "second.xlsx", swap=True)
+    before = [a.read_bytes(), b.read_bytes()]
+    report = _compare(a, b)
+    assert report.selected is None
+    slug = create_tender("Пример", [("лист.pdf", BytesIO(b"pdf"))],
+                         book=(a.name, BytesIO(before[0])))
+    gold = root / "gold" / f"{slug}.json"
+    first = gold.read_bytes()
+    assert [(p.name, p.site) for p in load_positions(gold).positions] == [
+        ("Труба", "Объект А"), ("Кран", "Объект А"),
+        ("Хомут", "Объект Б"), ("Зажим", "Объект Б"),
+    ]
+    replace_book(slug, b.name, BytesIO(before[1]))
+    assert [(p.name, p.site) for p in load_positions(gold).positions] == [
+        ("Труба", "Объект А"), ("Зажим", "Объект А"),
+        ("Хомут", "Объект Б"), ("Кран", "Объект Б"),
+    ]
+    assert any(p.read_bytes() == first for p in root.rglob(gold.name) if p != gold)
+    assert [a.read_bytes(), b.read_bytes()] == before
+
+
+def test_b6_no_object_keeps_other_fields(tmp_path):
+    path = _write(tmp_path / "a.xlsx", [None, None, "ОБОРУДОВАНИЕ 1"],
+                  [None, None, "Зал"], *[[None, 1, "Реле\tР-1", "шт.", "2,5",
+                                          None, None, None, "Заказчик"]] * 2)
+    positions = _cli_import(path, tmp_path / "gold.json")
+    assert [p.sources[0].row for p in positions] == [4, 5]
+    for p in positions:
+        assert p.site is None and p.section == "Зал" and p.group == "ОБОРУДОВАНИЕ 1"
+        assert p.category.value == "equipment" and p.customer_supplied
+        assert (p.name, p.mark, p.unit_raw, p.unit) == ("Реле", "Р-1", "шт.", "шт")
+        assert p.quantity == 2.5 and p.sources[0].gold_quantity.raw == "2,5"
+
+
+@pytest.mark.parametrize("kind", ["formula", "column_formula", "gap", "conflict"])
+def test_b6_no_unconfirmed_site_in_json(tmp_path, kind):
+    path = tmp_path / "a.xlsx"
+    if kind == "formula":
+        _write(path, [None, None, '="Объект А"'], [None, None, "Зал"], _item())
+    elif kind == "column_formula":
+        _write(path, _item(site='="Объект А"'))
+    elif kind == "gap":
+        _write(path, _item(site="А"), [], _item(), merges=("J2:J4",))
+    else:
+        _write(path, [None, None, "Объект А"], _item(site="Объект Б"))
+    assert compare_books([path]).selected is None
+    positions = _cli_import(path, tmp_path / "gold.json")
+    assert positions and all(p.site is None for p in positions)
+
+
+def test_b6_import_stops_at_end_of_merge(tmp_path):
+    path = _write(tmp_path / "a.xlsx", _item(site=5), _item(), _item(), merges=("J2:J3",))
+    assert [p.site for p in _cli_import(path, tmp_path / "gold.json")] == ["5", "5", None]

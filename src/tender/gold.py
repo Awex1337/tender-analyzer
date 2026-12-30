@@ -13,6 +13,7 @@ from typing import Any
 
 import openpyxl
 
+from tender.gold_sites import RESULT_HEADERS, site_rows
 from tender.normalize import norm_text, norm_unit, split_name_mark
 from tender.schema import Category, GoldQuantity, Position, PositionList, SourceRef
 
@@ -28,9 +29,6 @@ COL_NAME = 1
 COL_UNIT = 2
 COL_QUANTITY = 3
 COL_NOTE = 7
-
-# Заголовки листа «Мат» в книге, которую выгружает сама программа: таблица с колонки A.
-RESULT_HEADERS = ("№", "Наименование", "Единица", "Количество", "Цена", "Примечание")
 
 # Group headers are matched case sensitively, totals are not.
 _GROUP_RE = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
@@ -179,7 +177,10 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
         closing(openpyxl.load_workbook(source, read_only=True, keep_links=False)) as originals,
     ):
         sheet_name = _choose_sheet(book.sheetnames, source.name)
-        positions = read_gold_sheet(book[sheet_name], originals[sheet_name], source.name)
+        sheet, raw = book[sheet_name], originals[sheet_name]
+        positions = read_gold_sheet(sheet, raw, source.name)
+        rows = site_rows(sheet, raw, positions, [])
+        positions = [row.position for row in rows]
         return PositionList(tender=tender, origin="gold", positions=positions)
 
 

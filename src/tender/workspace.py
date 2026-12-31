@@ -217,28 +217,42 @@ def require_tender(slug: str) -> None:
     active_folder(slug)
 
 
-def _unique_slug(slug: str) -> str:
-    """Слаг, свободного от каталога: ``slug``, ``slug-2``, ``slug-3`` и т. д.
-
-    Слаги тендеров из корзины тоже заняты: иначе удалённый тендер было бы некуда вернуть.
-    """
-    folder = tenders_dir()
-    for root in (folder, trash_dir(), gold_dir(), work_dir("")):
+def _trashed_slugs() -> set[str]:
+    for root in (tenders_dir(), trash_dir(), gold_dir(), work_dir("")):
         if root.is_symlink():
             raise ValueError("Каталог данных не должен быть ссылкой")
-    trashed = {path.name.rpartition(TRASH_SEPARATOR)[0] for path in trash_dir().glob("*")}
+    try:
+        return {p.name.rpartition(TRASH_SEPARATOR)[0] for p in trash_dir().iterdir()}
+    except FileNotFoundError:
+        return set()
 
-    def taken(name: str) -> bool:
-        return name in trashed or any(
-            os.path.lexists(path)
-            for path in (folder / name, work_dir(name), gold_dir() / f"{name}.json")
-        )
 
-    if not taken(slug):
+def _taken(slug: str, trashed: set[str]) -> bool:
+    if slug in trashed:
+        return True
+    for path in (tenders_dir() / slug, work_dir(slug), gold_dir() / f"{slug}.json"):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def require_free_slug(slug: str) -> None:
+    """Для импорта папки совпадение имён требует отказа, без автонумерации."""
+    if _taken(slug, _trashed_slugs()):
+        raise ValueError(f"Имя «{slug}» уже занято. Проверьте тендеры и корзину.")
+
+
+def _unique_slug(slug: str) -> str:
+    """Свободный слаг для ручного создания с учётом имён в корзине."""
+    trashed = _trashed_slugs()
+    if not _taken(slug, trashed):
         return slug
     for number in range(2, _SLUG_LIMIT + _SLUG_SUFFIX_ROOM):
         candidate = f"{slug}-{number}"
-        if not taken(candidate):
+        if not _taken(candidate, trashed):
             return candidate
     raise ValueError(f"не удалось подобрать имя каталога для «{slug}»")
 
@@ -256,6 +270,18 @@ def _read_book(path: Path, slug: str) -> object:
         return load_gold(path, slug)
     except Exception as error:  # noqa: BLE001 — книга пользователя любого происхождения
         raise ValueError(f"не удалось прочитать книгу «{path.name}»: {error}") from error
+
+
+def write_tender_info(folder: Path, name: str) -> None:
+    """Записать название и дату в новый, ещё не опубликованный каталог."""
+    (folder / _INFO_NAME).write_text(
+        json.dumps(
+            {"title": name, "created_at": datetime.now().isoformat(timespec="seconds")},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
 
 @storage_lock()
@@ -303,15 +329,7 @@ def create_tender(
             # Книга читается до переименования: битая книга не создаёт тендер.
             positions = _read_book(book_path, slug)
 
-        (tmp / _INFO_NAME).write_text(
-            json.dumps(
-                {"title": name, "created_at": datetime.now().isoformat(timespec="seconds")},
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
+        write_tender_info(tmp, name)
         os.replace(tmp, tenders_dir() / slug)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

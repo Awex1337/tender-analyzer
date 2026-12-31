@@ -392,6 +392,35 @@ def test_fast_confirmation_requires_the_displayed_book(local, replacing):
             assert copy.read_bytes() == data
 
 
+def test_retry_after_fast_switch_respects_another_tabs_replacement(local):
+    for name, quantity in (("А.xlsx", 4), ("Б.xlsx", 8), ("В.xlsx", 12)):
+        book(local, name, ("Реле", quantity))
+    report = import_tender_folder(local)
+    slug = report.slug
+    a, b, c = report.options
+    choose_book(slug, c, book_state(slug).revision)
+    first, other = (click(app(), f"open-{slug}") for _ in range(2))
+    for tab in (first, other):
+        next(btn for btn in tab.button if btn.label == "Изменить выбранный расчёт").click().run()
+
+    first.selectbox(key=f"reference-book-{slug}").set_value(b)
+    click(first, f"choose-{slug}")
+    assert "подтвердите ещё раз" in first.error[0].value
+    assert book_state(slug).current == c
+
+    # Пока первая вкладка ждёт повторного подтверждения, другая заменяет эталон.
+    click(other, f"choose-{slug}")
+    assert book_state(slug).current == a
+    click(first, f"choose-{slug}")
+    assert "другой вкладке" in first.error[0].value
+    folder = tenders_dir() / slug
+    assert json.loads((folder / "book-choice.json").read_bytes())["source"] == str(a)
+    assert load_positions(gold_dir() / f"{slug}.json").positions[0].quantity == 4
+    backup, = (folder / "old-books").iterdir()
+    assert (backup / c).read_bytes() == (folder / "calculations" / c).read_bytes()
+    assert load_positions(backup / "gold" / f"{slug}.json").positions[0].quantity == 12
+
+
 @pytest.mark.parametrize("longer", ["А.xlsx", "В.xlsx"])
 def test_comparison_names_with_reverse_selection(local, longer):
     for name in ("А.xlsx", "В.xlsx"):

@@ -152,7 +152,11 @@ def _publish(stage: Path, gold: Path, result: FolderImport) -> None:
     except BaseException:
         # Не убирать чужой эталон при конфликте или наш после успешного rename.
         if stage.exists() and result.gold_ready and os.path.lexists(reference):
-            if os.path.samestat(gold.stat(), reference.lstat()):
+            # Запись на месте меняет содержимое обоих имён жёсткой ссылки.
+            if (
+                os.path.samestat(gold.stat(), reference.lstat())
+                and sha256_file(gold) == result.gold_sha256
+            ):
                 reference.unlink()
         raise
 

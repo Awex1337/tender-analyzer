@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import unicodedata
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +32,7 @@ class Snapshot:
 def _folders(root: Directory) -> dict[str, str]:
     found = {}
     for name in sorted(os.listdir(root.fd)):
-        key = " ".join(name.casefold().split())
+        key = " ".join(unicodedata.normalize("NFC", name).casefold().split())
         if key == "расчёты":
             key = CALCULATIONS
         if key not in (DOCUMENTS, CALCULATIONS):

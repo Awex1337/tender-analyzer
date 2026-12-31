@@ -1,13 +1,18 @@
 """Импорт одной вымышленной папки. Никаких внешних данных, модели и OCR."""
 
 import errno
+import fcntl
 import io
+import multiprocessing
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import unicodedata
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Barrier
 
@@ -59,6 +64,41 @@ def _no_import():
     assert not list_tenders()
     assert not _files(data_dir())
     assert not list(tenders_dir().glob("*"))
+
+
+_NFD_CALC = unicodedata.normalize("NFD", "Расчёты")
+
+
+@pytest.mark.parametrize("name", [_NFD_CALC, f"  {_NFD_CALC.upper()}  ", "Расчёты", "Расчеты"])
+def test_calculation_folder_normalization_is_only_for_matching(source, name):
+    original = unicodedata.normalize("NFD", "счёт.xlsx")
+    _book(source / name / original, 91)
+    _book(source / "Расчёты копия" / "другая.xlsx", 12)
+    before = _files(source)
+    result = import_tender_folder(source)
+    assert result.gold_ready and result.selected == Path(original)
+    assert load_positions(gold_dir() / "primer.json").positions[0].quantity == 91
+    assert _files(source) == before
+    assert load_folder_import(result.slug) == result
+
+
+@pytest.mark.parametrize("other", ["Расчеты", "Расчёты"])
+def test_ambiguous_nfd_calculation_folder(source, other):
+    _book(source / other / "лист.xlsx", 12)
+    _book(source / _NFD_CALC / "лист.xlsx", 91)
+    before = _files(source)
+    with pytest.raises(ValueError, match="Неоднозначный"):
+        import_tender_folder(source)
+    assert _files(source) == before
+    _no_import()
+
+
+def test_nfd_calculation_folder_cannot_be_a_link(source):
+    outside = _book(source.parent / "other" / "лист.xlsx", 91)
+    (source / _NFD_CALC).symlink_to(outside.parent)
+    with pytest.raises(ValueError, match="ссылкой"):
+        import_tender_folder(source)
+    _no_import()
 
 
 def test_import_and_restore_without_originals(source):
@@ -502,3 +542,184 @@ import_tender_folder(sys.argv[1])
     with pytest.raises(ValueError, match="занято"):
         import_tender_folder(source)
     assert _files(data_dir()) == before
+
+
+def _writer(pipe, role, source, out):
+    """Отдельный процесс. Сообщаем о настоящем конфликте flock без ожиданий по таймеру."""
+    from tender import cli
+
+    flock = fcntl.flock
+
+    def observe(fd, operation):
+        if operation == fcntl.LOCK_EX:
+            try:
+                return flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pipe.send("blocked")
+        return flock(fd, operation)
+
+    fcntl.flock = observe
+    if role == "cli":
+        save = cli.save_positions
+
+        def write(path, positions):
+            pipe.send("writing")
+            assert pipe.recv() == "write"
+            save(path, positions)
+
+        cli.save_positions = write
+        args = ["gold", "--book", str(source.parent / "manual.xlsx"), "--tender", "primer"]
+        if out is not None:
+            args.extend(["--out", out])
+        pipe.send(("cli", cli.main(args)))
+        return
+
+    rename = Path.rename
+
+    def publish(path, target):
+        pipe.send("linked")
+        if pipe.recv() == "fail":
+            raise OSError(errno.EIO, "rename failed")
+        return rename(path, target)
+
+    Path.rename = publish
+    try:
+        result = import_tender_folder(source)
+    except KeyboardInterrupt:
+        pipe.send("interrupted")
+    except ValueError as error:
+        pipe.send(str(error))
+    else:
+        pipe.send(("import", result.gold_ready))
+
+
+@contextmanager
+def _process(role, source, out=None):
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_writer, args=(child, role, source, out))
+    process.start()
+    child.close()
+    try:
+        yield process, parent
+        process.join(timeout=15)
+        assert process.exitcode == 0
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=5)
+
+
+def _event(pipe):
+    assert pipe.poll(15), "Процесс не ответил"
+    return pipe.recv()
+
+
+def _reference_quantity():
+    return load_positions(gold_dir() / "primer.json").positions[0].quantity
+
+
+@pytest.mark.parametrize("outcome, output", [
+    ("commit", "default"), ("commit", "explicit"), ("commit", "alias"),
+    ("interrupt", "explicit"), ("interrupt", "default"), ("fail", "relative"),
+])
+def test_gold_waits_for_import_publication(source, outcome, output):
+    _book(source / "Расчеты" / "лист.xlsx", 27)
+    _book(source.parent / "manual.xlsx", 95)
+    gold = gold_dir() / "primer.json"
+    with _process("import", source) as (importer, first):
+        assert _event(first) == "linked"
+        assert _reference_quantity() == 27 and not list_tenders()
+        if output == "alias":
+            alias = source.parent / "alias"
+            alias.symlink_to(gold.parent)
+            out = str(alias / gold.name)
+        else:
+            out = {"default": None, "explicit": str(gold), "relative": os.path.relpath(gold)}[output]
+        with _process("cli", source, out) as (_, second):
+            assert _event(second) == "blocked"
+            assert _reference_quantity() == 27
+            if outcome == "interrupt":
+                os.kill(importer.pid, signal.SIGINT)
+                assert _event(first) == "interrupted"
+            else:
+                first.send(outcome)
+                status = _event(first)
+                if outcome == "commit":
+                    assert status == ("import", True)
+                else:
+                    assert "rename failed" in status
+
+            # CLI уже держит блокировку. Проверяем итог импорта до ручной записи.
+            assert _event(second) == "writing"
+            if outcome == "commit":
+                assert _reference_quantity() == 27
+                assert raw_files("primer") == ["схема.dwg"]
+            else:
+                assert not gold.exists() and not list_tenders()
+            second.send("write")
+            assert _event(second) == ("cli", 0)
+
+    assert _reference_quantity() == 95
+    if outcome == "commit":
+        report = load_folder_import("primer")
+        assert not report.gold_ready and report.warnings
+        assert report.books[0].rows[0].position.quantity == 27
+    else:
+        assert not list(tenders_dir().iterdir())
+
+
+def test_gold_writes_first_and_import_preserves_it(source):
+    _book(source / "Расчеты" / "лист.xlsx", 27)
+    _book(source.parent / "manual.xlsx", 95)
+    with _process("cli", source) as (_, first):
+        assert _event(first) == "writing"
+        with _process("import", source) as (_, second):
+            assert _event(second) == "blocked"
+            first.send("write")
+            assert _event(first) == ("cli", 0)
+            assert "уже занято" in _event(second)
+    assert _reference_quantity() == 95 and not list_tenders()
+
+
+def test_separate_gold_output_preserves_import(source, monkeypatch):
+    from tender import cli
+
+    _book(source / "Расчеты" / "лист.xlsx", 27)
+    result = import_tender_folder(source)
+    manual = _book(source.parent / "manual.xlsx", 95)
+    out = source.parent / "separate" / "gold.json"
+    read = cli.load_gold
+
+    def read_unlocked(*args):
+        fd = os.open(data_dir(), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        return read(*args)
+
+    monkeypatch.setattr(cli, "load_gold", read_unlocked)
+    assert cli.main(["gold", "--book", str(manual), "--tender", "primer", "--out", str(out)]) == 0
+    assert load_positions(out).positions[0].quantity == 95
+    assert _reference_quantity() == 27 and load_folder_import("primer") == result
+
+
+def test_rollback_preserves_changed_contents_of_same_inode(source, monkeypatch):
+    from tender.gold import load_gold
+    from tender.schema import save_positions
+
+    _book(source / "Расчеты" / "лист.xlsx", 27)
+    manual = _book(source.parent / "manual.xlsx", 95)
+
+    def overwrite_then_fail(path, target):
+        gold = gold_dir() / "primer.json"
+        save_positions(gold, load_gold(manual, "primer"))
+        assert gold.samefile(path.parent / "gold.json")
+        raise OSError(errno.EIO, "rename failed")
+
+    monkeypatch.setattr(Path, "rename", overwrite_then_fail)
+    with pytest.raises(ValueError, match="rename failed"):
+        import_tender_folder(source)
+    assert _reference_quantity() == 95 and not list_tenders()

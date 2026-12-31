@@ -38,6 +38,7 @@ from tender.legacy_io import load_legacy_xlsx
 from tender.llm.client import LLMClient, LLMError
 from tender.pdf.ocr import OcrUnavailable, make_ocr
 from tender.schema import PositionList, load_positions, save_positions
+from tender.storage_lock import storage_lock
 
 __all__ = ["main"]
 
@@ -80,7 +81,9 @@ def _run_gold(args: argparse.Namespace) -> int:
     positions = load_gold(book, args.tender)
 
     target = Path(args.out) if args.out else gold_dir() / f"{args.tender}.json"
-    save_positions(target, positions)
+    # Explicit --out can name the same reference, including through an alias.
+    with storage_lock():
+        save_positions(target, positions)
 
     print(f"Всего позиций: {len(positions.positions)}")
     for group, count in _group_counts(positions).items():

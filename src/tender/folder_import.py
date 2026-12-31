@@ -5,7 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -24,6 +24,7 @@ from tender.storage_lock import active_folder, storage_lock
 from tender.workspace import require_free_slug, slugify, tenders_dir, write_tender_info
 
 _REPORT = "folder-import.json"
+ACTIVE_CHANGED = "Активная книга или эталон изменились после импорта."
 
 
 class RowDifference(BaseModel):
@@ -106,25 +107,54 @@ def _report(
     )
 
 
-def _prepare(
-    stage: Path, gold: Path, slug: str, snapshot: Snapshot, hashes: dict[Path, str],
+@dataclass(frozen=True)
+class FolderPreview:
+    source: Path
+    snapshot: Snapshot
+    report: FolderImport
+
+
+def _analyze(
+    stage: Path, slug: str, snapshot: Snapshot, hashes: dict[Path, str],
 ) -> FolderImport:
     root = stage / "calculations"
-    docs = [p for p in hashes if p.is_relative_to(stage / "raw")]
-    if not any(p.stat().st_size for p in docs):
+    if not snapshot.document_bytes:
         raise ValueError("В папке «Документы с площадки» нет непустых исходных файлов.")
     comparison = compare_books(p for p in hashes if p.is_relative_to(root))
     if any(book.sha256 != hashes[book.path] for book in comparison.books):
         raise ValueError("Не удалось подтвердить содержимое копий расчётов.")
-    result = _report(slug, len(docs), snapshot, root, comparison)
-    selected = comparison.selected
-    if selected:
+    return _report(slug, snapshot.documents, snapshot, root, comparison)
+
+
+def preview_folder(source: Path) -> FolderPreview:
+    """Без публикации и без чтения содержимого документов площадки."""
+    source = source.absolute()
+    try:
+        separate(checked(source), checked(data_dir().absolute()))
+        with TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "calculations").mkdir()
+            snapshot, hashes = scan(source, stage, preview=True)
+            report = _analyze(stage, slugify(source.name), snapshot, hashes)
+            if scan(source)[0] != snapshot:
+                raise ValueError(CHANGED)
+            return FolderPreview(source, snapshot, report)
+    except ControlError as error:
+        raise ValueError(str(error)) from error
+
+
+def _prepare(
+    stage: Path, gold: Path, slug: str, snapshot: Snapshot, hashes: dict[Path, str],
+) -> FolderImport:
+    result = _analyze(stage, slug, snapshot, hashes)
+    if result.selected:
+        selected = stage / "calculations" / result.selected
         # Отдельная активная книга нужна для прежних операций скачивания и замены.
-        active = stage / selected.path.name
-        with selected.path.open("rb") as src, active.open("xb") as dst:
+        active = stage / selected.name
+        with selected.open("rb") as src, active.open("xb") as dst:
             shutil.copyfileobj(src, dst)
-        hashes[active] = hashes[selected.path]
-        if sha256_file(active) != selected.sha256:
+        hashes[active] = hashes[selected]
+        if sha256_file(active) != hashes[selected]:
             raise ValueError("Выбранная книга изменилась после сравнения.")
         save_positions(gold, load_gold(active, slug))
         result.gold_sha256 = sha256_file(gold)
@@ -136,10 +166,14 @@ def _prepare(
 
 
 @storage_lock()
-def _publish(stage: Path, gold: Path, result: FolderImport) -> None:
+def _publish(
+    stage: Path, gold: Path, result: FolderImport, source: Path, snapshot: Snapshot,
+) -> None:
     """Каталог виден в списке только после публикации готового эталона."""
     slug = result.slug
     require_free_slug(slug)
+    if scan(source)[0] != snapshot:
+        raise ValueError(CHANGED)
     target = tenders_dir() / slug
     reference = gold_dir() / f"{slug}.json"
     try:
@@ -161,7 +195,9 @@ def _publish(stage: Path, gold: Path, result: FolderImport) -> None:
         raise
 
 
-def import_tender_folder(source: str | Path, title: str | None = None) -> FolderImport:
+def import_tender_folder(
+    source: str | Path, title: str | None = None, *, preview: FolderPreview | None = None,
+) -> FolderImport:
     """Создать новый тендер. При совпадении слага отказать без обновления."""
     source = Path(source).absolute()
     name = (source.name if title is None else title).strip()
@@ -179,11 +215,15 @@ def import_tender_folder(source: str | Path, title: str | None = None) -> Folder
             (stage / "raw").mkdir(parents=True)
             (stage / "calculations").mkdir()
             snapshot, hashes = scan(source, stage)
+            if preview is not None and (
+                source != preview.source or snapshot != preview.snapshot
+                or any(hashes.get(stage / "calculations" / book.path) != book.sha256
+                       for book in preview.report.books)
+            ):
+                raise ValueError(CHANGED)
             write_tender_info(stage, name)
             result = _prepare(stage, gold, slug, snapshot, hashes)
-            if scan(source)[0] != snapshot:
-                raise ValueError(CHANGED)
-            _publish(stage, gold, result)
+            _publish(stage, gold, result, source, snapshot)
             return result
     except ControlError as error:
         raise ValueError(str(error)) from error
@@ -240,5 +280,5 @@ def load_folder_import(slug: str) -> FolderImport | None:
             or sha256_file(gold) != report.gold_sha256
         ):
             report.gold_ready = False
-            report.warnings += ("Активная книга или эталон изменились после импорта.",)
+            report.warnings += (ACTIVE_CHANGED,)
     return report

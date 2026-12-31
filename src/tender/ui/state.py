@@ -69,6 +69,7 @@ def open_draft() -> None:
 def close_draft() -> None:
     """Вернуться от нового тендера к выбранному."""
     st.session_state.pop(_DRAFT_KEY, None)
+    st.session_state.pop("folder-preview", None)
 
 
 def is_draft() -> bool:

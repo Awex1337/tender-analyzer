@@ -17,6 +17,7 @@ from pathlib import Path
 import streamlit as st
 
 from tender.bench import CSV_HEADER, BenchRow, read_bench_rows
+from tender.book_choice import book_state
 from tender.books import comparison_books
 from tender.config import gold_dir, work_dir
 from tender.edited_export import FEEDBACK_NAME, feedback_text, write_feedback
@@ -27,6 +28,8 @@ from tender.hints import Hint, find_hints
 from tender.origin import TechFiles, load_tech_files, position_origin
 from tender.review import first_source, name_with_mark, source_files, source_place, unit_or_dash
 from tender.schema import Position, PositionList, load_positions
+from tender.storage_lock import storage_lock
+from tender.ui.calculations import load_state
 from tender.ui.file_view import download_file
 from tender.ui.places import first_place, open_column, open_labels
 from tender.ui.rows import format_quantity, in_file, matches, matches_position
@@ -237,12 +240,16 @@ def _hints(slug: str, report: EvalReport) -> list[Hint | None]:
         return []
 
 
-def _run(slug: str, signature: tuple[str, str, str]) -> None:
+def _run(slug: str, signature: tuple) -> None:
     """Сверить перечень с эталоном и запомнить отчёты и подсказки вместе с подписью данных."""
     try:
-        before, after = compare(slug)
+        with storage_lock():
+            current = book_state(slug)
+            if current.warning or current.revision != signature[-1]:
+                raise ValueError("Эталон изменился. Проверьте выбор на экране «Документы».")
+            before, after = compare(slug)
     except (ValueError, OSError) as error:
-        set_error(error)
+        set_error(error if type(error) is ValueError else "Не удалось проверить эталон и перечень.")
         return
     st.session_state["quality"] = (signature, before, after, _hints(slug, after))
 
@@ -473,6 +480,12 @@ def _book_buttons(slug: str) -> None:
 
 def _comparison(slug: str, place: st.delta_generator.DeltaGenerator) -> None:
     """Кнопка сравнения в ``place`` и его результат."""
+    state = load_state(slug)
+    if state is None:
+        return
+    if state.warning:
+        st.warning(state.warning)
+        return
     if not (gold_dir() / f"{slug}{_GOLD_SUFFIX}").is_file():
         st.info("Книга «Расчет» к тендеру не добавлена, сравнить не с чем. Её можно добавить на экране «Документы».")
         return
@@ -483,7 +496,7 @@ def _comparison(slug: str, place: st.delta_generator.DeltaGenerator) -> None:
     except (ValueError, OSError) as error:
         st.error(str(error))
         return
-    signature = (slug, edits.base, edits.model_dump_json())
+    signature = (slug, edits.base, edits.model_dump_json(), state.revision)
     stored = st.session_state.get("quality")
     same_tender = stored is not None and stored[0][0] == slug
     with place:

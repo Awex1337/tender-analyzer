@@ -10,14 +10,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from datetime import datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import IO
 
-from tender.books import is_book
-from tender.config import gold_dir, work_dir
-from tender.gold import load_gold
+from tender.book_choice import replace_book
+from tender.config import work_dir
 from tender.ingest.inventory import load_inventory, sha256_file
 from tender.ingest.names import is_service_path
 from tender.ingest.overrides import (
@@ -34,7 +32,6 @@ from tender.ingest.unpack import (
     UNPACKED_SUFFIX,
     unpack_all,
 )
-from tender.schema import save_positions
 from tender.storage_lock import storage_lock
 from tender.upload_paths import upload_paths
 from tender.workspace import save_file, tenders_dir
@@ -50,7 +47,6 @@ __all__ = [
 
 _REMOVED_NAME = "removed"
 _ARCHIVES_NAME = "removed-archives"
-_BOOKS_NAME = "old-books"
 
 # Типы убранных файлов, заданные вручную: файл в ``removed`` — его прежние пути и правка.
 _REMOVED_TYPES_NAME = "removed.overrides.json"
@@ -271,32 +267,3 @@ def restore_document(slug: str, path: str) -> None:
     overrides[key] = DocOverride.model_validate(kept["override"])
     save_overrides(overrides_path, overrides)
     _save_removed_types(slug, types)
-
-
-@storage_lock()
-def replace_book(slug: str, name: str, stream: IO[bytes]) -> None:
-    """Добавить или заменить книгу «Расчет».
-
-    Новая книга сначала читается: битая не затрагивает прежнюю. Прежние
-    книги рядом с ``raw`` уходят в папку ``old-books``.
-    """
-    folder = tenders_dir() / slug
-    base = PurePosixPath(name.replace("\\", "/")).name
-    with TemporaryDirectory(dir=folder, prefix=".book-") as tmp:
-        staged = Path(tmp) / base
-        save_file(staged, stream)
-        try:
-            positions = load_gold(staged, slug)
-        except Exception as error:  # noqa: BLE001 — книга пользователя любого происхождения
-            raise ValueError(f"не удалось прочитать книгу «{base}»: {error}") from error
-        stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
-        for old in sorted(folder.iterdir()):
-            if old.is_file() and is_book(old):
-                _move(old, _free(folder / _BOOKS_NAME / stamp / old.name))
-        _move(staged, _free(folder / base))
-    gold = gold_dir() / f"{slug}.json"
-    if gold.is_file():
-        kept = folder / _BOOKS_NAME / stamp / gold.name
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(gold, kept)
-    save_positions(gold, positions)

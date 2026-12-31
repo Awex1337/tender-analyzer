@@ -13,11 +13,16 @@ _local = threading.local()
 
 
 @contextmanager
-def storage_lock() -> Iterator[None]:
-    """Вложенные изменения из одного потока используют уже взятую блокировку."""
-    root = data_dir()
+def storage_lock(*, root: Path | None = None) -> Iterator[None]:
+    """По умолчанию блокируем текущее хранилище, для экспорта — целевое."""
+    if root is None:
+        root = data_dir()
     key = (os.getpid(), root)
-    if getattr(_local, "owner", None) == key:
+    owner = getattr(_local, "owner", None)
+    if owner is not None and owner[0] == key[0]:
+        # Один каталог может быть указан относительным путём или через ссылку.
+        if owner != key and not root.samefile(owner[1]):
+            raise ValueError("Нельзя одновременно блокировать два хранилища.")
         yield
         return
     root.mkdir(parents=True, exist_ok=True)

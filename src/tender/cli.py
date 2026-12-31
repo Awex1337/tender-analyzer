@@ -11,7 +11,9 @@ import argparse
 import dataclasses
 import sys
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from tender.config import (
@@ -75,15 +77,34 @@ def _group_counts(positions: PositionList) -> dict[str, int]:
     return {group: counts[group] for group in sorted(counts)}
 
 
+def _save_gold(target: Path, positions: PositionList) -> None:
+    """Lock the destination store even when --out points outside TENDER_DATA_DIR."""
+    try:
+        path = target.resolve()
+    except RuntimeError as error:
+        raise ValueError("Не удалось разрешить путь к эталону.") from error
+    # Use the same resolved path for locking and writing. A new store may
+    # have no tenders or queue yet, so only the gold/<name>.json layout matters.
+    reference = path.parent.name == "gold" and path.suffix.lower() == ".json"
+    with storage_lock(root=path.parent.parent) if reference else nullcontext():
+        # A hard link outside gold has no unique storage root. Replace just
+        # the requested name instead of truncating another name's contents.
+        if path.exists() and path.stat().st_nlink > 1:
+            with TemporaryDirectory(dir=path.parent, prefix=".gold-") as tmp:
+                staged = Path(tmp) / "gold.json"
+                save_positions(staged, positions)
+                staged.replace(path)
+        else:
+            save_positions(path, positions)
+
+
 def _run_gold(args: argparse.Namespace) -> int:
     """Load the reference estimate and store it as JSON."""
     book = _require_file(args.book)
     positions = load_gold(book, args.tender)
 
     target = Path(args.out) if args.out else gold_dir() / f"{args.tender}.json"
-    # Explicit --out can name the same reference, including through an alias.
-    with storage_lock():
-        save_positions(target, positions)
+    _save_gold(target, positions)
 
     print(f"Всего позиций: {len(positions.positions)}")
     for group, count in _group_counts(positions).items():

@@ -544,8 +544,10 @@ import_tender_folder(sys.argv[1])
     assert _files(data_dir()) == before
 
 
-def _writer(pipe, role, source, out):
+def _writer(pipe, role, source, out, store):
     """Отдельный процесс. Сообщаем о настоящем конфликте flock без ожиданий по таймеру."""
+    if store is not None:
+        os.environ["TENDER_DATA_DIR"] = str(store)
     from tender import cli
 
     flock = fcntl.flock
@@ -583,6 +585,17 @@ def _writer(pipe, role, source, out):
         return rename(path, target)
 
     Path.rename = publish
+    if role == "rollback":
+        unlink = Path.unlink
+
+        def pause_before_unlink(path, *args, **kwargs):
+            if path == gold_dir() / "primer.json":
+                # Условие отката, включая проверку SHA-256, уже выполнено.
+                pipe.send("checked")
+                assert pipe.recv() == "unlink"
+            return unlink(path, *args, **kwargs)
+
+        Path.unlink = pause_before_unlink
     try:
         result = import_tender_folder(source)
     except KeyboardInterrupt:
@@ -594,10 +607,10 @@ def _writer(pipe, role, source, out):
 
 
 @contextmanager
-def _process(role, source, out=None):
+def _process(role, source, out=None, *, store=None):
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
-    process = ctx.Process(target=_writer, args=(child, role, source, out))
+    process = ctx.Process(target=_writer, args=(child, role, source, out, store))
     process.start()
     child.close()
     try:
@@ -620,31 +633,45 @@ def _reference_quantity():
     return load_positions(gold_dir() / "primer.json").positions[0].quantity
 
 
-@pytest.mark.parametrize("outcome, output", [
-    ("commit", "default"), ("commit", "explicit"), ("commit", "alias"),
-    ("interrupt", "explicit"), ("interrupt", "default"), ("fail", "relative"),
+@pytest.mark.parametrize("outcome, output, external", [
+    ("commit", "default", False), ("commit", "explicit", False), ("commit", "alias", False),
+    ("interrupt", "explicit", False), ("interrupt", "default", False), ("fail", "relative", False),
+    ("commit", "explicit", True), ("commit", "relative", True), ("commit", "alias", True),
+    ("interrupt", "explicit", True), ("fail", "relative", True),
+    ("rollback", "explicit", True), ("rollback", "file_link", True),
 ])
-def test_gold_waits_for_import_publication(source, outcome, output):
+def test_gold_waits_for_import_publication(source, outcome, output, external):
     _book(source / "Расчеты" / "лист.xlsx", 27)
     _book(source.parent / "manual.xlsx", 95)
     gold = gold_dir() / "primer.json"
-    with _process("import", source) as (importer, first):
+    other = source.parent / "other-store" if external else None
+    if other:
+        other.mkdir()
+    role = "rollback" if outcome == "rollback" else "import"
+    with _process(role, source) as (importer, first):
         assert _event(first) == "linked"
         assert _reference_quantity() == 27 and not list_tenders()
-        if output == "alias":
+        if outcome == "rollback":
+            first.send("fail")
+            assert _event(first) == "checked"
+        if output == "file_link":
+            alias = source.parent / "reference"
+            alias.symlink_to(gold.relative_to(source.parent))
+            out = str(alias)
+        elif output == "alias":
             alias = source.parent / "alias"
             alias.symlink_to(gold.parent)
             out = str(alias / gold.name)
         else:
             out = {"default": None, "explicit": str(gold), "relative": os.path.relpath(gold)}[output]
-        with _process("cli", source, out) as (_, second):
+        with _process("cli", source, out, store=other) as (_, second):
             assert _event(second) == "blocked"
             assert _reference_quantity() == 27
             if outcome == "interrupt":
                 os.kill(importer.pid, signal.SIGINT)
                 assert _event(first) == "interrupted"
             else:
-                first.send(outcome)
+                first.send("unlink" if outcome == "rollback" else outcome)
                 status = _event(first)
                 if outcome == "commit":
                     assert status == ("import", True)
@@ -662,6 +689,8 @@ def test_gold_waits_for_import_publication(source, outcome, output):
             assert _event(second) == ("cli", 0)
 
     assert _reference_quantity() == 95
+    if other:
+        assert not list(other.iterdir())
     if outcome == "commit":
         report = load_folder_import("primer")
         assert not report.gold_ready and report.warnings
@@ -670,10 +699,13 @@ def test_gold_waits_for_import_publication(source, outcome, output):
         assert not list(tenders_dir().iterdir())
 
 
-def test_gold_writes_first_and_import_preserves_it(source):
+@pytest.mark.parametrize("external", [False, True])
+def test_gold_writes_first_and_import_preserves_it(source, external):
     _book(source / "Расчеты" / "лист.xlsx", 27)
     _book(source.parent / "manual.xlsx", 95)
-    with _process("cli", source) as (_, first):
+    out = str(gold_dir() / "primer.json") if external else None
+    other = source.parent / "other-store" if external else None
+    with _process("cli", source, out, store=other) as (_, first):
         assert _event(first) == "writing"
         with _process("import", source) as (_, second):
             assert _event(second) == "blocked"
@@ -681,6 +713,8 @@ def test_gold_writes_first_and_import_preserves_it(source):
             assert _event(first) == ("cli", 0)
             assert "уже занято" in _event(second)
     assert _reference_quantity() == 95 and not list_tenders()
+    if other:
+        assert not other.exists()
 
 
 def test_separate_gold_output_preserves_import(source, monkeypatch):
@@ -723,3 +757,79 @@ def test_rollback_preserves_changed_contents_of_same_inode(source, monkeypatch):
     with pytest.raises(ValueError, match="rename failed"):
         import_tender_folder(source)
     assert _reference_quantity() == 95 and not list_tenders()
+
+
+def test_crossed_gold_exports_only_lock_the_destination(source):
+    a, b = data_dir(), source.parent / "other-store"
+    other_source = source.parent / "second" / "Пример"
+    _book(source.parent / "manual.xlsx", 27)
+    _book(other_source.parent / "manual.xlsx", 95)
+    target_a, target_b = (store / "gold" / "primer.json" for store in (a, b))
+    # Оба процесса должны дойти до записи одновременно, пока ни один не отпустил блокировку.
+    with _process("cli", source, str(target_b), store=a) as (_, first):
+        assert _event(first) == "writing"
+        with _process("cli", other_source, str(target_a), store=b) as (_, second):
+            assert _event(second) == "writing"
+            second.send("write")
+            first.send("write")
+            assert _event(second) == _event(first) == ("cli", 0)
+    assert load_positions(target_a).positions[0].quantity == 95
+    assert load_positions(target_b).positions[0].quantity == 27
+
+
+def test_nested_export_reuses_same_store_and_refuses_second_lock(source, monkeypatch):
+    from tender import cli
+    from tender.storage_lock import storage_lock
+
+    manual = _book(source.parent / "manual.xlsx", 95)
+    args = ["gold", "--book", str(manual), "--tender", "primer"]
+    root = data_dir()
+    root.mkdir()
+    alias = source.parent / "alias"
+    alias.symlink_to(root)
+    other = source.parent / "other-store"
+    other.mkdir()
+    monkeypatch.setenv("TENDER_DATA_DIR", str(alias))
+    with storage_lock():
+        monkeypatch.setattr(fcntl, "flock", lambda *_: pytest.fail("Повторный захват блокировки"))
+        assert cli.main(args) == 0
+        assert cli.main([*args, "--out", str(other / "gold" / "primer.json")]) == 1
+        assert _reference_quantity() == 95 and not list(other.iterdir())
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_standalone_export_needs_no_local_store(source, monkeypatch, unavailable):
+    from tender import cli
+
+    local = source.parent / "local"
+    if unavailable:
+        local.write_bytes(b"not a directory")
+    monkeypatch.setenv("TENDER_DATA_DIR", str(local / "data"))
+    manual = _book(source.parent / "manual.xlsx", 95)
+    out = source.parent / "export" / "result.json"
+    assert cli.main(["gold", "--book", str(manual), "--tender", "primer", "--out", str(out)]) == 0
+    assert load_positions(out).positions[0].quantity == 95
+    if unavailable:
+        assert local.read_bytes() == b"not a directory"
+    else:
+        assert not local.exists()
+
+
+def test_export_to_another_hard_link_does_not_change_publishing_reference(source):
+    _book(source / "Расчеты" / "лист.xlsx", 27)
+    _book(source.parent / "manual.xlsx", 95)
+    gold = gold_dir() / "primer.json"
+    alias = source.parent / "copy.json"
+    with _process("import", source) as (_, first):
+        assert _event(first) == "linked"
+        os.link(gold, alias)
+        with _process("cli", source, str(alias), store=source.parent / "other-store") as (_, second):
+            assert _event(second) == "writing"
+            second.send("write")
+            assert _event(second) == ("cli", 0)
+        assert _reference_quantity() == 27
+        assert load_positions(alias).positions[0].quantity == 95
+        assert not alias.samefile(gold)
+        first.send("commit")
+        assert _event(first) == ("import", True)
+    assert load_folder_import("primer").gold_ready

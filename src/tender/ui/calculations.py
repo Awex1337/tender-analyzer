@@ -7,6 +7,7 @@ import streamlit as st
 
 from tender.book_analysis import BookAnalysis
 from tender.book_choice import BookState, book_state, choose_book
+from tender.book_comparison import Relation
 from tender.folder_import import FolderImport
 from tender.ui.book_rows import comparison_rows, details
 from tender.ui.local_folder import local_mode
@@ -99,8 +100,10 @@ def preview_summary(report: FolderImport) -> None:
     _summary(report)
     if report.selected:
         st.text(f"Автоматический выбор — {report.selected}")
-    elif report.books:
+    elif report.options:
         st.info("Расчёты требуют проверки. После импорта можно выбрать эталон.")
+    elif report.books:
+        st.info("Документы можно импортировать без эталона и позже добавить другую книгу.")
     else:
         st.info("Расчётной книги нет. Документы можно импортировать без эталона.")
     st.text(report.reasons[0])
@@ -125,7 +128,12 @@ def _compare(report: FolderImport) -> None:
         return
     books = {b.path: b for b in report.books}
     with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
-        st.markdown(pair.relation.value, width="content")
+        if pair.relation == Relation.LEFT_CONTAINS:
+            st.text(f"«{pair.left}» полностью включает перечень «{pair.right}»")
+        elif pair.relation == Relation.RIGHT_CONTAINS:
+            st.text(f"«{pair.right}» полностью включает перечень «{pair.left}»")
+        else:
+            st.text(pair.relation.value)
         only = st.toggle("Показать только различия", value=True, key=f"diff-{report.slug}")
     rows = comparison_rows(pair, books[pair.left], books[pair.right], only)
     if rows:
@@ -134,18 +142,33 @@ def _compare(report: FolderImport) -> None:
         muted("Справа указаны листы, строки и пояснения. «Нет пары» — соответствие повторов не доказано.")
 
 
-def _choose(slug: str, path: Path, revision: tuple) -> None:
+def _choose(slug: str, key: str, shown: Path, revision: tuple) -> None:
     if not local_mode():
+        return
+    # Поле и нажатие могут прийти в одном обновлении. Аргументы кнопки
+    # относятся к показанным ранее предупреждениям и подтверждению замены.
+    if st.session_state.get(key) != shown:
+        set_error("Выбор книги изменился. Ничего не сохранено. Проверьте книгу и подтвердите ещё раз.")
         return
     try:
         with st.spinner("Проверяю книгу и сохраняю эталон…"):
-            choose_book(slug, path, revision)
+            choose_book(slug, shown, revision)
         st.session_state.pop("quality", None)
         st.session_state.pop(f"change-{slug}", None)
     except ValueError as error:
         set_error(error if type(error) is ValueError else "Не удалось подтвердить состояние расчётов.")
     except Exception:
         set_error("Не удалось сохранить выбор. Проверьте доступ к файлам и резервные копии.")
+
+
+def current_label(state: BookState) -> str:
+    if not state.current:
+        return "неподтверждённый эталон"
+    if state.uploaded:
+        return f"«{state.current}» (загружена отдельно)"
+    if state.warning:
+        return f"«{state.current}» (источник не подтверждён)"
+    return f"«{state.current}» (из папки тендера)"
 
 
 def _choice(report: FolderImport, state: BookState, active: bool) -> None:
@@ -163,7 +186,11 @@ def _choice(report: FolderImport, state: BookState, active: bool) -> None:
                (state.uploaded or not state.ready or b.path != state.current)]
     if not options:
         return
-    path = st.selectbox("Книга для эталона", options, format_func=str)
+    key = f"reference-book-{slug}"
+    path = st.selectbox("Книга для эталона", options, format_func=str, key=key)
+    if path not in options:
+        st.warning("Выберите книгу из списка и подтвердите выбор.")
+        return
     book = next(b for b in report.books if b.path == path)
     if book.sheets[0].warnings or any(r.position.quantity is None for r in book.rows):
         st.warning("Проверьте количества и единицы. Неизвестные значения не засчитаются при сверке.")
@@ -171,12 +198,12 @@ def _choice(report: FolderImport, state: BookState, active: bool) -> None:
         st.warning("Исключённые файлы могут содержать часть расчёта. В эталон войдёт только выбранная книга.")
     replacing = bool(state.current or state.warning)
     if replacing:
-        st.text(f"Заменить «{state.current or 'неподтверждённый эталон'}» на «{path}»? "
+        st.text(f"Заменить {current_label(state)} на «{path}» из папки тендера? "
                 "Прежняя версия сохранится в резервной копии.")
     with st.container(horizontal=True):
         st.button("Подтвердить замену" if replacing else "Выбрать этот расчёт",
                   key=f"choose-{slug}", type="primary", on_click=_choose,
-                  args=(slug, path, state.revision), disabled=active)
+                  args=(slug, key, path, state.revision), disabled=active)
         if st.button("Отложить выбор", key=f"later-{slug}"):
             st.session_state.pop(changing, None)
             st.session_state[f"deferred-{slug}"] = True
@@ -192,7 +219,9 @@ def render(state: BookState, active: bool) -> None:
         _summary(report)
         if state.ready:
             method = "вручную" if state.manual else "автоматически"
-            st.text(f"Эталон актуален · Выбран {method} — {state.current}")
+            st.text(f"Эталон актуален · Выбран {method} — {current_label(state)}")
+            if state.uploaded and report.books:
+                muted("В сравнении показаны только книги из исходной папки тендера.")
         elif state.warning:
             st.warning(state.warning)
         elif not report.books:

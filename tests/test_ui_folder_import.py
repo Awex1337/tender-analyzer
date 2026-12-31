@@ -1,6 +1,7 @@
 """Локальный импорт и выбор расчёта на вымышленных книгах."""
 
 import io
+import json
 import os
 import shutil
 import sys
@@ -68,6 +69,7 @@ def click(at, key):
 def local(source, monkeypatch):
     monkeypatch.setattr(local_folder, "local_mode", lambda: True)
     monkeypatch.setattr("tender.ui.calculations.local_mode", lambda: True)
+    monkeypatch.setattr("tender.ui.documents.local_mode", lambda: True)
     monkeypatch.setattr(local_folder, "pick_folder", lambda: source)
     return source
 
@@ -345,3 +347,91 @@ def test_quality_requires_recalculation_after_replacement(local):
     (gold_dir() / "primer.json").write_text("{}")
     click(at, "quality-run")
     assert at.warning and "quality-run" not in [btn.key for btn in at.button]
+
+
+@pytest.mark.parametrize("replacing", [False, True])
+def test_fast_confirmation_requires_the_displayed_book(local, replacing):
+    book(local, "Вторая.xlsx", ("Реле", 72))
+    book(local, "Первая.xlsx", ("Реле", 3))
+    if replacing:
+        book(local, "Третья.xlsx", ("Реле", 15))
+    report = import_tender_folder(local)
+    slug = report.slug
+    if replacing:
+        choose_book(slug, Path("Третья.xlsx"), book_state(slug).revision)
+    folder = tenders_dir() / slug
+    choice = folder / "book-choice.json"
+    gold = gold_dir() / f"{slug}.json"
+    at = click(app(), "open-primer")
+    if replacing:
+        next(b for b in at.button if b.label == "Изменить выбранный расчёт").click().run()
+    before = {p: p.read_bytes() for p in (choice, gold) if p.exists()}
+    # Обе перемены попадают в один запуск. Кнопка ещё относится к предыдущей книге.
+    selector = at.selectbox(key="reference-book-primer")
+    assert selector.value == Path("Вторая.xlsx")
+    target = Path("Первая.xlsx")
+    selector.set_value(target)
+    click(at, "choose-primer")
+    assert "подтвердите ещё раз" in at.error[0].value
+    assert {p: p.read_bytes() for p in (choice, gold) if p.exists()} == before
+    assert not (folder / "old-books").exists()
+    assert at.selectbox(key="reference-book-primer").value == target
+
+    click(at, "choose-primer")
+    assert not at.error
+    reopened = click(app(), "open-primer")
+    assert any("Первая.xlsx" in t.value and "актуален" in t.value for t in reopened.text)
+    record = json.loads(choice.read_bytes())
+    assert record["source"] == record["name"] == target.name
+    assert (folder / target).read_bytes() == (folder / "calculations" / target).read_bytes()
+    item, = load_positions(gold).positions
+    assert item.quantity == 3 and item.sources[0].file == target.name
+    if replacing:
+        for path, data in before.items():
+            copy, = (folder / "old-books").rglob(path.name)
+            assert copy.read_bytes() == data
+
+
+@pytest.mark.parametrize("longer", ["А.xlsx", "В.xlsx"])
+def test_comparison_names_with_reverse_selection(local, longer):
+    for name in ("А.xlsx", "В.xlsx"):
+        extra = [("Клемма", 2)] if name == longer else []
+        book(local, name, ("Реле", 3), *extra)
+    book(local, "Я.xlsx", ("Реле", 5))
+    import_tender_folder(local)
+    at = click(app(), "open-primer")
+    at.selectbox(key="left-primer").set_value(Path("В.xlsx")).run()
+    assert not at.exception
+    shorter = "В.xlsx" if longer == "А.xlsx" else "А.xlsx"
+    assert f"«{longer}» полностью включает перечень «{shorter}»" in [t.value for t in at.text]
+    assert at.dataframe[0].value["Сравнение"].tolist() == [f"Есть только в «{longer}»"]
+
+
+def test_uploaded_namesake_distinct_from_import(local):
+    original = book(local, "Смета.xlsx", ("Реле", 3))
+    import_tender_folder(local)
+    upload = book(local, original.name, ("Реле", 75))
+    at = click(app(), "open-primer")
+    at.file_uploader(key="book-primer-0").upload(upload.name, upload.read_bytes()).run()
+    assert any("из папки тендера" in t.value and "новый загружаемый файл" in t.value
+               for t in at.text)
+    click(at, "book-save")
+    at = click(app(), "open-primer")
+    next(b for b in at.button if b.label == "Изменить выбранный расчёт").click().run()
+    assert any("«Смета.xlsx» (загружена отдельно) на «Смета.xlsx» из папки" in t.value
+               for t in at.text)
+    gold = gold_dir() / "primer.json"
+    assert load_positions(gold).positions[0].quantity == 75
+    click(at, "choose-primer")
+    assert load_positions(gold).positions[0].quantity == 3
+
+
+def test_no_usable_book_in_preview(local):
+    calc = local / "Расчёты"
+    calc.mkdir()
+    (calc / "Лист.xlsx").write_bytes(b"broken")
+    at = click(click(app(), "new-tender"), "folder-pick")
+    assert any("без эталона" in t.value and "другую книгу" in t.value for t in at.info)
+    assert not any("выбрать эталон" in t.value for t in at.info)
+    click(at, "folder-import")
+    assert "choose-primer" not in [b.key for b in at.button]

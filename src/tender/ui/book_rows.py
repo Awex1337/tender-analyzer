@@ -33,6 +33,10 @@ def comparison_rows(
     pair: BookPair, first: BookAnalysis, second: BookAnalysis, only_changes: bool,
 ) -> list[dict[str, str]]:
     tables = [{r.position.sources[0].row: r for r in b.rows} for b in (first, second)]
+    labels = {
+        Change.MISSING: f"Есть только в «{pair.left}»",
+        Change.ADDED: f"Есть только в «{pair.right}»",
+    }
     rows = []
 
     def add(a: int | None, b: int | None, changes: tuple[Change, ...]) -> None:
@@ -51,7 +55,7 @@ def comparison_rows(
             row[f"Источник · {book.path}"] = f"{source.sheet}, строка {n}"
             row[f"Подробности · {book.path}"] = details(item)
         row["Единица"] = " → ".join(dict.fromkeys(units))
-        row["Сравнение"] = ", ".join(changes) or "Совпадает"
+        row["Сравнение"] = ", ".join(labels.get(c, c.value) for c in changes) or "Совпадает"
         row["Объект"] = p.site_written or p.site or ""
         row["Группа / раздел"] = " · ".join(filter(None, (p.group, p.section)))
         rows.append(row)

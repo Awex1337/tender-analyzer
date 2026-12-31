@@ -649,8 +649,8 @@ def _book(slug: str, no: int, active: bool, shown: BookState) -> None:
             key = f"book-{slug}-{no}"
             book = st.file_uploader("Книга Excel", type=_BOOK_TYPES, key=key)
             if book and has_book and shown.report:
-                name = shown.current if local_mode() else None
-                st.text(f"Заменить «{name or 'текущий эталон'}» на «{book.name}»? "
+                name = calculations.current_label(shown) if local_mode() else "текущий эталон"
+                st.text(f"Заменить {name} на новый загружаемый файл «{book.name}»? "
                         "Прежняя версия сохранится.")
             st.button(
                 "Сохранить книгу",

@@ -352,3 +352,104 @@ def test_report_changed_between_audit_and_manifest(lab, monkeypatch):
     monkeypatch.setattr(worker, "audit", audit_then_damage)
     damaged = run(lab)
     assert damaged["status"] == "ошибка" and not damaged["accepted"]
+
+
+@pytest.mark.parametrize("size", [1, 5, 9])
+def test_flexible_series_cli(lab, monkeypatch, capsys, size):
+    names = ["alpha"] + [f"beta{i}" for i in range(1, size)]
+    for name in names[1:]:
+        package(lab.src, name)
+    package(lab.src, "unused")
+    if size == 5:
+        package(lab.src, "alpha", "Флубрикс")
+    gold = load_positions(lab.gold)
+    gold.positions.append(PUMP)
+    save_positions(lab.gold, gold)
+
+    def command(action, *args):
+        assert cli.main(["bench-control", action, str(lab.folder), *args]) == 0
+        return capsys.readouterr().out
+
+    replies = iter([" ".join(map(str, range(size, 0, -1))), "да"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    preview = command("prepare")
+    assert f"(всего {size})\n" + "\n".join(reversed(names)) in preview
+    command("check", "--model", "demo")
+    command("run", "--model", "demo")
+    root, = (lab.folder / "runs").iterdir()
+    first = runner.summary(lab.folder, root.name)
+    assert first["count"] == size and first["names"] == names[::-1]
+    assert f"Выбрано {size}, обработано {size}," in command("summary", root.name)
+    text = command("quality", root.name)
+    assert f"П{size:02} | " in text and f"П{size + 1:02} | " not in text
+    total = text.split("Всего | ")[1]
+    assert total.startswith(f"{size} | 1 | 0 | ")
+    assert f"{size}/{size + 1} {100 * size / (size + 1):.2f}%" in total
+    summary, = lab.folder.glob("report-*/summary.txt")
+    assert summary.read_text() == text.strip()
+    page = summary.with_name("details.html").read_text()
+    assert page.count("<details><summary>П") == size and "unused" not in page
+    if size == 5:
+        assert first["cache"]
+        before = snapshot(root)
+        command("run", "--model", "demo")
+        second, = set(root.parent.iterdir()) - {root}
+        comparison = command("compare", root.name, second.name)
+        assert "ухудшений не обнаружено" in comparison and "5/6" in comparison
+        command("run", "--model", "demo", "--cache-from", root.name)
+        third, = set(root.parent.iterdir()) - {root, second}
+        cached = runner.summary(lab.folder, third.name)
+        assert cached["initial_cache"] == first["cache"] and cached["packages"][-1]["cache_hits"]
+        assert snapshot(root) == before
+
+
+def test_legacy_eight_without_series_id(lab):
+    names = ["alpha"] + [f"beta{i}" for i in range(7)]
+    for name in names[1:]:
+        package(lab.src, name)
+    first = run(lab, names)
+    marker = lab.folder / "kit.json"
+    protocol = output(lab, first).parent / "run.json"
+    for path in (marker, protocol):
+        value = files.read(path)
+        del value["series_id"]
+        path.write_text(json.dumps(value))
+    before = snapshot(lab.folder)
+    assert runner.check(lab.folder, "demo")["health"]["ready"]
+    second = runner.start(lab.folder, "demo")
+    text, code = generate(lab.folder, [first["id"], second["id"]])
+    assert code == OK and "8/8" in text
+    after = snapshot(lab.folder)
+    assert all(after[key] == value for key, value in before.items())
+
+
+def test_identical_inputs_in_other_series(lab):
+    first = run(lab)
+    other = lab.folder.with_name("other")
+    files.prepare(lab.src, other, ["alpha"])
+    second = runner.start(other, "demo")
+    assert second["accepted"] and first["files"] == second["files"]
+    foreign = files.run_path(other, second["id"])
+    foreign.rename(lab.folder / "runs" / second["id"])
+    with pytest.raises(files.ControlError):
+        generate(lab.folder, [first["id"], second["id"]])
+    with pytest.raises(files.ControlError):
+        runner.start(lab.folder, "demo", second["id"])
+
+
+def test_shortened_protocol_and_csv_cannot_reduce_series(lab):
+    package(lab.src, "beta")
+    report = run(lab, ["alpha", "beta"])
+    root = output(lab, report)
+    report["packages"].pop()
+    report["names"].pop()
+    report["count"] = 1
+    (root.parent / "run.json").write_text(json.dumps(report))
+    csv = root / "bench.csv"
+    csv.write_bytes(b"".join(csv.read_bytes().splitlines(keepends=True)[:2]))
+    with pytest.raises(files.ControlError):
+        runner.summary(lab.folder, report["id"])
+    with pytest.raises(files.ControlError):
+        generate(lab.folder, [report["id"]])
+    with pytest.raises(files.ControlError):
+        runner.start(lab.folder, "demo", report["id"])

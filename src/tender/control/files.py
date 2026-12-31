@@ -23,7 +23,6 @@ from tender.safe_store import FILES
 from tender.schema import PositionList
 
 PROJECT = Path(__file__).resolve().parents[3]
-COUNT = 8
 CACHE_KEY = re.compile(r"(llm/[0-9a-f]{64}|ocr/[0-9a-f]{64}-p\d+-tesseract-[0-9a-f]{8})\.json")
 RESERVE = 256 * 1024**2
 _WORK_FILES = {*FILES, OVERRIDES_NAME, "inventory.json", "bench.csv", "llm.jsonl"}
@@ -63,14 +62,14 @@ def series(path: Path) -> Path:
     return path
 
 
-def selection(names: list[str], count: int) -> None:
-    require(isinstance(names, list) and len(names) == count and count > 0,
-            f"Выберите ровно {count} пакетов.")
+def selection(names: list[str], count: int | None = None) -> None:
+    require(isinstance(names, list) and names, "Выберите хотя бы один пакет.")
+    require(count is None or len(names) == count, "Число пакетов не совпадает с ожидаемым.")
     for name in names:
         require(isinstance(name, str) and name == name.strip()
                 and re.fullmatch(r"[\w][\w .()№-]*", name) and len(os.fsencode(name)) <= 250,
                 "Недопустимый идентификатор пакета.")
-    require(len(set(names)) == count, "Номера пакетов не должны повторяться.")
+    require(len(set(names)) == len(names), "Номера пакетов не должны повторяться.")
 
 
 def mounts() -> list[Path]:
@@ -286,7 +285,7 @@ def check_inputs(run: Path, files: dict) -> dict:
     return stamps
 
 
-def prepare(source: Path, folder: Path, names: list[str], *, count=COUNT) -> None:
+def prepare(source: Path, folder: Path, names: list[str], *, count: int | None = None) -> None:
     selection(names, count)
     checked(source)
     separate(source, series(folder))
@@ -307,16 +306,19 @@ def prepare(source: Path, folder: Path, names: list[str], *, count=COUNT) -> Non
             with destination.create("runs") as runs:
                 runs.confirm()
             publish(destination, "kit.json", {"folder": str(folder), "source": str(source),
-                                              "names": names, "files": files})
+                                              "names": names, "files": files, "series_id": uuid4().hex})
 
 
-def load_kit(folder: Path, count=COUNT) -> dict:
+def load_kit(folder: Path, count: int | None = None) -> dict:
     marker = series(folder) / "kit.json"
     require(marker.is_file(), "Нет готового комплекта. Повторите подготовку в новой папке.")
     kit = read(marker)
     require(kit["folder"] == str(folder), "Комплект перемещён. Подготовьте новую серию.")
     require(kit.get("source"), "Нет сведений об изоляции. Подготовьте новую серию.")
     isolation(Path(kit["source"]), folder)
+    if "series_id" in kit:
+        require(isinstance(kit["series_id"], str) and re.fullmatch("[0-9a-f]{32}", kit["series_id"]),
+                "Некорректный идентификатор серии.")
     selection(kit["names"], count)
     require(inputs(folder / "kit", kit["names"]) == kit["files"], "Комплект изменился.")
     verify(folder / "kit", kit["files"])

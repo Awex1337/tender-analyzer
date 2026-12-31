@@ -15,6 +15,7 @@ from typing import Any
 
 import streamlit as st
 
+from tender.book_choice import BookState
 from tender.composition import Composition, FileCheck, check_composition
 from tender.config import data_dir, gold_dir, work_dir
 from tender.extract.run import is_supported
@@ -41,7 +42,9 @@ from tender.tender_files import (
     replace_book,
     restore_document,
 )
+from tender.ui import calculations
 from tender.ui.file_view import file_button, view_place
+from tender.ui.local_folder import folder_draft, local_mode
 from tender.ui.places import Place, close_place, current_place, go_back, take_new
 from tender.ui.progress import start_button, worker_warning
 from tender.ui.rows import matches
@@ -294,12 +297,18 @@ def _on_add(slug: str, key: str) -> None:
     _files_change(slug, lambda: add_documents(slug, files))
 
 
-def _on_book(slug: str, key: str) -> None:
+def _on_book(slug: str, key: str, revision: tuple) -> None:
     def replace() -> None:
         book = st.session_state.get(key)
         if book is None:
             raise ValueError("Выберите книгу")
-        replace_book(slug, book.name, book)
+        try:
+            replace_book(slug, book.name, book, expected=revision)
+        except Exception as error:
+            if type(error) is ValueError:
+                raise
+            raise ValueError("Не удалось заменить книгу. Проверьте файлы и свободное место.") from error
+        st.session_state.pop("quality", None)
 
     _change(slug, replace)
 
@@ -335,7 +344,10 @@ def _create() -> None:
 
 def _draft() -> None:
     """Новый тендер: название, файлы и необязательная книга."""
-    with page_title("Новый тендер", "draft"):
+    title = page_title("Новый тендер", "draft")
+    if folder_draft():
+        return
+    with title:
         st.button("Проверить состав", key="new-submit", type="primary", on_click=_create)
     st.text_input("Название тендера", key="new-title")
     for column, (label, name, hint, options) in zip(st.columns(len(_UPLOADS)), _UPLOADS):
@@ -619,7 +631,7 @@ def _removed(slug: str, active: bool) -> None:
             )
 
 
-def _book(slug: str, no: int, active: bool) -> None:
+def _book(slug: str, no: int, active: bool, shown: BookState) -> None:
     """Книга «Расчет»: есть ли она, добавить или заменить."""
     has_book = (gold_dir() / f"{slug}.json").is_file()
     with st.container(
@@ -636,13 +648,17 @@ def _book(slug: str, no: int, active: bool) -> None:
         ):
             key = f"book-{slug}-{no}"
             book = st.file_uploader("Книга Excel", type=_BOOK_TYPES, key=key)
+            if book and has_book and shown.report:
+                name = shown.current if local_mode() else None
+                st.text(f"Заменить «{name or 'текущий эталон'}» на «{book.name}»? "
+                        "Прежняя версия сохранится.")
             st.button(
                 "Сохранить книгу",
                 key="book-save",
                 type="primary",
                 disabled=book is None,
                 on_click=_on_book,
-                args=(slug, key),
+                args=(slug, key, shown.revision),
             )
 
 
@@ -727,6 +743,11 @@ def render(slug: str | None) -> None:
             start_button(slug, active=active, changed=outdated, disabled=not raw_files(slug))
 
     _add_buttons(slug, no, active)
+    if st.session_state.pop("imported", None) == slug:
+        st.success("Документы импортированы. Чтобы начать работу, нажмите «Проверить состав».")
+    shown = calculations.load_state(slug)
+    if shown:
+        calculations.render(shown, active)
     if active:
         _wait(slug, (status.id, status.state))
     elif failed:
@@ -754,4 +775,5 @@ def render(slug: str | None) -> None:
             note_box("Не найдена техническая часть", "Перечень может получиться неполным.")
         _files(slug, no, found, active)
     _removed(slug, active)
-    _book(slug, no, active)
+    if shown:
+        _book(slug, no, active, shown)

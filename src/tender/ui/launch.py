@@ -97,6 +97,7 @@ def streamlit_command(port: int, headless: bool, network: bool = False) -> list[
         "--client.toolbarMode",
         "minimal",
         *(part for name, value in THEME.items() for part in (f"--theme.{name}", value)),
+        *([] if network else ["--", "--local-folder"]),
     ]
 
 

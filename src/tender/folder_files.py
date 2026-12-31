@@ -27,6 +27,8 @@ class Snapshot:
     folders: dict[str, str] = field(default_factory=dict)
     stamps: dict[Path, tuple[int, ...]] = field(default_factory=dict)
     service: list[str] = field(default_factory=list)
+    documents: int = 0
+    document_bytes: int = 0
 
 
 def _folders(root: Directory) -> dict[str, str]:
@@ -91,6 +93,9 @@ def _visit(
                 _visit(child, key, snapshot, out, hashes, documents=documents)
         elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             snapshot.stamps[key] = _stamp(info)
+            if documents:
+                snapshot.documents += 1
+                snapshot.document_bytes += info.st_size
             if dst is not None:
                 hashes[dst.path / saved] = _copy_file(src, name, info, dst, saved)
         else:
@@ -100,7 +105,9 @@ def _visit(
         dst.confirm()
 
 
-def scan(source: Path, stage: Path | None = None) -> tuple[Snapshot, dict[Path, str]]:
+def scan(
+    source: Path, stage: Path | None = None, *, preview: bool = False,
+) -> tuple[Snapshot, dict[Path, str]]:
     """Первый обход копирует, повторный проверяет состав, каталоги и метки файлов."""
     snapshot = Snapshot()
     hashes = {}
@@ -110,9 +117,10 @@ def scan(source: Path, stage: Path | None = None) -> tuple[Snapshot, dict[Path, 
             name = snapshot.folders.get(key)
             if name is None:
                 continue
+            copy = stage is not None and not (preview and key == DOCUMENTS)
             with (
                 directory(source / name, root) as src,
-                directory(stage / target) if stage else nullcontext() as dst,
+                directory(stage / target) if stage and copy else nullcontext() as dst,
             ):
                 _visit(src, Path(name), snapshot, dst, hashes, documents=key == DOCUMENTS)
         root.confirm()

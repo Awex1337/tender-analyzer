@@ -87,6 +87,7 @@ class _Measurement(_Strict):
 
 class _Report(_Strict):
     id: RunId
+    series_id: RunId | None = None
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     dirty: bool
     python: Text
@@ -206,7 +207,8 @@ def validate(report: dict, run_id: str, kit: dict, data: Path, *, finishing=Fals
     try:
         parsed = _Report.model_validate(report)
         outcome = parsed.outcome(data)
-        if (parsed.id != run_id or parsed.names != kit["names"] or report["files"] != kit["files"]
+        if (parsed.id != run_id or parsed.series_id != kit.get("series_id")
+                or parsed.names != kit["names"] or report["files"] != kit["files"]
                 or (not finishing and (parsed.status != outcome or parsed.accepted != (outcome == "успех")))):
             raise ValueError
     except (ControlError, OSError, csv.Error, KeyError, TypeError, ValueError):

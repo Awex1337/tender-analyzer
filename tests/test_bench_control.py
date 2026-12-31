@@ -1202,3 +1202,35 @@ def test_word_sdt_is_read_without_control_error(lab):
     assert _word_result(lab, controlled_word_doc()) == (
         [("Ролик", "шт", 7), ("Лента", "м", 11)], "успех", [], [],
     )
+
+
+@pytest.mark.parametrize("choice", ["  ", "1 01", "0", "-1", "2", "1 x"])
+def test_invalid_cli_choice(data, monkeypatch, capsys, choice):
+    replies = iter([choice, "да"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    assert cli.main(["bench-control", "prepare", str(data.folder)]) == 1
+    assert "Выбраны пакеты" not in capsys.readouterr().out
+    assert not data.folder.exists()
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "duplicate", "shorter", "content"])
+def test_changed_flexible_kit(lab, change):
+    package(lab.src, "beta")
+    prepare(lab.src, lab.folder, ["alpha", "beta"])
+    kit = lab.folder / "kit"
+    if change == "missing":
+        shutil.rmtree(kit / "tenders/beta")
+    elif change == "extra":
+        package(kit, "gamma")
+    elif change == "content":
+        next((kit / "tenders/beta/raw").iterdir()).write_bytes(b"changed")
+    else:
+        path = lab.folder / "kit.json"
+        value = files.read(path)
+        value["names"] = ["alpha"] if change == "shorter" else ["alpha", "alpha"]
+        path.write_text(json.dumps(value))
+    with pytest.raises(ControlError):
+        runner.check(lab.folder, "demo")
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo")
+    assert not list((lab.folder / "runs").iterdir())

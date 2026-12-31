@@ -15,7 +15,7 @@ from tender import config
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import sha256_file
 
-from .files import (COUNT, PROJECT, ControlError, cache_files, check_inputs, copy_files, directory, load_kit,
+from .files import (PROJECT, ControlError, cache_files, check_inputs, copy_files, directory, load_kit,
                     publish, read, require, run_path, space, verify)
 from .launch import launch
 from .protocol import LIBRARIES, validate
@@ -50,7 +50,7 @@ def environment() -> dict:
                 libraries={key: version(key) for key in LIBRARIES})
 
 
-def check(folder: Path, model: str, *, count=COUNT) -> dict:
+def check(folder: Path, model: str, *, count: int | None = None) -> dict:
     kit = load_kit(folder, count)
     environment()
     require(os.access(folder / "runs", os.W_OK), "Нет права записи в каталог прогонов.")
@@ -79,11 +79,11 @@ def _seed(folder, previous, job):
     return hashes
 
 
-def start(folder: Path, model: str, previous: str | None = None, *, count=COUNT,
+def start(folder: Path, model: str, previous: str | None = None, *, count: int | None = None,
           idle_timeout: int = 7200) -> dict:
     require(idle_timeout > 0, "Предел ожидания должен быть положительным.")
     kit = load_kit(folder, count)
-    job = dict(**parameters(model), names=kit["names"], files=kit["files"], count=count)
+    job = dict(**parameters(model), names=kit["names"], files=kit["files"], count=len(kit["names"]))
     seed = _seed(folder, previous, job)
     run_id = uuid4().hex
     root = run_path(folder, run_id)
@@ -102,6 +102,8 @@ def _execute(destination, kit, job, seed, initial, previous, idle_timeout):
                   mode="автоматический", cache_from=previous, initial_cache=seed,
                   temperature=0, unknown=["квантование", "контекст сервера", "зерно генерации"],
                   packages=[], status="не завершён", accepted=False, errors=[])
+    if "series_id" in kit:
+        report["series_id"] = kit["series_id"]
     print(f"Прогон {run_id}", flush=True)
     publish(destination, "run.json", validate(report, run_id, kit, run))
     stage = "Копирование"

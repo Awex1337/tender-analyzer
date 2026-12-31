@@ -4,7 +4,7 @@ from pathlib import Path
 
 from tender.config import data_dir
 
-from .files import COUNT, ControlError, checked, prepare, require, selection
+from .files import ControlError, checked, prepare, require, selection
 from .runner import check, start, summary
 
 
@@ -14,12 +14,12 @@ def _choose(source: Path) -> list[str]:
                      and p.name.isprintable() and not p.name.startswith("."))
     for number, name in enumerate(options, 1):
         print(f"{number}. {name}")
-    numbers = input(f"Выберите {COUNT} пакетов. Введите номера через пробел: ").split()
+    numbers = input("Выберите один или несколько пакетов. Введите номера через пробел: ").split()
     require(all(n.isdecimal() and 1 <= int(n) <= len(options) for n in numbers),
             "Такого номера нет в списке.")
     names = [options[int(n) - 1] for n in numbers]
-    selection(names, COUNT)
-    print("Выбраны пакеты в порядке обработки", *names, sep="\n")
+    selection(names)
+    print(f"Выбраны пакеты в порядке обработки (всего {len(names)})", *names, sep="\n")
     require(input("Скопировать исходники и эталоны? Введите да для подтверждения: ").strip().lower() == "да",
             "Копирование отменено.")
     return names

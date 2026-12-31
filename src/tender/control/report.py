@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .changes import OK, OUTCOMES, REVIEW, Change, compare_list
-from .files import COUNT, _new, directory, load_kit, require
+from .files import _new, directory, load_kit, require
 from .measurement import LISTS, METHOD, RATIOS
 from .quality import checked_totals, different_conditions, load_run
 
@@ -182,7 +182,7 @@ summary{cursor:pointer;font-weight:bold}details{padding:.5em}pre{white-space:pre
 по исходной строке, при сверке категория снята.</p>"""
 
 
-def generate(folder: Path, ids: list[str], *, count=COUNT) -> tuple[str, int]:
+def generate(folder: Path, ids: list[str], *, count: int | None = None) -> tuple[str, int]:
     require(1 <= len(ids) <= 2 and len(set(ids)) == len(ids), "Нужны разные прогоны.")
     kit = load_kit(folder, count)
     require(not (folder / ".git").exists(), "Отчёт внутри репозитория запрещён.")

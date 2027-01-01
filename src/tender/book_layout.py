@@ -7,6 +7,8 @@ from typing import Any
 
 from openpyxl.utils import get_column_letter
 
+TOTAL_TITLE = re.compile(r"(?:итого|всего)(?:\s+по\s+.+)?\s*[:.]?", re.I)
+NOTE_TITLE = re.compile(r"примечани[ея]\s*:?", re.I)
 GROUP = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
 UNIT_TITLE = re.compile(r"(?:ед(?:иниц[аы]?|[-.]?ца)?\.?(?:\s*изм(?:ер(?:ения)?)?\.?)?|еи)", re.I)
 _MONEY_TITLE = re.compile(
@@ -19,6 +21,11 @@ _CURRENCY = re.compile(r"руб|₽|\[\$₽|р\.", re.I)
 _FACTOR = r"\d+(?:\.\d+)?"
 _BINARY = re.compile(r"=([A-Z]+[1-9]\d*)([*/+-])([A-Z]+[1-9]\d*)")
 _CONVERSION = re.compile(rf"=([A-Z]+[1-9]\d*)(?:[*/]({_FACTOR}))?")
+
+
+def total_heading(name: str) -> bool:
+    """Без графы единицы встречаются также денежные итоги с пояснением."""
+    return bool(TOTAL_TITLE.fullmatch(name) or re.match(r"итого\b", name, re.I))
 
 
 def group_title(name: str) -> bool:

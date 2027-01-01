@@ -12,10 +12,10 @@ from typing import Any
 
 import openpyxl
 
-from tender.book_layout import UNIT_TITLE, group_title, money_title
-from tender.gold import RESULT_HEADERS, mat_sheets, read_gold_sheet
+from tender.book_layout import UNIT_TITLE, group_title, total_heading
+from tender.gold import RESULT_HEADERS, mat_sheets, read_gold_rows
 from tender.gold_sites import (
-    NUMBER_HEADERS, QTY_TITLE, Cells, SheetIssue, SiteRow, SiteSource, source_cells, site_rows,
+    NUMBER_HEADERS, QTY_TITLE, Cells, SheetIssue, SiteRow, SiteSource, source_cells,
 )
 from tender.normalize import exact_unit
 from tender.schema import Position
@@ -89,6 +89,8 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
         names = [i for i, t in titles.items() if t.lower().startswith(("наименован", "название"))]
         units = [i for i, t in titles.items() if UNIT_TITLE.fullmatch(t)]
         quantities = [i for i, t in titles.items() if QTY_TITLE.fullmatch(t)]
+        if not names:
+            names = [i for i, t in titles.items() if group_title(t)]
         if names and units and quantities:
             header = titles
             columns = names[0], units[0], quantities[0]
@@ -108,7 +110,7 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
             ), None)
         if name is None or not isinstance(values.get(name), str) or not titles[name]:
             continue
-        if titles[name].lower().startswith("итого"):
+        if total_heading(titles[name]):
             continue
         evidence.append(SheetIssue("Возможная позиция материалов.", n, source_cells(values, header)))
     # Одна строка без шапки и иных признаков встречается и в справках.
@@ -152,7 +154,7 @@ def _unit_issues(original: Any) -> tuple[SheetIssue, ...]:
 
 def _extra(row: SiteRow, review: list[SheetIssue]) -> tuple[Cells, Cells]:
     """Дополнительные признаки позиции и спорные параметры показываем отдельно."""
-    number, note = (1, 6) if row.own else (2, 9)
+    number = 1 if row.own else 2
     extra, parameters = {}, {}
     for i, value in row.values.items():
         title = row.headers.get(i, "")
@@ -166,9 +168,7 @@ def _extra(row: SiteRow, review: list[SheetIssue]) -> tuple[Cells, Cells]:
             extra[i] = value
             continue
         cell = row.cells[i - 1]
-        if i == note and cell.data_type == "s" and (
-            title.lower() in {"", "примечание"} or money_title(title)
-        ):
+        if i == row.note_column and cell.data_type == "s" and row.position.note:
             continue  # текст уже в Position.note
         if i > number + 3 and (not title or cell.data_type in ("f", "e")):
             reason = "Неясно назначение дополнительного значения"
@@ -195,11 +195,10 @@ def _inspect(sheet: Any, original: Any, filename: str) -> MaterialSheet:
     layout_issues = _unit_issues(original)
     if layout_issues:
         return MaterialSheet(sheet.title, issues=layout_issues)
-    positions = read_gold_sheet(sheet, original, filename)
     rows, issues, warnings = [], [], []
     review, service = [], []
     headers = {}
-    for row in site_rows(sheet, original, positions, issues, review, service):
+    for row in read_gold_rows(sheet, original, filename, issues, review, service):
         p, headers, values, own = row.position, row.headers, row.values, row.own
         n = p.sources[0].row
         num = 1 if own else 2
@@ -231,7 +230,7 @@ def _inspect(sheet: Any, original: Any, filename: str) -> MaterialSheet:
     if not rows:
         issues.append(SheetIssue("Нет позиций в поддерживаемых графах листа материалов."))
     elif not headers and not any(
-        p.quantity is not None or exact_unit(p.unit_raw) for p in positions
+        r.position.quantity is not None or exact_unit(r.position.unit_raw) for r in rows
     ):
         issues.append(SheetIssue("Не распознаны шапка, количества и единицы таблицы."))
     return MaterialSheet(sheet.title, tuple(rows), tuple(issues), tuple(warnings),

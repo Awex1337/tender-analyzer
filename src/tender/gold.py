@@ -13,8 +13,10 @@ from typing import Any
 
 import openpyxl
 
-from tender.book_layout import GROUP, group_title
-from tender.gold_sites import NUMBER_HEADERS, QTY_TITLE, RESULT_HEADERS, site_rows
+from tender.book_layout import GROUP, group_title, total_heading
+from tender.gold_sites import (
+    NUMBER_HEADERS, QTY_TITLE, RESULT_HEADERS, SheetIssue, SiteRow, site_rows,
+)
 from tender.normalize import norm_text, norm_unit, split_name_mark
 from tender.schema import Category, GoldQuantity, Position, PositionList, SourceRef
 
@@ -24,19 +26,15 @@ SHEET_NAME = "Мат"
 # Имя листа книги сметчика: «Мат», «Мат (2)», «Мат_изм», но не «Материалы».
 _MAT_SHEET_RE = re.compile(r"мат(?![а-яё])")
 
-# Column offsets inside the ``B..I`` slice returned by ``iter_rows``:
-# B=0 number, C=1 name, D=2 unit, E=3 quantity, I=7 price with VAT or note.
+# Смещения внутри основных граф B–E (в собственной выгрузке A–D).
+# Примечание и объект определяются по текущей шапке в site_rows.
 COL_NAME = 1
 COL_UNIT = 2
 COL_QUANTITY = 3
-COL_NOTE = 7
-
-_TOTAL_PREFIX = "итого"
 
 # Подстрока заголовка таблицы: ячейка количества вида «кол-во, ед.».
 _QTY_HEADER_PREFIX = "кол"
 _EQUIPMENT_PREFIX = "ОБОРУДОВАНИЕ"
-_CUSTOMER_HINT = "заказчик"
 
 def _is_empty(value: object) -> bool:
     """Return ``True`` when a cell holds no value (``None`` or an empty string)."""
@@ -125,17 +123,15 @@ def _quantity(original: Any, result: Any, address: str) -> tuple[float | None, G
 
 
 def _table_rows(sheet: Any, originals: Any) -> Iterator[tuple[int, tuple[Any, ...], Any, Any, str]]:
-    """Значения в порядке B..I, исходная ячейка количества, результат и графа."""
+    """Значения в порядке B..E, исходная ячейка количества, результат и графа."""
     first = next(sheet.iter_rows(max_row=1, max_col=len(RESULT_HEADERS), values_only=True), ())
     own = tuple(first) == RESULT_HEADERS
-    start, left, right, column = (2, 1, 6, "D") if own else (1, 2, 9, "E")
+    start, left, right, column = (2, 1, 4, "D") if own else (1, 2, 5, "E")
     values = sheet.iter_rows(min_row=start, min_col=left, max_col=right)
     index = left + COL_QUANTITY
     raw = originals.iter_rows(min_row=start, min_col=index, max_col=index)
     for number, (cells, (original,)) in enumerate(zip(values, raw, strict=True), start):
         row = tuple(cell.value for cell in cells)
-        if own:
-            row = (*row[:-1], None, None, row[-1])
         yield number, row, original, cells[COL_QUANTITY], f"{column}{number}"
 
 
@@ -178,13 +174,24 @@ def load_gold(xlsx_path: str | Path, tender: str) -> PositionList:
         sheet_name = _choose_sheet(book.sheetnames, source.name)
         sheet, raw = book[sheet_name], originals[sheet_name]
         positions = read_gold_sheet(sheet, raw, source.name)
-        rows = site_rows(sheet, raw, positions, [])
-        positions = [row.position for row in rows]
         return PositionList(tender=tender, origin="gold", positions=positions)
 
 
 def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position]:
-    """Прочитать конкретный лист и его исходные формулы без выбора между листами."""
+    """Сформировать эталон только после проверки итогов и граф примечаний."""
+    issues: list[SheetIssue] = []
+    positions = [r.position for r in read_gold_rows(sheet, originals, file_name, issues)]
+    for issue in issues:
+        if issue.prevent_import:
+            raise ValueError(f"Лист «{sheet.title}», строка {issue.row} — {issue.reason}")
+    return positions
+
+
+def read_gold_rows(
+    sheet: Any, originals: Any, file_name: str, issues: list[SheetIssue],
+    review: list[SheetIssue] | None = None, service: list[SheetIssue] | None = None,
+) -> Iterator[SiteRow]:
+    """Общий поток строк с источниками для анализа и импорта."""
     # В XML границы могут как скрывать позиции, так и включать миллионы
     # пустых ячеек. Оба потока читаем по фактическим строкам до конца листа.
     sheet.reset_dimensions()
@@ -199,7 +206,6 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
         name_cell = _cell(row, COL_NAME)
         unit_cell = _cell(row, COL_UNIT)
         quantity_cell = _cell(row, COL_QUANTITY)
-        note_cell = _cell(row, COL_NOTE)
 
         text = name_cell.strip() if isinstance(name_cell, str) else ""
 
@@ -217,8 +223,8 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
         if not isinstance(name_cell, str) or not text:
             continue
 
-        # (3) Totals are neither positions nor sections.
-        if text.lower().startswith(_TOTAL_PREFIX):
+        # Итог с единицей проверяем по предыдущим позициям в site_rows.
+        if _is_empty(number) and _is_empty(unit_cell) and total_heading(text):
             continue
 
         # (3a) A table header row: the quantity cell holds «кол-во, ед.» text.
@@ -240,12 +246,6 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
                 "Проверьте количество, лист «%s», %s — %s", sheet_name, info.cell, info.warning
             )
         unit_text = "" if _is_empty(unit_cell) else str(unit_cell).strip()
-        note: str | None = (
-            note_cell.strip()
-            if isinstance(note_cell, str) and note_cell.strip()
-            else None
-        )
-
         # Длинное тире — заполнитель пустой единицы в книге результата.
         has_unit = unit_text != "—"
         positions.append(
@@ -262,8 +262,6 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
                 ),
                 group=group,
                 section=section,
-                customer_supplied=_CUSTOMER_HINT in (note or "").lower(),
-                note=note,
                 sources=[
                     SourceRef(
                         file=file_name,
@@ -276,5 +274,4 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
             )
         )
 
-    # (6) Duplicates are not merged.
-    return positions
+    yield from site_rows(sheet, originals, positions, issues, review, service)

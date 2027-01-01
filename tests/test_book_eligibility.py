@@ -258,3 +258,181 @@ def test_single_missing_quantity_kept_for_manual_choice(tmp_path):
     report = compare_books([path])
     assert not report.selected and report.options == report.books
     assert not report.options[0].comparable and report.options[0].rows[0].position.quantity is None
+
+
+def _example_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("TENDER_DATA_DIR", str(tmp_path / "store"))
+    folder = tmp_path / "Пример"
+    docs = folder / "Документы с площадки"
+    docs.mkdir(parents=True)
+    (docs / "лист.txt").write_text("Пример")
+    books = folder / "Расчёты"
+    books.mkdir()
+    return books
+
+
+@pytest.mark.parametrize("kind", ["formula", "number", "site"])
+def test_combined_header_values_remain_available_for_review(tmp_path, kind):
+    paths = []
+    for i in [1, 2]:
+        if kind == "site":
+            extra = ["Объект", f"Корпус {i}"]
+        else:
+            extra = ["Количество с запасом", f"=E2+{i}" if kind == "formula" else i]
+        paths.append(_save(tmp_path / f"{i}.xlsx", [
+            [*_header(), *extra], _line(2, "Кронштейн", 4, 5),
+        ], cache={"J1": 4 + i} if kind == "formula" else None))
+    report = compare_books(paths)
+    assert not report.selected and len(report.options) == 2
+    assert report.pairs[0].relation == Relation.UNCERTAIN
+    for i, book in enumerate(report.books, 1):
+        assert book.usable and not book.comparable
+        assert book.rows[0].position.quantity == 4 and book.rows[0].position.site is None
+        issue, = book.sheets[0].review
+        assert issue.row == 1 and [c[0] for c in issue.cells] == ["I", "J"]
+        message, = _diagnostics(book)
+        assert "Мат, строка 1" in message and "J1" in message
+        if kind == "formula":
+            assert f"=E2+{i}" in message and f"J1 = {4 + i}" in message
+
+
+def test_combined_header_regular_columns_still_equal(tmp_path):
+    report = compare_books([
+        _save(tmp_path / f"{i}.xlsx", [
+            [*_header(), "Цена с НДС", "Примечание", "Объект"],
+            [*_line(2, "Опора", 3, 10 + i, 20 + i), "Упаковать", "Зал"],
+        ]) for i in [1, 2]
+    ])
+    assert report.selected and report.pairs[0].relation == Relation.EQUAL
+    assert report.selected.rows[0].position.site == "Зал"
+
+
+@pytest.mark.parametrize("label", ["Всего", "Итого:"])
+@pytest.mark.parametrize("value", [7, "=SUM($E$2:$E$3)"])
+def test_confirmed_total_and_signed_note_in_automatic_and_manual_json(
+    tmp_path, monkeypatch, label, value,
+):
+    books = _example_folder(tmp_path, monkeypatch)
+    for i, path in enumerate(["a.xlsx", "b.xlsx"]):
+        _save(books / path, [
+            [*_header(), "Цена с НДС", "Примечание"],
+            [*_line(2, "Скоба", 4, 10 + i, 12 + i), "Поставка заказчика"],
+            _line(3, "Метиз", 3, 7, 9), [None, None, label, "шт", value],
+        ], cache={"E4": 7} if isinstance(value, str) else None)
+    report = import_tender_folder(books.parent)
+    assert report.gold_ready and report.selected == Path("a.xlsx")
+    assert report == load_folder_import(report.slug)
+    for book in report.books:
+        if book.path != report.selected:
+            choose_book(report.slug, book.path, book_state(report.slug).revision)
+            assert book_state(report.slug).manual
+        actual = load_positions(gold_dir() / f"{report.slug}.json").positions
+        assert actual == [r.position for r in book.rows] == load_gold(books / book.path, "demo").positions
+        assert [(p.sources[0].row, p.quantity) for p in actual] == [(2, 4), (3, 3)]
+        assert actual[0].note == "Поставка заказчика" and actual[0].customer_supplied
+        assert not actual[1].customer_supplied and not book.rows[0].extra
+        total, = [issue for issue in book.sheets[0].service if issue.row == 4]
+        assert total.cells[-1][-1] == str(value)
+
+
+@pytest.mark.parametrize("kind", ["wrong", "mixed", "unknown", "range", "gap", "cache", "note"])
+def test_uncertain_total_cannot_create_gold(tmp_path, monkeypatch, kind):
+    books = _example_folder(tmp_path, monkeypatch)
+    path = books / "sum.xlsx"
+    rows = [_header(), _line(2, "Стойка", 4, 1), _line(3, "Опора", 3, 1),
+            [None, None, "Всего", "шт", 7]]
+    if kind == "wrong":
+        rows[-1][4] = 8
+    elif kind == "mixed":
+        rows[1][3] = "м"
+    elif kind == "unknown":
+        rows[2][4] = None
+    elif kind == "range":
+        rows[-1][4] = "=SUM(E1:E3)"
+    elif kind == "gap":
+        rows.insert(2, [])
+    elif kind == "cache":
+        rows[-1][4] = "=SUM(E2:E3)"
+    else:
+        rows[-1].extend([None, None, None, "Заказчик"])
+    _save(path, rows, cache={"E4": 7} if kind == "range" else None)
+    report = import_tender_folder(books.parent)
+    assert not report.options and not report.selected and not report.gold_ready
+    assert report.books[0].sheets[0].issues[0].row == len(rows)
+    assert not (gold_dir() / f"{report.slug}.json").exists()
+    with pytest.raises(ValueError, match="итог количества"):
+        load_gold(path, "demo")
+
+
+@pytest.mark.parametrize("name", ["Всего", "Всего деталей в наборе", "Итоговый модуль"])
+def test_real_items_with_total_word_are_preserved(tmp_path, name):
+    path = _save(tmp_path / "a.xlsx", [_header(), _line(2, name, 5, 10)])
+    assert compare_books([path]).selected.rows[0].position.name == name
+    assert load_gold(path, "demo").positions[0].name == name
+
+
+def test_signed_note_changes_supply_without_changing_composition(tmp_path):
+    paths = [_save(tmp_path / f"{i}.xlsx", [
+        [*_header(), "Цена с НДС", "Примечание"],
+        [*_line(2, "Кожух", 4, 8, 10), note],
+        [*_header("ОБОРУДОВАНИЕ 3"), "Примечание", "Цена с НДС"],
+        [*_line(4, "Мотор", 1, 13, "Заказчик"), 15],
+    ]) for i, note in enumerate(["Поставка заказчика", None])]
+    pair, = compare_books(paths).pairs
+    assert pair.relation == Relation.SAME_ITEMS
+    assert len(pair.matches) == 1 and pair.matches[0][0].position.customer_supplied
+    assert pair.differences[0].changes == (Change.CUSTOMER, Change.NOTE)
+
+
+@pytest.mark.parametrize("kind", ["duplicate", "merge", "missing", "error"])
+def test_unsupported_notes_prevent_import(tmp_path, kind):
+    header = [*_header(), "Примечание" if kind == "duplicate" else "Цена", "Примечание"]
+    note = {"missing": '="Заказчик"', "error": "#REF!"}.get(kind, "Заказчик")
+    path = _save(tmp_path / "a.xlsx", [
+        header, [*_line(2, "Кран", 3, 2), note], _line(3, "Ввод", 3, 2),
+    ], merge="J2:J3" if kind == "merge" else None)
+    assert not compare_books([path]).options
+    with pytest.raises(ValueError, match="примечани"):
+        load_gold(path, "demo")
+
+
+@pytest.mark.parametrize("kind", ["item", "empty", "total", "lookup"])
+def test_nonstandard_sheet_with_one_combined_header(tmp_path, kind):
+    a = _save(tmp_path / "a.xlsx", [_header(), _line(2, "Зажим", 4, 7)])
+    b = tmp_path / "b.xlsx"
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = "Лист1"
+    if kind == "lookup":
+        sheet.append(["Год", "Индекс"])
+        sheet.append([2024, 3])
+    else:
+        sheet.append(_header())
+        if kind != "empty":
+            sheet.append([None, None, "Зажим" if kind == "item" else "Всего", "шт", 9])
+    wb.save(b)
+    report = compare_books([a, b])
+    other = report.books[1]
+    assert not other.usable and report.options == report.books[:1]
+    assert other.auxiliary == (kind != "item")
+    assert bool(report.selected) == other.auxiliary
+    if kind == "item":
+        assert other.possible_materials[0].issues[0].row == 2
+
+
+@pytest.mark.parametrize("unit,qty,valid", [
+    ("шт", 1, True), ("шт.", "2", True), ("шт", 0, True),
+    ("Марка", "Количество", False), ("Единица", "Цена", False), ("шт", None, False),
+])
+def test_unnumbered_equipment_or_broken_header(tmp_path, unit, qty, valid):
+    path = _save(tmp_path / "a.xlsx", [
+        [None, "№", "Наименование", "Единица", "Количество"],
+        [None, None, "Оборудование", unit, qty], _line(3, "Труба", 2, 1)[:5],
+    ])
+    report = compare_books([path])
+    assert bool(report.options) == valid
+    if valid:
+        assert report.selected and report.selected.rows[0].position.name == "Оборудование"
+        assert len(load_gold(path, "demo").positions) == 2
+    else:
+        assert report.books[0].sheets[0].issues

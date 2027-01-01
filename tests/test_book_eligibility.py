@@ -520,3 +520,36 @@ def test_customer_mention_is_not_proof_of_supply(tmp_path):
     assert not report.options and not report.books[0].rows[0].position.customer_supplied
     with pytest.raises(ValueError, match="I2"):
         load_gold(path, "demo")
+
+
+@pytest.mark.parametrize("word", ["Всего", "Итого"])
+@pytest.mark.parametrize("layout", ["combined", "shifted", "implicit", "total", "no_unit", "no_qty"])
+def test_other_sheet_numbered_position_or_total(tmp_path, monkeypatch, word, layout):
+    books = _example_folder(tmp_path, monkeypatch)
+    _save(books / "a.xlsx", [_header(), _line(2, "Стойка", 4, 5)])
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = "Лист1"
+    name = f"{word} деталей в наборе"
+    if layout == "shifted":
+        sheet.append(["Наименование", "Количество", "Единица", "№ п/п"])
+        sheet.append([name, "9", "шт", "1."])
+    else:
+        sheet.append([None, None if layout == "implicit" else "№", "МАТЕРИАЛЫ", "Единица", "Количество"])
+        sheet.append([None, None if layout == "total" else 1,
+                      f"{word} по разделу" if layout == "total" else name,
+                      None if layout == "no_unit" else "шт", None if layout == "no_qty" else 9])
+    wb.save(books / "b.xlsx")
+
+    report = import_tender_folder(books.parent)
+    other = report.books[1]
+    suspect = layout in {"combined", "shifted", "implicit"}
+    assert report.options == (Path("a.xlsx"),)
+    assert other.auxiliary != suspect
+    assert report.gold_ready == (gold_dir() / f"{report.slug}.json").exists() == (not suspect)
+    if suspect:
+        assert report.selected is None
+        issue, = other.possible_materials[0].issues
+        assert issue.row == 2 and any(cell[-1] == name for cell in issue.cells)
+    else:
+        assert report.selected == Path("a.xlsx")

@@ -93,10 +93,13 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
             names = [i for i, t in titles.items() if group_title(t)]
         if names and units and quantities:
             header = titles
-            columns = names[0], units[0], quantities[0]
+            number = next((i for i, t in header.items() if t.lower() in NUMBER_HEADERS), None)
+            if number is None and names[0] > 1 and names[0] - 1 not in header:
+                number = names[0] - 1  # неподписанная графа перед названием
+            columns = names[0], units[0], quantities[0], number
             continue
         if columns:
-            name, unit, qty = columns
+            name, unit, qty, number = columns
             if not (titles.get(unit) or titles.get(qty)):
                 continue
         else:
@@ -111,7 +114,15 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
         if name is None or not isinstance(values.get(name), str) or not titles[name]:
             continue
         if total_heading(titles[name]):
-            continue
+            # Нумерованная позиция может начинаться со слова «Всего» или «Итого».
+            # На нестандартном листе достаточно оснований для ручной проверки.
+            if not (
+                columns and number is not None
+                and re.fullmatch(r"\d+(?:\.\d+)*[.)]?", titles.get(number, ""))
+                and titles.get(unit)
+                and re.match(r"(?:[+-]?\d|=.)", titles.get(qty, ""))
+            ):
+                continue
         evidence.append(SheetIssue("Возможная позиция материалов.", n, source_cells(values, header)))
     # Одна строка без шапки и иных признаков встречается и в справках.
     if evidence and (header or hint or len(evidence) >= 2):

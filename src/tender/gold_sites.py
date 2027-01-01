@@ -13,7 +13,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
 from tender.book_layout import (
-    NOTE_TITLE, TOTAL_TITLE, group_title, money_cells, money_title, subtotal_ref,
+    NOTE_TITLE, group_title, money_cells, money_title, subtotal_ref,
     template_costs, total_heading, total_refs,
 )
 from tender.normalize import exact_unit
@@ -212,17 +212,29 @@ def _apply_note(
         return
     cell = cells[col - 1]
     note = cached[col - 1]
-    if NOTE_TITLE.fullmatch(title):
+    label = NOTE_TITLE.fullmatch(title)
+    if label:
         if cell.data_type == "e" or cell.data_type == "f" and note is None:
             issues.append(SheetIssue(
                 f"Не удалось прочитать примечание о поставке в {get_column_letter(col)}{n}.",
                 n, source_cells({col: cell.value}, headers), prevent_import=True,
             ))
             return
-    elif title and not money_title(title):
+    elif title:
         return
     if isinstance(note, str):
         p.note = note.strip() or None
+        if label and label["supply"] and "заказчик" in note.lower():
+            # Упоминание заказчика в условиях оплаты или доставки не указывает поставщика.
+            if not re.fullmatch(
+                r"(?:заказчик|поставка\s+заказчика|поставляет\s+заказчик|"
+                r"поставка\s+(?:осуществляется\s+)?заказчиком)[.!]?", note.strip(), re.I
+            ):
+                issues.append(SheetIssue(
+                    f"Уточните поставщика в {get_column_letter(col)}{n}.", n,
+                    source_cells({col: cell.value}, headers), prevent_import=True,
+                ))
+                return
         p.customer_supplied = "заказчик" in note.lower()
 
 
@@ -302,7 +314,7 @@ def site_rows(
             end = _merged_sites(merges[n], headers, values, by_row, site_issues, active, cells)
             blocked_until = max(blocked_until, end)
         money = money_cells(headers, values, cells, cached, n, own)
-        if TOTAL_TITLE.fullmatch(name) and unit is not None and (
+        if total_heading(name) and unit is not None and (
             num not in values or re.match(r"=\s*SUM\s*\(", str(quantity), re.I)
         ):
             site_data = source_cells(values, headers)

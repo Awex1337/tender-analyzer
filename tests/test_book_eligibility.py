@@ -436,3 +436,82 @@ def test_unnumbered_equipment_or_broken_header(tmp_path, unit, qty, valid):
         assert len(load_gold(path, "demo").positions) == 2
     else:
         assert report.books[0].sheets[0].issues
+
+
+@pytest.mark.parametrize("title", ["Итого материалов", "Итого за раздел", "Итого, шт.", "ИТОГО по группе"])
+@pytest.mark.parametrize("value", [7, "=SUM(E2:E3)"])
+def test_explained_total_and_supply_saved_for_both_choices(tmp_path, monkeypatch, title, value):
+    books = _example_folder(tmp_path, monkeypatch)
+    for i, label in enumerate(["Поставка", "Условия поставки"]):
+        header = _header("Наименование" if not i else "МАТЕРИАЛЫ")
+        _save(books / f"{i}.xlsx", [
+            [*header, label], _line(2, "Кольцо", 4, 10, "Заказчик" if not i else "Поставка заказчика"),
+            _line(3, "Болт", 3, 5), [None, None, title, "шт", value],
+        ], cache={"E4": 7} if isinstance(value, str) else None)
+        if not i:
+            auto = import_tender_folder(books.parent, "Авто")
+            assert auto.gold_ready
+            saved = load_positions(gold_dir() / f"{auto.slug}.json").positions
+            assert saved == [r.position for r in auto.books[0].rows]
+            assert [p.quantity for p in saved] == [4, 3]
+            assert saved[0].note == "Заказчик" and saved[0].customer_supplied
+    report = import_tender_folder(books.parent)
+    assert not report.selected and len(report.options) == 2
+    book = report.books[1]
+    choose_book(report.slug, book.path, book_state(report.slug).revision)
+    saved = load_positions(gold_dir() / f"{report.slug}.json").positions
+    assert saved == [r.position for r in book.rows]
+    assert [p.quantity for p in saved] == [4, 3]
+    assert saved[0].note == "Поставка заказчика" and saved[0].customer_supplied
+
+
+@pytest.mark.parametrize("name,qty,unit,valid", [
+    ("Итоговый блок", 7, "шт", True), ("Итого за секцию", 8, "шт", False),
+    ("Итого по узлу", 7, "м", False), ("Итого оборудования", None, "шт", False),
+])
+def test_explained_total_needs_structure_and_sum(tmp_path, name, qty, unit, valid):
+    path = _save(tmp_path / "a.xlsx", [
+        _header(), _line(2, "Порт", 4, 1), _line(3, "Плата", 3, 1), [None, None, name, unit, qty],
+    ])
+    report = compare_books([path])
+    if valid:
+        assert report.selected and len(report.selected.rows) == 3
+        assert load_gold(path, "demo").positions[-1].name == name
+    else:
+        assert not report.options
+        with pytest.raises(ValueError, match="строка 4"):
+            load_gold(path, "demo")
+
+
+@pytest.mark.parametrize("title", ["Цена", "Объект", "Отдел", "Цена поставки"])
+def test_non_supply_columns_do_not_set_customer(tmp_path, title):
+    path = _save(tmp_path / "a.xlsx", [[*_header(), title], _line(2, "Клапан", 3, 5, "Заказчик")])
+    item, = load_gold(path, "demo").positions
+    assert item.note is None and not item.customer_supplied
+    assert compare_books([path]).books[0].rows[0].extra
+
+
+def test_supply_headers_shift_and_change_between_versions(tmp_path):
+    paths = [_save(tmp_path / f"{i}.xlsx", [
+        [None, "№", "МАТЕРИАЛЫ", "Ед.", "Количество", "Поставка"],
+        [None, 1, "Кольцо", "шт", 4, note],
+        [*_header("Оборудование"), "Цена", "Условия поставки"],
+        [*_line(4, "Мотор", 3, 6, 8), "Поставка заказчика"],
+        [*_header(), "Примечание"], _line(6, "Фиксатор", 1, 2, "Склад"),
+    ]) for i, note in enumerate(["Заказчик", "Склад"])]
+    report = compare_books(paths)
+    assert not report.selected and len(report.options) == 2
+    diff, = report.pairs[0].differences
+    assert diff.changes == (Change.CUSTOMER, Change.NOTE)
+    for i, path in enumerate(paths):
+        assert [p.customer_supplied for p in load_gold(path, "demo").positions] == [not i, True, False]
+
+
+def test_customer_mention_is_not_proof_of_supply(tmp_path):
+    path = _save(tmp_path / "a.xlsx", [
+        [*_header(), "Условия поставки"], _line(2, "Кран", 2, 1, "Доставка до склада заказчика"),
+    ])
+    report = compare_books([path])
+    assert not report.options and not report.books[0].rows[0].position.customer_supplied
+    with pytest.raises(ValueError, match="I2"):
+        load_gold(path, "demo")

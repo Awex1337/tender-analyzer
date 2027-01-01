@@ -335,12 +335,13 @@ def test_confirmed_total_and_signed_note_in_automatic_and_manual_json(
         assert total.cells[-1][-1] == str(value)
 
 
+@pytest.mark.parametrize("title", ["Всего", "Итого", "Всего материалов", "Итого материалов"])
 @pytest.mark.parametrize("kind", ["wrong", "mixed", "unknown", "range", "gap", "cache", "note"])
-def test_uncertain_total_cannot_create_gold(tmp_path, monkeypatch, kind):
+def test_uncertain_total_cannot_create_gold(tmp_path, monkeypatch, title, kind):
     books = _example_folder(tmp_path, monkeypatch)
     path = books / "sum.xlsx"
     rows = [_header(), _line(2, "Стойка", 4, 1), _line(3, "Опора", 3, 1),
-            [None, None, "Всего", "шт", 7]]
+            [None, None, title, "шт", 7]]
     if kind == "wrong":
         rows[-1][4] = 8
     elif kind == "mixed":
@@ -364,7 +365,9 @@ def test_uncertain_total_cannot_create_gold(tmp_path, monkeypatch, kind):
         load_gold(path, "demo")
 
 
-@pytest.mark.parametrize("name", ["Всего", "Всего деталей в наборе", "Итоговый модуль"])
+@pytest.mark.parametrize("name", [
+    "Всего", "Итого", "Всего деталей в наборе", "Итого деталей в наборе", "Итоговый модуль",
+])
 def test_real_items_with_total_word_are_preserved(tmp_path, name):
     path = _save(tmp_path / "a.xlsx", [_header(), _line(2, name, 5, 10)])
     assert compare_books([path]).selected.rows[0].position.name == name
@@ -438,9 +441,11 @@ def test_unnumbered_equipment_or_broken_header(tmp_path, unit, qty, valid):
         assert report.books[0].sheets[0].issues
 
 
-@pytest.mark.parametrize("title", ["Итого материалов", "Итого за раздел", "Итого, шт.", "ИТОГО по группе"])
+@pytest.mark.parametrize("word", ["Итого", "Всего", "ИТОГО", "ВСЕГО"])
+@pytest.mark.parametrize("suffix", [" материалов", " за раздел", ", шт.", " по разделу", " по группе"])
 @pytest.mark.parametrize("value", [7, "=SUM(E2:E3)"])
-def test_explained_total_and_supply_saved_for_both_choices(tmp_path, monkeypatch, title, value):
+def test_explained_total_and_supply_saved_for_both_choices(tmp_path, monkeypatch, word, suffix, value):
+    title = word + suffix
     books = _example_folder(tmp_path, monkeypatch)
     for i, label in enumerate(["Поставка", "Условия поставки"]):
         header = _header("Наименование" if not i else "МАТЕРИАЛЫ")

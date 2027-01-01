@@ -7,7 +7,7 @@ from typing import Any
 
 from openpyxl.utils import get_column_letter
 
-_TOTAL_TITLE = re.compile(r"итого\b|всего(?:\s+по\s+.+)?\s*[:.]?$", re.I)
+_TOTAL_TITLE = re.compile(r"(?:итого|всего)\b", re.I)
 NOTE_TITLE = re.compile(r"(?:примечани[ея]|(?P<supply>поставка|условия\s+поставки))\s*:?", re.I)
 GROUP = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
 UNIT_TITLE = re.compile(r"(?:ед(?:иниц[аы]?|[-.]?ца)?\.?(?:\s*изм(?:ер(?:ения)?)?\.?)?|еи)", re.I)

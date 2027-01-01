@@ -12,9 +12,10 @@ from typing import Any
 
 import openpyxl
 
-from tender.gold import RESULT_HEADERS, mat_sheets, read_gold_sheet
+from tender.book_layout import UNIT_TITLE, group_title, total_heading
+from tender.gold import RESULT_HEADERS, mat_sheets, read_gold_rows
 from tender.gold_sites import (
-    NUMBER_HEADERS, QTY_TITLE, Cells, SheetIssue, SiteSource, source_cells, site_rows,
+    NUMBER_HEADERS, QTY_TITLE, Cells, SheetIssue, SiteRow, SiteSource, source_cells,
 )
 from tender.normalize import exact_unit
 from tender.schema import Position
@@ -24,6 +25,7 @@ class BookRow:
     position: Position
     extra: Cells = ()
     site_source: SiteSource | None = None
+    parameters: Cells = ()
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,8 @@ class MaterialSheet:
     rows: tuple[BookRow, ...] = ()
     issues: tuple[SheetIssue, ...] = ()  # препятствуют полному сравнению
     warnings: tuple[str, ...] = ()
+    review: tuple[SheetIssue, ...] = ()  # можно импортировать после решения владельца
+    service: tuple[SheetIssue, ...] = ()
 
     @property
     def quantities(self) -> int:
@@ -56,6 +60,13 @@ class BookAnalysis:
         return self.readable and len(self.sheets) == 1 and self.exclusion is None
 
     @property
+    def comparable(self) -> bool:
+        """Можно ли подтвердить равенство с другим перечнем."""
+        return self.usable and not self.sheets[0].review and all(
+            r.position.quantity is not None and r.position.unit_raw for r in self.rows
+        )
+
+    @property
     def auxiliary(self) -> bool:
         return self.readable and not self.sheets and not self.possible_materials
 
@@ -63,15 +74,6 @@ class BookAnalysis:
     def rows(self) -> tuple[BookRow, ...]:
         """При нескольких листах позиции доступны отдельно, без объединения."""
         return self.sheets[0].rows if len(self.sheets) == 1 else ()
-
-
-_PRICE = re.compile(
-    r"(?:цена|стоимость|сумма(?=.*(?:руб|₽|ндс)))(?: за (?:единицу|ед\.?))?(?: (?:с|без) ндс)?"
-    r"(?:,? ?(?:руб\.?|₽))?", re.I
-)
-_MONEY = re.compile(r"[+-]?\d[\d\s]*(?:[.,]\d+)?\s*(?:руб\.?|₽)", re.I)
-_PRICE_NUMBER = re.compile(r"[+-]?\d[\d\s]*(?:[.,]\d+)?")
-_UNIT_TITLE = re.compile(r"(?:ед(?:иниц[аы]?|[-.]?ца)?\.?(?:\s*изм(?:ер(?:ения)?)?\.?)?|еи)", re.I)
 
 
 def _possible_materials(sheet: Any) -> MaterialSheet | None:
@@ -85,14 +87,19 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
         values = {i: v for i, v in enumerate(cells, 1) if v not in (None, "")}
         titles = {i: str(v).strip() for i, v in values.items()}
         names = [i for i, t in titles.items() if t.lower().startswith(("наименован", "название"))]
-        units = [i for i, t in titles.items() if _UNIT_TITLE.fullmatch(t)]
+        units = [i for i, t in titles.items() if UNIT_TITLE.fullmatch(t)]
         quantities = [i for i, t in titles.items() if QTY_TITLE.fullmatch(t)]
+        if not names:
+            names = [i for i, t in titles.items() if group_title(t)]
         if names and units and quantities:
             header = titles
-            columns = names[0], units[0], quantities[0]
+            number = next((i for i, t in header.items() if t.lower() in NUMBER_HEADERS), None)
+            if number is None and names[0] > 1 and names[0] - 1 not in header:
+                number = names[0] - 1  # неподписанная графа перед названием
+            columns = names[0], units[0], quantities[0], number
             continue
         if columns:
-            name, unit, qty = columns
+            name, unit, qty, number = columns
             if not (titles.get(unit) or titles.get(qty)):
                 continue
         else:
@@ -106,8 +113,16 @@ def _possible_materials(sheet: Any) -> MaterialSheet | None:
             ), None)
         if name is None or not isinstance(values.get(name), str) or not titles[name]:
             continue
-        if titles[name].lower().startswith("итого"):
-            continue
+        if total_heading(titles[name]):
+            # Нумерованная позиция может начинаться со слова «Всего» или «Итого».
+            # На нестандартном листе достаточно оснований для ручной проверки.
+            if not (
+                columns and number is not None
+                and re.fullmatch(r"\d+(?:\.\d+)*[.)]?", titles.get(number, ""))
+                and titles.get(unit)
+                and re.match(r"(?:[+-]?\d|=.)", titles.get(qty, ""))
+            ):
+                continue
         evidence.append(SheetIssue("Возможная позиция материалов.", n, source_cells(values, header)))
     # Одна строка без шапки и иных признаков встречается и в справках.
     if evidence and (header or hint or len(evidence) >= 2):
@@ -124,8 +139,9 @@ def _unit_issues(original: Any) -> tuple[SheetIssue, ...]:
             return ()  # у выгрузки своя проверенная шапка A–F
         if QTY_TITLE.fullmatch(str(row[4]).strip()) and (
             str(row[2]).strip().lower().startswith(("наименован", "название"))
+            or row[1] is None and group_title(str(row[2]).strip())
             or str(row[1]).strip().lower() in NUMBER_HEADERS
-        ) and not _UNIT_TITLE.fullmatch(str(row[3]).strip()):
+        ) and not UNIT_TITLE.fullmatch(str(row[3]).strip()):
             invalid.add(n)
     if not invalid:
         return ()
@@ -147,57 +163,64 @@ def _unit_issues(original: Any) -> tuple[SheetIssue, ...]:
     return tuple(sorted(issues, key=lambda issue: issue.row not in invalid))
 
 
-def _is_price(i: int, title: str, value: Any, own: bool) -> bool:
-    if _PRICE.fullmatch(title):
-        return bool(
-            type(value) in (float, int) or str(value).startswith("=")
-            or _PRICE_NUMBER.fullmatch(str(value)) or _MONEY.fullmatch(str(value))
-        )
-    # В стандартной I без заголовка число — цена, текст может быть примечанием.
-    if not own and i == 9 and not title:
-        return type(value) in (float, int) or bool(_MONEY.fullmatch(str(value)))
-    return False
-
-
-def _extra(values: dict[int, Any], headers: dict[int, str], own: bool) -> Cells:
-    """Убираем только известные поля и опознанные цены."""
-    number, note = (1, 6) if own else (2, 9)
-    extra = {}
-    for i, value in values.items():
-        title = headers.get(i, "")
-        if number < i <= number + 3:
-            continue  # наименование, единица, количество уже в Position
+def _extra(row: SiteRow, review: list[SheetIssue]) -> tuple[Cells, Cells]:
+    """Дополнительные признаки позиции и спорные параметры показываем отдельно."""
+    number = 1 if row.own else 2
+    extra, parameters = {}, {}
+    for i, value in row.values.items():
+        title = row.headers.get(i, "")
+        if number < i <= number + 3 or i in row.money:
+            continue
         if i == number and (
             title.lower() in NUMBER_HEADERS or not title and str(value).strip().isdigit()
         ):
             continue
-        if _is_price(i, title, value, own):
+        if i > len(row.cells):  # объект из вертикального объединения
+            extra[i] = value
             continue
-        if i == note and isinstance(value, str) and (
-            title.lower() in {"", "примечание"} or _PRICE.fullmatch(title)
-        ):
+        cell = row.cells[i - 1]
+        if i == row.note_column and cell.data_type == "s" and row.position.note:
             continue  # текст уже в Position.note
+        if i > number + 3 and (not title or cell.data_type in ("f", "e")):
+            reason = "Неясно назначение дополнительного значения"
+            if cell.data_type == "f":
+                reason = "Дополнительная формула"
+                if re.search(r"\bE\$?\d+", str(value), re.I) and not row.own:
+                    reason = "Формула с количеством. Сводка к позициям не прибавляется"
+                result = row.cached[i - 1]
+                reason += f" (результат {result})" if result is not None else " без сохранённого результата"
+            elif cell.data_type == "e":
+                reason = "Ошибка Excel в дополнительной графе"
+            review.append(SheetIssue(
+                f"{cell.coordinate} — {reason}.", row.position.sources[0].row,
+                source_cells({i: value}, row.headers),
+            ))
+            if row.headers:
+                parameters[i] = value
+                continue
         extra[i] = value
-    return source_cells(extra, headers)
+    return source_cells(extra, row.headers), source_cells(parameters, row.headers)
 
 
 def _inspect(sheet: Any, original: Any, filename: str) -> MaterialSheet:
     layout_issues = _unit_issues(original)
     if layout_issues:
         return MaterialSheet(sheet.title, issues=layout_issues)
-    positions = read_gold_sheet(sheet, original, filename)
     rows, issues, warnings = [], [], []
+    review, service = [], []
     headers = {}
-    for row in site_rows(sheet, original, positions, issues):
+    for row in read_gold_rows(sheet, original, filename, issues, review, service):
         p, headers, values, own = row.position, row.headers, row.values, row.own
         n = p.sources[0].row
         num = 1 if own else 2
         unit = values.get(num + 2)
-        # Загрузчик сохраняет текст в I даже при явно подписанной графе цены.
-        if not own and p.note and _is_price(9, headers.get(9, ""), p.note, own):
-            p.note = None
         info = p.sources[0].gold_quantity
-        if info.warning:
+        if info and info.data_type == "f" and re.search(r"[A-Za-z!]", info.raw or ""):
+            review.append(SheetIssue(
+                f"{info.cell} — проверьте зависимость количества от других данных.",
+                n, source_cells({num + 3: info.raw}, headers),
+            ))
+        if info and info.warning:
             warnings.append(f"{info.cell} — {info.warning}")
         if not p.unit_raw:
             warnings.append(f"Строка {n} — единица не указана")
@@ -205,22 +228,24 @@ def _inspect(sheet: Any, original: Any, filename: str) -> MaterialSheet:
         # значимых графах нельзя приравнивать совпадающий текст формул.
         if (unit is not None and not isinstance(unit, str)) or any(
             i != num + 3 and row.cells[i - 1].data_type in ("f", "e")
-            and not _is_price(i, headers.get(i, ""), value, own)
-            for i, value in values.items() if i <= len(row.cells)
+            and i not in row.money and (i <= num + 2 or not headers)
+            for i in values if i <= len(row.cells)
         ):
             issues.append(SheetIssue(
                 "Проверьте единицу, ошибки и формулы вне графы количества.",
                 n, source_cells(values, headers),
             ))
-        rows.append(BookRow(p, _extra(values, headers, own), row.source))
+        extra, parameters = _extra(row, review)
+        rows.append(BookRow(p, extra, row.source, parameters))
 
     if not rows:
         issues.append(SheetIssue("Нет позиций в поддерживаемых графах листа материалов."))
     elif not headers and not any(
-        p.quantity is not None or exact_unit(p.unit_raw) for p in positions
+        r.position.quantity is not None or exact_unit(r.position.unit_raw) for r in rows
     ):
         issues.append(SheetIssue("Не распознаны шапка, количества и единицы таблицы."))
-    return MaterialSheet(sheet.title, tuple(rows), tuple(issues), tuple(warnings))
+    return MaterialSheet(sheet.title, tuple(rows), tuple(issues), tuple(warnings),
+                         tuple(review), tuple(service))
 
 
 def analyze_book(path: Path) -> BookAnalysis:

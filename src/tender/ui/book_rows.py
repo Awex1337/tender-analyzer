@@ -25,7 +25,7 @@ def details(row: BookRow) -> str:
         parts.append("Поставка заказчика")
     if p.note:
         parts.append(p.note)
-    parts.extend(f"{title or letter} — {value}" for letter, title, _, value in row.extra)
+    parts.extend(f"{title or letter} — {value}" for letter, title, _, value in (*row.extra, *row.parameters))
     return " · ".join(parts)
 
 

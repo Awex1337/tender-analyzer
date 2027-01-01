@@ -30,6 +30,7 @@ class Change(StrEnum):
     UNIT = "Разные единицы"
     NO_UNIT = "Единица не подтверждена"
     CUSTOMER = "Изменилась поставка заказчиком"
+    PARAMETER = "Разные дополнительные параметры"
     NOTE = "Разные примечания"
     ADDED = "Есть только во второй книге"
     MISSING = "Есть только в первой книге"
@@ -94,7 +95,7 @@ def _values(row: BookRow) -> tuple | None:
     unit = _unit(row)
     if p.quantity is None or unit is None:
         return None
-    return p.quantity, unit, p.customer_supplied, p.note
+    return p.quantity, unit, p.customer_supplied, p.note, row.parameters
 
 
 def _changes(a: BookRow, b: BookRow) -> list[Change]:
@@ -110,6 +111,8 @@ def _changes(a: BookRow, b: BookRow) -> list[Change]:
         changes.append(Change.UNIT)
     if left.customer_supplied != right.customer_supplied:
         changes.append(Change.CUSTOMER)
+    if a.parameters != b.parameters:
+        changes.append(Change.PARAMETER)
     if left.note != right.note:
         changes.append(Change.NOTE)
     return changes
@@ -162,7 +165,7 @@ def compare_pair(left: BookAnalysis, right: BookAnalysis) -> PairComparison:
 
     changes = {c for diff in differences for c in diff.changes}
     if not differences:
-        relation = Relation.EQUAL
+        relation = Relation.EQUAL if left.comparable and right.comparable else Relation.UNCERTAIN
     elif len(matches) == len(right.rows):
         relation = Relation.LEFT_CONTAINS
     elif len(matches) == len(left.rows):
@@ -204,7 +207,7 @@ def compare_books(paths: Iterable[str | Path]) -> ComparisonReport:
     groups = tuple(tuple(group) for group in by_version.values())
 
     # Не предлагать владельцу выбирать между точными копиями одного файла.
-    options = {}
+    options: dict[str | None, BookAnalysis] = {}
     for group in groups:
         options.setdefault(group[0].sha256, group[0])
     candidates = tuple(options.values())
@@ -214,6 +217,10 @@ def compare_books(paths: Iterable[str | Path]) -> ComparisonReport:
         reasons.append("Нет пригодных расчётных книг.")
     if any(not book.usable and not book.auxiliary for book in books):
         reasons.append("Нужно проверить исключённые файлы — в них может быть часть расчёта.")
+    if any(book.usable and book.sheets[0].review for book in books):
+        reasons.append("Проверьте дополнительные данные и возможные пропуски перед ручным выбором.")
+    elif len(groups) == 1 and not candidates[0].comparable:
+        reasons.append("Проверьте неизвестные количества или единицы перед выбором.")
     if len(candidates) > 1:
         reasons.append("Нужно выбрать версию или уточнить, относятся ли книги к разным частям расчёта.")
         reasons.extend(dict.fromkeys(

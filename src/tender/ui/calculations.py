@@ -36,6 +36,9 @@ def _diagnostics(book: BookAnalysis) -> list[str]:
         for issue in sheet.issues:
             place = f", строка {issue.row}" if issue.row else ""
             lines.append(f"{sheet.name}{place} — {_reason(issue.reason)}")
+        for issue in sheet.review:
+            fields = ", ".join(f"{col}{issue.row} = {value}" for col, _, _, value in issue.cells)
+            lines.append(f"{sheet.name}, строка {issue.row} — {issue.reason} {fields}")
         for item in sheet.rows:
             p = item.position
             info = p.sources[0].gold_quantity
@@ -52,16 +55,19 @@ def _diagnostics(book: BookAnalysis) -> list[str]:
 
 def _summary(report: FolderImport) -> None:
     muted(f"Документы с площадки — {report.documents}  ·  Файлы расчётов — {len(report.books)}"
-          f"  ·  Группы равнозначных расчётов — {len(report.groups)}")
+          f"  ·  Вариантов для сравнения — {len(report.options)}")
     unknown = sum(len(s.rows) - s.quantities for b in report.books for s in b.sheets)
     excluded = sum(not b.usable and not b.auxiliary for b in report.books)
     warnings = sum(len(s.warnings) for b in report.books for s in b.sheets)
-    if unknown or excluded or warnings:
+    review = sum(len(s.review) for b in report.books for s in b.sheets)
+    if unknown or excluded or warnings or review:
         parts = []
         if unknown:
             parts.append(f"Неизвестных количеств — {unknown}")
         if excluded:
             parts.append(f"Исключено проблемных файлов — {excluded}")
+        if review:
+            parts.append(f"Замечаний для ручной проверки — {review}")
         if warnings:
             parts.append(f"Предупреждений по ячейкам — {warnings}")
         note_box(". ".join(parts), "Подробности в разделе «Состав расчётов и предупреждения».")
@@ -83,10 +89,12 @@ def _files(report: FolderImport) -> None:
             rows.append({
                 "Группа": str(groups.get(book.path, "")), "Файл": str(book.path),
                 "Позиций": total, "С количеством": known, "Неизвестно": total - known,
-                "Пригодность": _reason(book.exclusion or "Подходит"),
+                "Пригодность": _reason(book.exclusion or (
+                    "Подходит" if book.comparable else "Требуется ручная проверка"
+                )),
             })
         st.dataframe(rows, hide_index=True, alt="Пригодность и заполненность книг по группам")
-        muted("В одной группе перечни равнозначны. Файлы без группы исключены из выбора.")
+        muted("Общий номер у нескольких книг означает равнозначность. Книги без номера исключены.")
         for group in report.copies:
             st.text("Точные копии — " + ", ".join(map(str, group)))
         for book in report.books:
@@ -192,6 +200,11 @@ def _choice(report: FolderImport, state: BookState, active: bool) -> None:
         st.warning("Выберите книгу из списка и подтвердите выбор.")
         return
     book = next(b for b in report.books if b.path == path)
+    if book.sheets[0].review:
+        st.warning("Только ручной выбор. Проверьте разделы и дополнительные данные в блоке "
+                   "«Состав расчётов и предупреждения». В эталон войдут только извлечённые позиции.")
+        first = book.sheets[0].review[0]
+        st.text(f"{book.sheets[0].name}, строка {first.row} — {first.reason}")
     if book.sheets[0].warnings or any(r.position.quantity is None for r in book.rows):
         st.warning("Проверьте количества и единицы. Неизвестные значения не засчитаются при сверке.")
     if any(not b.usable and not b.auxiliary for b in report.books):

@@ -11,6 +11,9 @@ from xml.etree import ElementTree
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
+from tender.book_layout import (
+    group_title, money_cells, subtotal_ref, template_costs, total_refs,
+)
 from tender.schema import Position
 
 # Заголовки листа «Мат» в книге, которую выгружает сама программа: таблица с колонки A.
@@ -63,7 +66,7 @@ def _merged_ranges(sheet: Any) -> dict[int, list[CellRange]]:
         for _, element in ElementTree.iterparse(source):
             if element.tag.endswith("}mergeCell"):
                 span = CellRange(element.attrib["ref"])
-                ranges.setdefault(span.min_row, []).append(span)
+                ranges.setdefault(span.bounds[1], []).append(span)
             element.clear()
     return ranges
 
@@ -76,12 +79,12 @@ def _merged_sites(
     """Активировать корректные диапазоны и вернуть последнюю строку спорных."""
     blocked_until = 0
     for span in spans:
+        left, top, right, bottom = span.bounds
         for col, title in headers.items():
-            if not (_SITE.match(title) and span.min_col <= col <= span.max_col):
+            if not (_SITE.match(title) and left <= col <= right):
                 continue
-            top, bottom = span.min_row, span.max_row
             if (
-                span.min_col != span.max_col or not _has_site_name(str(values.get(col, "")))
+                left != right or not _has_site_name(str(values.get(col, "")))
                 or cells[col - 1].data_type in ("f", "e")
                 or col in active and top <= active[col][0]
                 or bottom - top + 1 > len(by_row)
@@ -146,20 +149,28 @@ class SiteRow:
     values: dict[int, Any]
     cells: tuple
     own: bool
+    money: set[int]
+    cached: tuple
 
 
 def site_rows(
-    sheet: Any, original: Any, positions: list[Position], issues: list[SheetIssue]
+    sheet: Any, original: Any, positions: list[Position], issues: list[SheetIssue],
+    review: list[SheetIssue] | None = None, service: list[SheetIssue] | None = None,
 ) -> Iterator[SiteRow]:
     """Дополнить позиции объектом, сохранив исходные ячейки для проверки структуры."""
-    by_row = {p.sources[0].row: p for p in positions}
+    by_row = {n: p for p in positions if (n := p.sources[0].row) is not None}
     merges = _merged_ranges(original)
     active = {}
     blocked_until = 0
     headers: dict[int, str] = {}
     own = False
     site = None
-    results = sheet.iter_rows(max_col=3, values_only=True)
+    review = [] if review is None else review
+    service = [] if service is None else service
+    totals: set[str] = set()
+    pending = []
+    header_number = merged_until = 0
+    results = sheet.iter_rows(values_only=True)
     for n, (cells, cached) in enumerate(zip(original.iter_rows(), results, strict=True), 1):
         values = {i: c.value for i, c in enumerate(cells, 1) if c.value not in (None, "")}
         if not values and n not in merges and n not in by_row:
@@ -173,24 +184,70 @@ def site_rows(
         name = str(values.get(num + 1, "")).strip()
         unit, quantity = values.get(num + 2), values.get(num + 3)
         header_row = False
-        if name.lower().startswith(("наименован", "название")) and (
-            num not in values or str(values[num]).lower() in NUMBER_HEADERS
+        group_header = not own and group_title(name)
+        if (group_header or name.lower().startswith(("наименован", "название"))) and (
+            num not in values or str(values[num]).strip().lower() in NUMBER_HEADERS
         ):
             if QTY_TITLE.fullmatch(str(quantity).strip()) and n not in by_row:
                 headers = {i: str(v).strip() for i, v in values.items()}
                 header_row = True
+                header_number = n
             elif quantity is not None or unit is not None:
                 issues.append(SheetIssue("Неизвестная шапка таблицы.", n, source_cells(values, {})))
         site_issues = []
         if n in merges:
+            for span in merges[n]:
+                merged_until = max(merged_until, span.bounds[3])
             end = _merged_sites(merges[n], headers, values, by_row, site_issues, active, cells)
             blocked_until = max(blocked_until, end)
         p = by_row.get(n)
+        money = money_cells(headers, values, cells, cached, n, own)
         if p is None:
             issues.extend(site_issues)
-            if header_row or not values:
+            if header_row:
+                service.append(SheetIssue("Заголовок таблицы.", n))
                 continue
-            if name.lower().startswith("итого") and num not in values and unit is None:
+            if not values:
+                continue
+            if re.match(r"итого\b", name, re.I) and num not in values and unit is None:
+                refs, confirmed = total_refs(headers, values, cells, cached, n, header_number)
+                totals.update(refs)
+                extra = values.keys() - confirmed - money - {num + 1}
+                if extra:
+                    review.append(SheetIssue(
+                        "Проверьте дополнительные данные в итоговой строке.",
+                        n, source_cells({i: values[i] for i in extra}, headers),
+                    ))
+                else:
+                    service.append(SheetIssue("Итог таблицы.", n))
+                continue
+
+            costs = set() if own or n <= merged_until else template_costs(
+                headers, values, cells, cached, n, money
+            )
+            if costs and (num + 1 not in values or (
+                name and cells[num].data_type == "s" and not _SITE.match(name)
+            )):
+                extra = values.keys() - costs - {num, num + 1}
+                if name and not extra:
+                    review.append(SheetIssue(
+                        "Возможный раздел без единицы и количества. Проверьте полноту позиций.",
+                        n, source_cells(values, headers),
+                    ))
+                elif not name and not extra:
+                    service.append(SheetIssue("Пустая заготовка с формулами стоимости.", n))
+                elif not name and all(
+                    i > num + 3 and not headers.get(i)
+                    and cells[i - 1].data_type in {"n", "f"} for i in extra
+                ):
+                    data = {i: values[i] for i in extra}
+                    refs = [subtotal_ref(cells[i - 1], cached[i - 1]) for i in extra]
+                    pending.append((n, refs, source_cells(data, headers)))
+                else:
+                    issues.append(SheetIssue(
+                        "В неполной строке есть данные вне формул стоимости.",
+                        n, source_cells(values, headers),
+                    ))
                 continue
             if name and unit is None and quantity is None:
                 cell = cells[num]
@@ -232,4 +289,16 @@ def site_rows(
             source = None
         if source:
             p.site = source.value or None
-        yield SiteRow(p, source, headers, values, cells, own)
+        # I бывает графой примечания и графой цены. Одинаково для импорта и сравнения.
+        if not own and 9 in money:
+            p.note = None
+        yield SiteRow(p, source, headers, values, cells, own, money, cached)
+
+    # Итог, на который ссылается боковой расчёт, может находиться ниже него.
+    for n, refs, data in pending:
+        if all(ref in totals for ref in refs):
+            service.append(SheetIssue("Пересчёт денежного итога.", n, data))
+        else:
+            review.append(SheetIssue(
+                "Неподписанные данные рядом с пустой строкой. Проверьте их назначение.", n, data
+            ))

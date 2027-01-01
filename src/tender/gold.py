@@ -13,7 +13,8 @@ from typing import Any
 
 import openpyxl
 
-from tender.gold_sites import RESULT_HEADERS, site_rows
+from tender.book_layout import GROUP, group_title
+from tender.gold_sites import NUMBER_HEADERS, QTY_TITLE, RESULT_HEADERS, site_rows
 from tender.normalize import norm_text, norm_unit, split_name_mark
 from tender.schema import Category, GoldQuantity, Position, PositionList, SourceRef
 
@@ -30,8 +31,6 @@ COL_UNIT = 2
 COL_QUANTITY = 3
 COL_NOTE = 7
 
-# Group headers are matched case sensitively, totals are not.
-_GROUP_RE = re.compile(r"^(?:ОБОРУДОВАНИЕ\s+\d|МАТЕРИАЛ)")
 _TOTAL_PREFIX = "итого"
 
 # Подстрока заголовка таблицы: ячейка количества вида «кол-во, ед.».
@@ -206,7 +205,10 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
 
         # (1) Group header: switch the group and drop the current section.
         # Заголовок группы пишется в колонку C и не имеет номера в колонке B.
-        if _GROUP_RE.match(text) and _is_empty(_cell(row, 0)):
+        number = _cell(row, 0)
+        combined = (group_title(text) and QTY_TITLE.fullmatch(str(quantity_cell).strip())
+                    and (_is_empty(number) or str(number).strip().lower() in NUMBER_HEADERS))
+        if combined or GROUP.match(text) and _is_empty(number):
             group = text
             section = None
             continue
@@ -255,7 +257,7 @@ def read_gold_sheet(sheet: Any, originals: Any, file_name: str) -> list[Position
                 unit=norm_unit(unit_text or None) if has_unit else None,
                 category=(
                     Category.EQUIPMENT
-                    if group is not None and group.startswith(_EQUIPMENT_PREFIX)
+                    if group is not None and group.upper().startswith(_EQUIPMENT_PREFIX)
                     else Category.MATERIAL
                 ),
                 group=group,

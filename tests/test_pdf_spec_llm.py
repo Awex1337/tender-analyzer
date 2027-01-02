@@ -9,7 +9,8 @@ import pytest
 
 from tender.extract import pdf_spec
 from tender.extract.pdf_spec import TableContext, table_positions
-from tender.llm.client import LLMUnavailable
+from tender.llm.client import LLMResponseError, LLMUnavailable, PromptTooLarge
+from tender.schema import QTY_MIXED
 from tender.pdf.table import RawTable
 
 
@@ -194,3 +195,196 @@ def test_unclean_table_without_llm() -> None:
     assert len(result.positions) == 1
     assert result.positions[0].confidence == pytest.approx(0.4)
     assert result.positions[0].quantity is None
+
+
+class PacketLLM:
+    """Последовательность ответов и отказов, с записью границ пакетов."""
+
+    def __init__(self, *steps):
+        self.steps = iter(steps)
+        self.batches = []
+
+    def extract_json(self, system, user, schema, model_cls):
+        self.batches.append([int(n) for n in re.findall(r"^r(\d+): ", user, re.MULTILINE)])
+        step = next(self.steps)
+        if isinstance(step, Exception):
+            raise step
+        return model_cls(rows=step)
+
+
+def _parts(monkeypatch, table, dynamic, *steps):
+    # Ровно четыре строки в пакете, включая две повторные.
+    if dynamic:
+        return PacketLLM(PromptTooLarge("length"), *steps)
+    rows = list(enumerate(table.rows, 1))
+    limit = max(len(pdf_spec._format_rows(table.header, rows[i:i + 4]))
+                for i in range(0, len(rows) - 3, 2))
+    monkeypatch.setattr(pdf_spec, "_MAX_CHARS", limit)
+    return PacketLLM(*steps)
+
+
+def _items(n=6):
+    return [[f"Крепление {i}", "по месту", "шт", ""] for i in range(1, n + 1)]
+
+
+def _pump(*ids, qty=None, unit="шт"):
+    return _answer([f"r{i}" for i in ids], "Электронасос", quantity=qty, unit=unit)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("error", [LLMResponseError("503"), LLMUnavailable("timeout"), PromptTooLarge("length")])
+def test_failure_after_multiline_position(monkeypatch, dynamic, error):
+    rows = _items()
+    rows[:2] = [["Электронасос", "", "", ""], ["", "12", "шт", ""]]
+    table = _unclean(rows)
+    # Первая часть дала также одну позицию из перекрытия. Вторую нужно добрать правилами.
+    first = [_pump(1, 2, qty=12), _answer(["r3"], "Крепление 3")]
+    failures = [error] * (3 if isinstance(error, PromptTooLarge) else 1)
+    llm = _parts(monkeypatch, table, dynamic, first, *failures)
+    result = table_positions(table, _ctx(), llm)
+    assert llm.batches[int(dynamic):][:2] == [[1, 2, 3, 4], [3, 4, 5, 6]]
+    assert result.llm_calls == len(llm.batches) == int(dynamic) + 1 + len(failures)
+    assert [p.sources[0].row for p in result.positions] == [1, 3, 4, 5, 6]
+    assert [p.confidence for p in result.positions] == [0.7, 0.7, 0.4, 0.4, 0.4]
+    pump = result.positions[0]
+    assert (pump.name, pump.quantity, pump.unit) == ("Электронасос", 12, "шт")
+    assert result.used == set(range(1, 7)) and not result.headings
+    assert result.dropped == 0
+    assert all(str(error) in w for w in result.warnings) and result.warnings
+
+
+@pytest.mark.parametrize("failed", [0, 1, 2])
+def test_failed_packet_keeps_other_packets_and_row_numbers(monkeypatch, failed):
+    table = _unclean(_items(8))
+    steps = [[_answer([f"r{i}"], f"Крепление {i}") for i in range(start, start + 4)]
+             for start in [1, 3, 5]]
+    steps[failed] = LLMResponseError("503")
+    llm = _parts(monkeypatch, table, False, *steps)
+    result = table_positions(table, _ctx(), llm)
+    assert result.llm_calls == 3 and len(result.warnings) == 1
+    assert [p.sources[0].row for p in result.positions] == list(range(1, 9))
+    assert result.used == set(range(1, 9)) and result.dropped == 0
+    remaining = [{1, 2}, set(), {7, 8}][failed]
+    assert {p.sources[0].row for p in result.positions if p.confidence == 0.4} == remaining
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_quantity_across_packets_matches_whole_table(monkeypatch, dynamic):
+    rows = _items()
+    rows[3:5] = [["Электронасос", "", "", ""], ["", "12", "шт", ""]]
+    table = _unclean(rows)
+    complete = [_pump(4, 5, qty=12)]
+    llm = _parts(monkeypatch, table, dynamic, [_pump(4)], complete)
+    result = table_positions(table, _ctx(), llm)
+    assert llm.batches[int(dynamic):] == [[1, 2, 3, 4], [3, 4, 5, 6]]
+    monkeypatch.setattr(pdf_spec, "_MAX_CHARS", 12000)
+    whole = table_positions(table, _ctx(), PacketLLM(complete))
+    assert result.positions == whole.positions and result.used == whole.used == {4, 5}
+    assert result.positions[0].quantity == 12 and result.positions[0].unit == "шт"
+    assert not result.warnings
+
+
+@pytest.mark.parametrize("neighbor", ["Электронасос", "Электронасос малый"])
+def test_overlapping_answer_cannot_borrow_neighbor(monkeypatch, neighbor):
+    rows = _items()
+    rows[3:5] = [["Электронасос", "", "", ""], [neighbor, "12", "м", ""]]
+    table = _unclean(rows)
+    second = [_pump(4, 5, qty=12, unit="м"), _answer(["r5"], neighbor, quantity=12, unit="м")]
+    llm = _parts(monkeypatch, table, True, [_pump(4)], second)
+    result = table_positions(table, _ctx(), llm)
+    assert [(p.sources[0].row, p.quantity, p.unit) for p in result.positions] == [
+        (4, None, None), (5, 12, "м")]
+
+
+@pytest.mark.parametrize("first,second,expected", [(12, 99, 12), (None, 99, None), (None, 12, 12)])
+def test_overlap_checks_quantity_and_unit_again(monkeypatch, first, second, expected):
+    rows = _items()
+    rows[3] = ["Электронасос", "12", "шт", ""]
+    table = _unclean(rows)
+    llm = _parts(monkeypatch, table, False, [_pump(4, qty=first)], [_pump(4, qty=second, unit="кг")])
+    result = table_positions(table, _ctx(), llm)
+    assert [(p.quantity, p.unit) for p in result.positions] == [(expected, "шт")]
+    assert result.used == {4}
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_overlap_preserves_ambiguity(monkeypatch, mixed):
+    rows = _items()
+    rows[2:5] = [["", "7 / 9" if mixed else "7", "шт", ""],
+                 ["Электронасос", "", "", ""], ["", "12", "шт", ""]]
+    table = _unclean(rows)
+    if mixed:
+        table.mixed_qty = {2}
+    llm = _parts(monkeypatch, table, True, [_pump(3, 4, qty=7)], [_pump(4, 5, qty=12)])
+    result = table_positions(table, _ctx(), llm)
+    assert len(result.positions) == 1
+    pump = result.positions[0]
+    assert pump.quantity is None and QTY_MIXED in pump.flags
+    assert result.warnings and ("7 / 9" if mixed else "7") in pump.note
+    assert result.used == {3, 4, 5}
+
+
+@pytest.mark.parametrize("failed", [0, 1, 2])
+def test_nested_split_failure(monkeypatch, failed):
+    table = _unclean(_items(8))
+    # 1–8 → 1–5 и 4–8. Первая часть повторно делится на 1–3 и 2–5.
+    batches = [[1, 2, 3], [2, 3, 4, 5], [4, 5, 6, 7, 8]]
+    steps = [[_answer([f"r{i}"], f"Крепление {i}") for i in batch] for batch in batches]
+    steps[failed] = LLMResponseError("503")
+    llm = _parts(monkeypatch, table, True, PromptTooLarge("length"), *steps)
+    result = table_positions(table, _ctx(), llm)
+    assert llm.batches[2:] == batches
+    assert result.llm_calls == 5 and len(result.warnings) == 1
+    assert [p.sources[0].row for p in result.positions] == list(range(1, 9))
+    assert {p.sources[0].row for p in result.positions if p.confidence == 0.4} == [
+        {1}, set(), {6, 7, 8}][failed]
+
+
+def test_timeout_keeps_warnings_and_stops_pending_packets(monkeypatch):
+    table = _unclean(_items(8))
+    table.rows[6] = ["", "17", "шт", ""]
+    llm = _parts(monkeypatch, table, False, [
+        _answer(["r1"], "Вымышленный двигатель"),
+        _answer(["r2"], "Крепление 2"),
+    ], LLMUnavailable("timeout"))
+    result = table_positions(table, _ctx(), llm)
+    assert result.llm_calls == len(llm.batches) == 2
+    assert [p.sources[0].row for p in result.positions] == [1, 2, 3, 4, 5, 6, 8]
+    assert result.positions[1].confidence == 0.7
+    assert result.dropped == 2 and len(result.warnings) == 3
+    assert "не найдено" in result.warnings[0]
+    assert "timeout" in result.warnings[1]
+    assert "строка 7" in result.warnings[2]
+
+
+def test_overlap_cannot_take_rows_owned_by_two_items(monkeypatch):
+    table = _unclean(_items())
+    table.rows[2:4] = [["Электронасос", "", "шт", ""], ["Электронасос", "7", "шт", ""]]
+    llm = _parts(monkeypatch, table, True, [_pump(3), _pump(4, qty=7)], [_pump(3, 4, qty=7)])
+    result = table_positions(table, _ctx(), llm)
+    assert [(p.sources[0].row, p.quantity) for p in result.positions] == [(3, None), (4, 7)]
+    assert result.used == {3, 4}
+
+
+def test_quantity_of_another_numbered_item_is_not_a_continuation(monkeypatch):
+    table = _unclean(_items())
+    table.roles["pos"] = 3
+    table.rows[3:5] = [["Электронасос", "", "шт", "1"], ["", "12", "шт", "2"]]
+    llm = _parts(monkeypatch, table, True, [_pump(4)], [_pump(4, 5, qty=12)])
+    result = table_positions(table, _ctx(), llm)
+    assert [p.quantity for p in result.positions] == [None]
+    assert result.used == {4}
+
+
+def test_new_conflict_does_not_disappear_on_next_overlap():
+    table = _unclean(_items())
+    table.rows[2:4] = [["Электронасос", "7", "шт", ""], ["", "12", "шт", ""]]
+    # После двух делений части 1–3, 2–4 и 3–6 видят одну строку с названием.
+    llm = PacketLLM(PromptTooLarge(), PromptTooLarge(), [_pump(3, qty=7)],
+                    [_pump(3, 4, qty=12)], [_pump(3, qty=7)])
+    result = table_positions(table, _ctx(), llm)
+    assert len(result.positions) == 1 and result.used == {3, 4}
+    pump = result.positions[0]
+    assert pump.quantity is None and pump.flags == [QTY_MIXED]
+    assert "7" in pump.note and "12" in pump.note
+    assert any("границе пакетов" in w for w in result.warnings)

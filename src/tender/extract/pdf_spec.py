@@ -53,6 +53,7 @@ from tender.work_words import JobKind
 if TYPE_CHECKING:  # pragma: no cover - только для подсказок типов
     from tender.ingest.inventory import DocumentRecord
     from tender.pdf.layout import PageLayout
+    from tender.schema import Position
 
 __all__ = [
     "PageData",
@@ -262,13 +263,13 @@ _MIXED_QTY_WARNING = (
 
 #: Текст предупреждения о недоступной модели при разборе таблицы.
 _LLM_UNAVAILABLE_WARNING = (
-    "{path}: стр. {page}, таблица {table} — LLM недоступен, таблица разобрана правилами: {error}"
+    "{path}: стр. {page}, таблица {table} — LLM недоступен, оставшиеся строки переданы правилам: {error}"
 )
 
 #: Текст предупреждения о неразобранной модели таблицей.
 _LLM_ERROR_WARNING = (
-    "{path}: стр. {page}, таблица {table} — LLM не разобрал таблицу, "
-    "таблица разобрана правилами: {error}"
+    "{path}: стр. {page}, таблица {table} — LLM не разобрал строки {first}–{last}, "
+    "оставшиеся строки переданы правилам: {error}"
 )
 
 #: Текст предупреждения о позиции с неизвестными строками таблицы.
@@ -347,7 +348,7 @@ class TableResult(BaseModel):
         dismantled: Позиции демонтажа: не поставка, а разбор существующего.
         warnings: Предупреждения разбора.
         dropped: Число отброшенных строк.
-        llm_calls: Число обращений к LLM; в этом модуле всегда 0.
+        llm_calls: Число обращений к клиенту LLM, включая деление пакетов.
         used: Номера строк таблицы (с 1), которые стали позициями.
         headings: Номера строк таблицы (с 1), которые оказались заголовками разделов.
     """
@@ -844,6 +845,65 @@ def _characteristics_of(
     return None
 
 
+@dataclass
+class _Owner:
+    """Принятая позиция и все её строки, включая продолжения без названия."""
+
+    position: Position
+    rows: set[int]
+
+
+def _same_item(owner: _Owner, picked: list[int], row: SpecRow, table: RawTable) -> bool:
+    """Общая строка с названием обязательна. Сосед с собственным номером — не продолжение."""
+    position = owner.position
+    if position.name.casefold() != row.name.strip().casefold():
+        return False
+    if position.mark and row.mark and position.mark != row.mark.strip():
+        return False
+    rows = owner.rows.union(picked)
+    if max(rows) - min(rows) + 1 != len(rows):
+        return False
+    named = {n for n in rows if _cell(table.rows[n - 1], table.roles.get("name"))}
+    if len(named) != 1 or not named.issubset(owner.rows.intersection(picked)):
+        return False
+    return not any(_cell(table.rows[n - 1], table.roles.get(role))
+                   for n in rows - named for role in ("pos", "mark"))
+
+
+def _complete_item(
+    owner: _Owner, candidate: Position, picked: list[int], table: RawTable,
+    ctx: TableContext, result: TableResult,
+) -> None:
+    """Дополнить только проверенным количеством. Не снимать неоднозначность при повторах."""
+    old = owner.position
+    numbers = sorted(owner.rows.union(picked))
+    rows = {n: table.rows[n - 1] for n in numbers}
+    cells = [_cell(row, table.roles.get("qty")) for row in rows.values()]
+    counted = [cell for cell in cells if _row_numbers(cell)]
+    # Проверка всей позиции столь же строгая, как проверка отдельного ответа.
+    if QTY_MIXED in old.flags or QTY_MIXED in candidate.flags or len(counted) > 1:
+        if QTY_MIXED in old.flags and owner.rows.issuperset(picked):
+            return
+        if QTY_MIXED not in old.flags and QTY_MIXED not in candidate.flags:
+            result.warnings.append(
+                f"{ctx.doc_path}, с. {ctx.page}, табл. {ctx.table_no}, строки {numbers} — "
+                "несколько количеств на границе пакетов"
+            )
+        if QTY_MIXED not in old.flags:
+            old.flags.append(QTY_MIXED)
+        old.quantity = None
+        notes = [part for part in (old.note, candidate.note, *counted) if part]
+        old.note = _CHAR_SEP.join(dict.fromkeys(notes)) or None
+    elif old.quantity is None and candidate.quantity is not None:
+        old.quantity = candidate.quantity
+        old.unit = old.unit or candidate.unit
+    else:
+        return
+    owner.rows.update(picked)
+    old.sources = [_source_ref(None, ctx, numbers[0], _cells_of(rows, numbers), ctx.ocr)]
+    old.characteristics = _characteristics_of(table, rows, numbers)
+
+
 def _apply_answer(
     answer: SpecAnswer,
     batch: list[tuple[int, list[str]]],
@@ -851,14 +911,15 @@ def _apply_answer(
     result: TableResult,
     seen: set[int],
     table: RawTable | None = None,
+    owners: dict[int, _Owner] | None = None,
 ) -> None:
     """Перенести позиции одного ответа модели в результат разбора таблицы.
 
     Позиция отбрасывается, если её строки не входят в пакет, если наименование
-    не встречается в тексте этих строк или если строки уже дали позицию в
-    предыдущем пакете. Количество, которого нет в тексте строк, обнуляется и
-    снижает уверенность позиции. Колонки массы и поставщика таблицы уходят в
-    характеристики позиции.
+    не встречается в тексте этих строк или если строки уже заняты другой позицией.
+    Внутри пакета повтор отсеивается по seen. Между пакетами принадлежность
+    строк хранится в owners, чтобы повтор той же позиции мог уточнить количество.
+    Неподтверждённое количество обнуляется и снижает уверенность позиции.
     """
     by_number = dict(batch)
 
@@ -885,8 +946,16 @@ def _apply_answer(
             continue
 
         picked.sort()
-        if any(number in seen for number in picked):
+        if seen.intersection(picked):
             continue
+        owner = None
+        occupied = result.used.intersection(picked)
+        if occupied:
+            if owners is None or table is None:
+                continue
+            owner = owners[min(occupied)]
+            if not occupied.issubset(owner.rows) or not _same_item(owner, picked, row, table):
+                continue
 
         text = _CELL_SEP.join(_cells_of(by_number, picked))
         if name_similarity(row.name, text) < _MIN_SIMILARITY:
@@ -923,7 +992,9 @@ def _apply_answer(
             quantity = None
             cells = [_cell(by_number[number], table.roles.get("qty")) for number in mixed]
             notes = [*cells, *(note for note in notes if note not in cells)]
-            result.warnings.extend(_mixed_warning(ctx, number) for number in mixed)
+            result.warnings.extend(
+                _mixed_warning(ctx, number) for number in mixed if number not in occupied
+            )
 
         unit = fix_unit(row.unit)
         if table is not None and unit not in _units_in_rows(table, [by_number[n] for n in picked]):
@@ -946,9 +1017,17 @@ def _apply_answer(
         )
         if mixed:
             position.flags.append(QTY_MIXED)
-        result.positions.append(position)
-        result.used.update(picked)
-        seen.update(picked)
+        if owner is None:
+            result.positions.append(position)
+            owner = _Owner(position, set(picked))
+        else:
+            _complete_item(owner, position, picked, table, ctx, result)
+        accepted = owner.rows.intersection(picked)
+        if owners is not None:
+            for number in accepted:
+                owners[number] = owner
+        result.used.update(accepted)
+        seen.update(accepted)
 
 
 def _llm_positions(
@@ -966,13 +1045,14 @@ def _llm_positions(
         result: Результат разбора, куда добавляются позиции и предупреждения.
 
     Returns:
-        True, если ответ модели принят, False — если таблицу нужно разобрать
-        правилами.
+        False, если оставшиеся строки нужно разобрать правилами.
+        Позиции успешных пакетов сохраняются в обоих случаях.
     """
     header = list(table.header)
     rows = [(offset + 1, list(row)) for offset, row in enumerate(table.rows)]
     system = load_prompt("common") + "\n\n" + load_prompt("pdf_spec")
-    seen: set[int] = set()
+    owners: dict[int, _Owner] = {}
+    complete = True
 
     pending = deque(_make_batches(header, rows))
     while pending:
@@ -992,19 +1072,23 @@ def _llm_positions(
                 continue
             result.warnings.append(
                 _LLM_ERROR_WARNING.format(
-                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, error=error
+                    path=ctx.doc_path, page=ctx.page, table=ctx.table_no, error=error,
+                    first=batch[0][0], last=batch[-1][0],
                 )
             )
-            return False
+            complete = False
+            continue
         finally:
             result.llm_calls += 1
 
-        _apply_answer(answer, batch, ctx, result, seen, table)
+        _apply_answer(answer, batch, ctx, result, set(), table, owners)
 
-    return True
+    return complete
 
 
-def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[TableResult, bool]:
+def _rule_positions(
+    table: RawTable, ctx: TableContext, base: float, *, skip: set[int] | None = None,
+) -> tuple[TableResult, bool]:
     """Разобрать строки таблицы правилами.
 
     Строки отбрасываются, если они пустые, являются нумерацией колонок, повторяют
@@ -1022,6 +1106,7 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
         table: Сырая таблица листа.
         ctx: Контекст таблицы.
         base: Уверенность позиций без учёта OCR.
+        skip: Уже принятые строки модели, номера с единицы.
 
     Returns:
         Пара ``(результат, чистая ли таблица)``.
@@ -1051,6 +1136,10 @@ def _rule_positions(table: RawTable, ctx: TableContext, base: float) -> tuple[Ta
 
     for offset, row in enumerate(table.rows):
         row_no = offset + 1
+        if skip and row_no in skip:
+            # Не приклеивать продолжение через позицию, уже принятую от модели.
+            last, open_name = None, ""
+            continue
         gap = gaps[offset] if offset < len(gaps) else None
 
         if _is_empty_row(row) or _is_number_row(row) or _is_header_row(row, header):
@@ -1204,8 +1293,9 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
 
     Чистая таблица (есть роли name и qty, у не меньше чем 80% строк данных числовое
     количество) разбирается только правилами, уверенность 0.6. Нечистая при
-    заданном ``llm`` отдаётся модели (0.7); без модели или при её ошибке —
-    правила с уверенностью 0.4. На страницах OCR уверенность умножается на 0.8.
+    заданном ``llm`` отдаётся модели (0.7). Без модели или для оставшихся после
+    ошибки строк применяются правила с уверенностью 0.4.
+    На страницах OCR уверенность умножается на 0.8.
     Таблица с подписью или названием листа про демонтаж уходит в ``dismantled``.
 
     Args:
@@ -1221,13 +1311,16 @@ def table_positions(table: RawTable, ctx: TableContext, llm: Any = None) -> Tabl
     if not clean:
         parsed = TableResult()
         if llm is not None and _llm_positions(table, ctx, llm, parsed):
-            parsed.headings = result.headings
-            result = parsed
+            parsed.headings = result.headings - parsed.used
         else:
-            fallback, _ = _rule_positions(table, ctx, _CONFIDENCE_UNCLEAN)
-            fallback.warnings = [*parsed.warnings, *fallback.warnings]
-            fallback.llm_calls = parsed.llm_calls
-            result = fallback
+            fallback, _ = _rule_positions(table, ctx, _CONFIDENCE_UNCLEAN, skip=parsed.used)
+            parsed.positions.extend(fallback.positions)
+            parsed.positions.sort(key=lambda p: p.sources[0].row)
+            parsed.used.update(fallback.used)
+            parsed.headings = fallback.headings
+            parsed.warnings.extend(fallback.warnings)
+            parsed.dropped += fallback.dropped
+        result = parsed
 
     if _is_dismantling(table.caption) or _is_dismantling(ctx.sheet_title or ""):
         result.dismantled, result.positions = result.positions, []

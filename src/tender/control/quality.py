@@ -57,6 +57,12 @@ def different_conditions(a: dict, b: dict) -> list[str]:
     fields = {"model": "модель", "ocr": "OCR", "initial_cache": "входной кэш",
               "python": "Python", "uv_lock": "зависимости", "libraries": "библиотеки"}
     changed = [label for key, label in fields.items() if a[key] != b[key]]
+    first = a["model"].get("generation", {})
+    second = b["model"].get("generation", {})
+    if first.get("provider", "lmstudio") != second.get("provider", "lmstudio"):
+        changed.append("сервер модели")
+    if first != second:
+        changed.append("параметры генерации и контекст")
     if a["health"]["programs"] != b["health"]["programs"]:
         changed.append("внешние программы")
     if a["cache_from"] != b["cache_from"]:

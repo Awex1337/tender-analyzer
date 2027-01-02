@@ -30,7 +30,7 @@ def _show(report: dict) -> int:
     if health:
         print(f"Модель — {health['model']}. Распознавание — {health['ocr']}.")
         if not health["ready"]:
-            print("Проверьте запуск LM Studio, точное имя модели и оба языка Tesseract.")
+            print("Проверьте запуск локального сервера, точное имя модели и оба языка Tesseract.")
     for error in report.get("errors", []):
         print(error)
     if "status" not in report:
@@ -96,7 +96,7 @@ def add_commands(subcommands):
         command = actions.add_parser(action, help=text)
         command.add_argument("folder", help="Абсолютный путь к папке серии вне проекта.")
         if action in ("check", "run"):
-            command.add_argument("--model", required=True, help="Идентификатор модели в LM Studio.")
+            command.add_argument("--model", required=True, help="Идентификатор загруженной модели.")
         if action == "run":
             command.add_argument("--idle-timeout", type=int, default=7200,
                                  help="Допустимое время без прогресса в секундах (по умолчанию 7200).")

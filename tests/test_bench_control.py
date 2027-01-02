@@ -65,13 +65,17 @@ def lab(data, monkeypatch):
         body = json.loads(req.content)
         prompt = body["messages"][-1]["content"]
         data.requests.append(prompt)
-        if prompt.startswith("Повтори "):
-            content = prompt.removeprefix("Повтори ")
+        if "number" in body["response_format"]["json_schema"]["schema"]["properties"]:
+            number, = body["response_format"]["json_schema"]["schema"]["properties"]["number"]["enum"]
+            content = json.dumps({"number": number})
         elif data.outage:
             raise httpx.ConnectError("нет ответа")
         else:
             content = '{"items":[{"id":1,"category":"material"}]}'
-        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        return httpx.Response(200, json={"model": body["model"],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20,
+                      "completion_tokens_details": {"reasoning_tokens": 0}},
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
 
     data.outage = False
     data.requests = []
@@ -443,13 +447,18 @@ def test_each_ocr_language_must_work(monkeypatch):
 
 
 def test_model_answer_identity_and_transport(monkeypatch):
+    from tender.llm.client import request_body
+
     def response(request):
         assert request.url.path.endswith("/chat/completions")
-        return httpx.Response(200, json={"model": "demo"})
+        return httpx.Response(200, json={"model": "demo", "choices": [
+            {"message": {"content": "{}", "reasoning_content": "private"}, "finish_reason": "stop"}]})
 
     with httpx.Client(base_url=config.DEFAULT_LLM_BASE, transport=httpx.MockTransport(response)) as client:
-        assert launch._answer(client, {"model": "demo"}, "demo")["status"] == 200
-        assert not launch._answer(client, {"model": "wrong"}, "wrong")["status"]
+        body = request_body("demo", "system", "user", {})
+        result = launch._answer(client, body, "demo")
+        assert result["status"] == 200 and "private" not in str(result)
+        assert not launch._answer(client, dict(body, model="wrong"), "wrong")["status"]
 
 
 def test_ocr_cache_reused_without_new_recognition(lab, monkeypatch):
@@ -1234,3 +1243,70 @@ def test_changed_flexible_kit(lab, change):
     with pytest.raises(ControlError):
         runner.start(lab.folder, "demo")
     assert not list((lab.folder / "runs").iterdir())
+
+
+def test_old_protocol_readable_without_importing_old_cache(lab, monkeypatch):
+    from tender.control.quality import different_conditions
+
+    package(lab.src, "alpha", "Флубрикс")
+    old = run(lab)
+    path = output(lab, old).parent / "run.json"
+    old["model"].pop("generation")
+    old["model"]["timeout"] = 300.0
+    old["libraries"].pop("jsonschema")
+    log = output(lab, old) / "work/alpha/logs/llm.jsonl"
+    log.write_text(json.dumps({"model":"demo", "cache_hit":False}) + "\n")
+    path.write_text(json.dumps(old))
+    before = snapshot(path.parent)
+    assert runner.summary(lab.folder, old["id"]) == old
+    new = runner.start(lab.folder, "demo", count=1)
+    assert "сервер модели" in different_conditions(old, new)
+    assert "параметры генерации и контекст" in different_conditions(old, new)
+    for provider in ("lmstudio", "strata"):
+        monkeypatch.setenv(config.LLM_PROVIDER_ENV_VAR, provider)
+        with pytest.raises(ControlError):
+            runner.start(lab.folder, "demo", old["id"], count=1)
+    assert snapshot(path.parent) == before
+
+
+def test_block_cache_after_switch_and_reject_changed_budget(lab, monkeypatch):
+    package(lab.src, "alpha", "Флубрикс")
+    report = run(lab)
+    monkeypatch.setenv(config.LLM_PROVIDER_ENV_VAR, "lmstudio")
+    with pytest.raises(ControlError):
+        runner.start(lab.folder, "demo", report["id"], count=1)
+    lm = runner.start(lab.folder, "demo", count=1)
+    assert lm["accepted"] and lm["model"]["timeout"] == 300
+    assert not lm["packages"][0]["cache_hits"]
+    assert lm["cache"].keys().isdisjoint(report["cache"])
+    report["model"]["generation"]["limits"]["cells"][1][0] += 1
+    (output(lab, report).parent / "run.json").write_text(json.dumps(report))
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, report["id"])
+
+
+def test_control_counts_retry_but_single_cache_entry(lab, monkeypatch):
+    package(lab.src, "alpha", "Флубрикс")
+    orig = worker._Pipe.handle_request
+    failed = False
+
+    def request(self, req):
+        nonlocal failed
+        reply = orig(self, req)
+        data = reply.json()
+        if not failed and "items" in data["choices"][0]["message"]["content"]:
+            failed = True
+            data["choices"][0]["message"]["content"] = "{}"
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(worker._Pipe, "handle_request", request)
+    report = run(lab)
+    assert report["accepted"] and report["packages"][0]["llm_calls"] == 2
+    assert len(report["cache"]) == 1
+    journal = output(lab, report) / "work/alpha/logs/llm.jsonl"
+    first, second = map(json.loads, journal.read_text().splitlines())
+    assert not first["success"] and second["success"]
+    assert second["attempt"] == 2
+    journal.write_text(json.dumps(second)+"\n")
+    with pytest.raises(ControlError):
+        runner.summary(lab.folder, report["id"])

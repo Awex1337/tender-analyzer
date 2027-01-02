@@ -134,17 +134,19 @@ def _make_llm(args: argparse.Namespace, wd: Path) -> LLMClient | None:
         print("LLM отключён")
         return None
 
-    settings = llm_settings()
-    llm = LLMClient.from_settings(
-        settings,
-        cache_dir=llm_cache_dir(),
-        log_path=wd / "logs" / "llm.jsonl",
-        use_cache=not args.no_cache,
-    )
+    llm = None
     try:
-        llm.resolve_model()
+        llm = LLMClient.from_settings(
+            llm_settings(),
+            cache_dir=llm_cache_dir(),
+            log_path=wd / "logs" / "llm.jsonl",
+            use_cache=not args.no_cache,
+        )
+        llm.ping()
         print(f"Модель LLM: {llm.resolved_model}")
     except LLMError as e:
+        if llm is not None:
+            llm.close()
         print(f"LLM недоступен ({e}), трудные ячейки пойдут в unparsed.md")
         return None
     return llm

@@ -18,6 +18,7 @@ from tender.config import (
 
 # All LLM variables are deleted before every test so the defaults are predictable.
 _LLM_ENV_VARS = (
+    "TENDER_LLM_PROVIDER",
     LLM_BASE_ENV_VAR,
     LLM_MODEL_ENV_VAR,
     LLM_MAX_CHARS_ENV_VAR,
@@ -48,7 +49,17 @@ def test_work_dir_and_llm_cache_dir_are_not_created(
 def test_llm_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """Без переменных окружения используются значения по умолчанию."""
     settings = llm_settings()
+    assert settings.provider == "strata"
+    assert settings.model == "qwen4-35b-a3b-ud-iq4_xs"
+    assert settings.timeout == 180.0
+    assert settings.max_chars == 40000
+    assert settings.base_url == "http://localhost:8080/v1"
 
+
+def test_lmstudio_rollback(monkeypatch):
+    monkeypatch.setenv("TENDER_LLM_PROVIDER", "lmstudio")
+    settings = llm_settings()
+    assert settings.provider == "lmstudio"
     assert settings.base_url == "http://localhost:1234/v1"
     assert settings.model == "auto"
     assert settings.max_chars == 40000

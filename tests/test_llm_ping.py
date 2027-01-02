@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from tender.llm.client import LLMClient, LLMUnavailable
 
-_BASE_URL = "http://llm.test/v1"
+_BASE_URL = "http://localhost:1234/v1"
 
 
 def _client(handler: object) -> LLMClient:
@@ -23,13 +25,22 @@ def _client(handler: object) -> LLMClient:
     )
 
 
+def _reply(request):
+    if request.method == "GET":
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+    schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
+    number, = schema["properties"]["number"]["enum"]
+    return httpx.Response(200, json={"model": "m", "choices": [
+        {"finish_reason": "stop", "message": {"content": json.dumps({"number": number})}}]})
+
+
 def test_ping_ok_and_requests_models_path() -> None:
     """Ответ 200: исключения нет, запрошен путь ``/v1/models``."""
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
-        return httpx.Response(200, json={"data": []})
+        return _reply(request)
 
     client = _client(handler)
     try:
@@ -37,12 +48,12 @@ def test_ping_ok_and_requests_models_path() -> None:
     finally:
         client.close()
 
-    assert seen == ["/v1/models"]
+    assert seen == ["/v1/models", "/v1/chat/completions"]
 
 
 def test_ping_does_not_touch_state() -> None:
     """``ping`` не меняет ``resolved_model`` и счётчик вызовов."""
-    client = _client(lambda request: httpx.Response(200, json={"data": []}))
+    client = _client(_reply)
     try:
         client.ping()
     finally:

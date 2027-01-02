@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import re
 from pathlib import Path
 from typing import Any
@@ -422,20 +423,20 @@ def extract_hard_cells(cells: list[HardCell], llm: LLMClient | None) -> CellsRes
 
     system = load_prompt("common") + "\n\n" + load_prompt("cells")
 
-    for batch in make_batches(cells):
+    pending = deque(make_batches(cells))
+    while pending:
+        batch = pending.popleft()
         user = "".join(format_cell(cell) for cell in batch)
         try:
             answer = llm.extract_json(system, user, CELLS_SCHEMA, CellsAnswer)
         except LLMUnavailable as error:
             result.warnings.append(f"LLM недоступен: {error}")
             result.unparsed.extend(batch)
-            result.unparsed.extend(
-                cell
-                for later in make_batches(cells)[make_batches(cells).index(batch) + 1 :]
-                for cell in later
-            )
+            result.unparsed.extend(cell for later in pending for cell in later)
             break
         except (PromptTooLarge, LLMResponseError) as error:
+            if isinstance(error, PromptTooLarge) and error.state.retry(pending, batch):
+                continue
             result.warnings.append(f"LLM не разобрал ячейки: {error}")
             result.unparsed.extend(batch)
             continue

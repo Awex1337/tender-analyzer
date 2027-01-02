@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from tender import config
+from tender.llm.generation import conditions
 
 from .files import CACHE_KEY, ControlError, _open, selection
 
@@ -35,6 +36,7 @@ class _Model(_Strict):
     model: Text
     timeout: float
     max_chars: int
+    generation: dict | None = None
 
 
 class _Ocr(_Strict):
@@ -117,8 +119,19 @@ class _Report(_Strict):
 
     def check_settings(self):
         defaults = config.OcrSettings()
+        # Прежние протоколы содержат только имя, таймаут и размер входа.
+        spec = self.model.generation
+        if spec is None:
+            if "generation" in self.model.model_fields_set:
+                raise ValueError
+            timeout = 300.0
+        else:
+            provider = spec["provider"]
+            timeout = config.server_defaults(provider).timeout
+            if json.dumps(spec, sort_keys=True) != json.dumps(conditions(provider), sort_keys=True):
+                raise ValueError
         if (self.temperature != 0 or self.model.model == "auto"
-                or self.model.timeout != config.DEFAULT_LLM_TIMEOUT
+                or self.model.timeout != timeout
                 or self.model.max_chars != config.DEFAULT_LLM_MAX_CHARS
                 or any(getattr(defaults, k) != v for k, v in self.ocr.model_dump().items())
                 or not self.libraries.keys() >= set(LIBRARIES)
@@ -155,8 +168,8 @@ class _Report(_Strict):
             if p.ocr_cache_hits and not scans:
                 raise ValueError
 
-            # Журнал содержит один результат на запрос, а CSV учитывает и повторы HTTP.
-            hits = fresh = 0
+            # С версии 2 журнал учитывает каждую попытку, кэш — только успехи.
+            hits = fresh = calls = 0
             log = data / "work" / p.name / "logs" / "llm.jsonl"
             if log.exists() or p.llm_calls or p.cache_hits:
                 with _open(log) as stream:
@@ -164,6 +177,19 @@ class _Report(_Strict):
                         entry = json.loads(line)
                         if entry["model"] != self.model.model or type(entry["cache_hit"]) is not bool:
                             raise ValueError
+                        if self.model.generation:
+                            if (entry["provider"] != self.model.generation["provider"]
+                                    or type(entry["success"]) is not bool
+                                    or entry["temperature"] != self.temperature
+                                    or entry["timeout"] != self.model.timeout):
+                                raise ValueError
+                            calls += not entry["cache_hit"]
+                            if not entry["success"]:
+                                if entry["cache_hit"]:
+                                    raise ValueError
+                                continue
+                            if entry["finish_reason"] != ("cache" if entry["cache_hit"] else "stop"):
+                                raise ValueError
                         if entry["cache_hit"]:
                             if not available:
                                 raise ValueError
@@ -171,7 +197,10 @@ class _Report(_Strict):
                         else:
                             available = True
                             fresh += 1
-            if hits != p.cache_hits or fresh > p.llm_calls or bool(fresh) != bool(p.llm_calls):
+            if self.model.generation and calls != p.llm_calls:
+                raise ValueError
+            if hits != p.cache_hits or fresh > p.llm_calls or (not self.model.generation
+                                                              and bool(fresh) != bool(p.llm_calls)):
                 raise ValueError
             written += fresh
         if answers != written or pages != recognized:

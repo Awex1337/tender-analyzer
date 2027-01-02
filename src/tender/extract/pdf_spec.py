@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import heapq
 import re
 from collections.abc import Iterator
@@ -973,7 +974,9 @@ def _llm_positions(
     system = load_prompt("common") + "\n\n" + load_prompt("pdf_spec")
     seen: set[int] = set()
 
-    for batch in _make_batches(header, rows):
+    pending = deque(_make_batches(header, rows))
+    while pending:
+        batch = pending.popleft()
         user = _format_rows(header, batch)
         try:
             answer = llm.extract_json(system, user, SPEC_SCHEMA, SpecAnswer)
@@ -985,6 +988,8 @@ def _llm_positions(
             )
             return False
         except (PromptTooLarge, LLMResponseError) as error:
+            if isinstance(error, PromptTooLarge) and error.state.retry(pending, batch, _OVERLAP_ROWS):
+                continue
             result.warnings.append(
                 _LLM_ERROR_WARNING.format(
                     path=ctx.doc_path, page=ctx.page, table=ctx.table_no, error=error

@@ -383,3 +383,13 @@ def test_quantity_too_far_or_next_line(tmp_path: Path) -> None:
     path = make_pdf_cyr(tmp_path / "card2.pdf", [draw])
     result = extract(_doc(path), path)
     assert result.positions[0].quantity is None
+
+
+def test_questionnaire_preserves_source_when_over_budget(tmp_path):
+    from tender.llm.client import PromptTooLarge
+
+    path = make_pdf_cyr(tmp_path / "card.pdf", [_page(_HEADING, None)])
+    result = extract(_doc(path), path, llm=FakeLLM(error=PromptTooLarge()))
+    assert result.positions[0].quantity is None
+    row, = result.leftovers.rows
+    assert row.page == 1 and row.file == str(path) and "1234" in row.text and row.reason

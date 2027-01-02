@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
 import re
 from collections.abc import Iterable
@@ -20,7 +21,7 @@ from docx import Document
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
-from tender.extract.base import ExtractResult, name_similarity
+from tender.extract.base import ExtractResult, LeftRow, name_similarity
 from tender.ingest.inventory import DocumentRecord
 from tender.llm.client import (
     LLMResponseError,
@@ -541,17 +542,26 @@ def _apply_answer(
 
 
 def _extract_positions(
-    chunks: list[Chunk], doc: DocumentRecord, llm: Any, stats: dict[str, int], warnings: list[str]
+    chunks: list[Chunk], doc: DocumentRecord, llm: Any, stats: dict[str, int], warnings: list[str],
+    unresolved: list[LeftRow],
 ) -> list[Position]:
     """Отправить куски в LLM пакетами и собрать проверенные позиции."""
     positions: list[Position] = []
     system = load_prompt("common") + "\n\n" + load_prompt("tz_text")
 
-    for batch in make_batches(chunks):
+    pending = deque(make_batches(chunks))
+    while pending:
+        batch = pending.popleft()
         user = _BLOCK_SEPARATOR.join(format_chunk(chunk) for chunk in batch)
         try:
             answer = llm.extract_json(system, user, TZ_TEXT_SCHEMA, TzItemsAnswer)
         except (LLMUnavailable, PromptTooLarge, LLMResponseError) as error:
+            if isinstance(error, PromptTooLarge):
+                if error.state.retry(pending, batch):
+                    continue
+                unresolved.extend(LeftRow(text=c.text, file=str(doc.path), row=c.first_par,
+                                          reason="Превышен лимит модели для фрагмента текста")
+                                  for c in batch)
             warnings.append(f"{doc.path}: LLM не разобрал куски текста ТЗ: {error}")
             continue
         finally:
@@ -622,19 +632,11 @@ def extract(
     paragraphs = Document(str(path)).paragraphs
     chunks = build_chunks(paragraphs)
 
-    positions: list[Position] = []
-    warnings: list[str] = []
     stats = {"candidates": len(chunks), "llm_calls": 0, "dropped": 0}
 
+    result = ExtractResult(stats=stats)
     if llm is not None and chunks:
-        positions = _extract_positions(chunks, doc, llm, stats, warnings)
-
-    return ExtractResult(
-        positions=positions,
-        hard_cells=[],
-        works=[],
-        machines=[],
-        warnings=warnings,
-        dismantled=[],
-        stats=stats,
-    )
+        result.positions = _extract_positions(
+            chunks, doc, llm, result.stats, result.warnings, result.leftovers.rows
+        )
+    return result

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from enum import Enum
 from typing import Any, Protocol
 
@@ -101,8 +102,9 @@ def ask_kinds(split: JobSplit, llm: _LLM, warnings: list[str]) -> None:
     groups = list(same.values())
     system = load_prompt("row_kind")
     moved: set[int] = set()
-    for start in range(0, len(groups), _BATCH_SIZE):
-        batch = groups[start : start + _BATCH_SIZE]
+    pending = deque(groups[i:i + _BATCH_SIZE] for i in range(0, len(groups), _BATCH_SIZE))
+    while pending:
+        batch = pending.popleft()
         user = "\n".join(f"{number}. {_line(rows[0])}" for number, rows in enumerate(batch, start=1))
         try:
             answer = llm.extract_json(system, user, _SCHEMA, KindResponse)
@@ -110,7 +112,9 @@ def ask_kinds(split: JobSplit, llm: _LLM, warnings: list[str]) -> None:
             # Сервер молчит: следующие запросы тоже ждали бы ответа впустую.
             warnings.append(_MODEL_ERROR)
             break
-        except (PromptTooLarge, LLMResponseError):
+        except (PromptTooLarge, LLMResponseError) as error:
+            if isinstance(error, PromptTooLarge) and error.state.retry(pending, batch):
+                continue
             warnings.append(_MODEL_ERROR)
             continue
         kinds = {item.id: item.kind for item in reversed(answer.items)}

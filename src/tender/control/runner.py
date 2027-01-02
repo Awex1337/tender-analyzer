@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from tender import config
+from tender.llm.generation import conditions
 from tender.ingest.classify import RULES_VERSION
 from tender.ingest.inventory import sha256_file
 
@@ -27,12 +28,17 @@ def _now():
 
 def parameters(model: str) -> dict:
     require(model != "auto" and re.fullmatch(r"[\w][\w./@+-]*", model),
-            "Укажите точный идентификатор загруженной модели LM Studio.")
-    require(os.environ.get(config.LLM_BASE_ENV_VAR, config.DEFAULT_LLM_BASE) == config.DEFAULT_LLM_BASE,
-            "Для замера разрешён только стандартный локальный LM Studio.")
+            "Укажите точный идентификатор загруженной модели.")
+    try:
+        provider = os.environ.get(config.LLM_PROVIDER_ENV_VAR, "").strip().lower() or "strata"
+        default = config.server_defaults(provider)
+    except ValueError as exc:
+        raise ControlError(str(exc)) from None
+    require(os.environ.get(config.LLM_BASE_ENV_VAR, default.base_url) == default.base_url,
+            "Для замера разрешён только стандартный локальный сервер.")
     ocr = config.OcrSettings()
-    return dict(model=dict(model=model, timeout=config.DEFAULT_LLM_TIMEOUT,
-                           max_chars=config.DEFAULT_LLM_MAX_CHARS),
+    return dict(model=dict(model=model, timeout=default.timeout, max_chars=default.max_chars,
+                           generation=conditions(provider)),
                 ocr=dict(engine=ocr.engine, lang=ocr.lang, dpi=ocr.dpi, psm=ocr.psm,
                          timeout=ocr.timeout, min_conf=ocr.min_conf))
 
@@ -47,7 +53,7 @@ def environment() -> dict:
     return dict(commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
                 python=platform.python_version(), rules_version=RULES_VERSION,
                 uv_lock=sha256_file(PROJECT / "uv.lock"),
-                libraries={key: version(key) for key in LIBRARIES})
+                libraries={key: version(key) for key in (*LIBRARIES, "jsonschema")})
 
 
 def check(folder: Path, model: str, *, count: int | None = None) -> dict:
@@ -100,8 +106,10 @@ def _execute(destination, kit, job, seed, initial, previous, idle_timeout):
     run = root / "data"
     report = dict(**initial, **job, id=run_id, started=_now(), finished=None,
                   mode="автоматический", cache_from=previous, initial_cache=seed,
-                  temperature=0, unknown=["квантование", "контекст сервера", "зерно генерации"],
+                  temperature=0, unknown=["квантование", "зерно генерации"],
                   packages=[], status="не завершён", accepted=False, errors=[])
+    if job["model"]["generation"]["provider"] == "lmstudio":
+        report["unknown"].append("контекст сервера")
     if "series_id" in kit:
         report["series_id"] = kit["series_id"]
     print(f"Прогон {run_id}", flush=True)

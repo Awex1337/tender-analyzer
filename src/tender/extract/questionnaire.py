@@ -24,7 +24,7 @@ from tender.llm.client import (
 from tender.llm.prompts import load_prompt
 from tender.schema import Category, Position, SourceRef
 
-from .base import ExtractResult, name_similarity
+from .base import ExtractResult, LeftRow, name_similarity
 from tender.pdf.layout import group_lines
 
 from .left_rows import SheetAccount, TableUse
@@ -62,6 +62,7 @@ _MIN_NAME_LEN = 3
 
 # Максимальная длина текста страницы, отправляемого в LLM.
 _MAX_LLM_CHARS = 6000
+_LIMIT = "Превышен лимит модели для опросного листа"
 
 # Максимальная длина признака позиции (текст содержательных страниц).
 _MAX_CHARACTERISTICS = 2000
@@ -188,6 +189,8 @@ def _ask_llm(
     stats: dict[str, int],
     warnings: list[str],
     doc_path: Any,
+    page: int,
+    unresolved: list[LeftRow],
 ) -> QuestionAnswer | None:
     """Спросить LLM про наименование и количество; ошибка даёт предупреждение разбора."""
     system = load_prompt("common") + "\n\n" + load_prompt("questionnaire")
@@ -199,6 +202,8 @@ def _ask_llm(
     except (LLMUnavailable, PromptTooLarge, LLMResponseError) as exc:
         stats["llm_errors"] = stats.get("llm_errors", 0) + 1
         warnings.append(f"{doc_path}: опросный лист — LLM: {exc}")
+        if isinstance(exc, PromptTooLarge) and not any(r.page == page and r.reason == _LIMIT for r in unresolved):
+            unresolved.append(LeftRow(text=text, file=str(doc_path), page=page, reason=_LIMIT))
         return None
 
 
@@ -254,6 +259,7 @@ def _main_position(
     llm: LLMClient | None,
     stats: dict[str, int],
     warnings: list[str],
+    unresolved: list[LeftRow],
 ) -> Position | None:
     """Собрать основную позицию опросного листа со страницы ``page``.
 
@@ -271,7 +277,8 @@ def _main_position(
     quantity = _quantity_of(text)
 
     if name is None or quantity is None:
-        answer = _ask_llm(text, llm, stats, warnings, doc.path) if llm is not None else None
+        answer = (_ask_llm(text, llm, stats, warnings, doc.path, page.number, unresolved)
+                  if llm is not None else None)
         if answer is not None:
             if name is None:
                 candidate = (answer.name or "").strip()
@@ -364,7 +371,7 @@ def extract(
             lines = text.splitlines()
             heading_line = _heading_line(lines)
         if heading_line is not None:
-            main = _main_position(doc, page, heading_line, text, llm, stats, result.warnings)
+            main = _main_position(doc, page, heading_line, text, llm, stats, result.warnings, result.leftovers.rows)
             if main is not None:
                 break
 
@@ -372,7 +379,7 @@ def extract(
     if main is None and llm is not None:
         first = next(((page, text) for page, text in pages if text.strip()), None)
         if first is not None:
-            main = _main_position(doc, first[0], None, first[1], llm, stats, result.warnings)
+            main = _main_position(doc, first[0], None, first[1], llm, stats, result.warnings, result.leftovers.rows)
 
     # Fallback: ищем «карта заказа»/«опросный лист» в штампе.
     if main is None:

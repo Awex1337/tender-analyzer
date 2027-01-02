@@ -6,17 +6,17 @@ import json
 import os
 import selectors
 import signal
-import socket
 import subprocess
 import sys
 import time
 from contextlib import ExitStack, suppress
-from ipaddress import IPv4Address
 from pathlib import Path
 
 import httpx
 
 from tender import config
+from tender.llm.client import LLMError, _json, completion, listed_model, local_base, request_body
+from tender.llm.generation import PROBE_SYSTEM, LimitError, error_kind, generation
 
 from .files import PROJECT, ControlError, directory, isolation, mounts, require
 
@@ -69,27 +69,43 @@ def command(run: Path | None, fds: tuple[int, ...] = (), readonly=None,
     return args
 
 
-def local_model() -> httpx.Client:
-    base = httpx.URL(config.DEFAULT_LLM_BASE).copy_with(host=str(IPv4Address(socket.INADDR_LOOPBACK)))
-    return httpx.Client(base_url=base, trust_env=False, follow_redirects=False,
-                        timeout=config.DEFAULT_LLM_TIMEOUT)
+def local_model(provider: str = "strata") -> httpx.Client:
+    settings = config.server_defaults(provider)
+    return httpx.Client(base_url=local_base(settings.base_url), trust_env=False,
+                        follow_redirects=False, timeout=httpx.Timeout(settings.timeout, connect=5))
 
 
-def _answer(client: httpx.Client, body: dict, model: str) -> dict:
-    require(body["model"] == model and set(body) <= {"model", "messages", "temperature", "response_format"},
-            "Запрос к другой модели запрещён.")
+def _answer(client: httpx.Client, body: dict, model: str, provider: str = "strata") -> dict:
+    """Обработчик не выбирает маршрут, параметры генерации, инструменты или заголовки."""
+    require(isinstance(body, dict) and body.get("model") == model
+            and set(body) == {"model", "messages", "temperature", "response_format"},
+            "Запрос к другой модели или с лишними параметрами запрещён.")
     try:
-        response = client.post("chat/completions", json=body)
+        first, second = body["messages"]
+        system, user = first["content"], second["content"]
+        schema = body["response_format"]["json_schema"]["schema"]
+        require(isinstance(system, str) and isinstance(user, str) and isinstance(schema, dict)
+                and body == request_body(model, system, user, schema), "Неверное тело запроса.")
+        params = generation(provider, system, user, schema, config.DEFAULT_LLM_MAX_CHARS)
+        options = {}
+        if system == PROBE_SYSTEM:
+            listed_model(client, str(client.base_url).rstrip("/"), model, provider)
+            options["timeout"] = httpx.Timeout(15, connect=5)
+        response = client.post("chat/completions", json={**body, **params}, **options)
         if response.is_success:
-            result = response.json()
-            if result.get("model") == model:
-                return {"status": response.status_code, "body": result}
-        elif response.is_client_error:
-            # Штатный клиент повторяет запрос без JSON-схемы при ответе 4xx.
-            return {"status": response.status_code}
-    except (httpx.HTTPError, ValueError, AttributeError):
-        pass
-    return {"status": 0}
+            text, finish, counts = completion(_json(response.content), model)
+            if not isinstance(text, (str, type(None))) or not isinstance(finish, str):
+                return {"status": 0}
+            return {"status": 200, "body": {"model": model, "usage": {
+                "prompt_tokens": counts["prompt_tokens"],
+                "completion_tokens": counts["completion_tokens"],
+                "completion_tokens_details": {"reasoning_tokens": counts["reasoning_tokens"]},
+            }, "choices": [{"message": {"content": text}, "finish_reason": finish}]}}
+        return {"status": response.status_code, "body": error_kind(response.status_code, response.text)}
+    except httpx.TimeoutException:
+        return {"status": 0, "timeout": True}
+    except (httpx.HTTPError, LLMError, LimitError, TypeError, KeyError, ValueError, RecursionError):
+        return {"status": 0}
 
 
 def _exchange(child, job: dict, client, timeout: float) -> dict:
@@ -128,7 +144,8 @@ def _exchange(child, job: dict, client, timeout: float) -> dict:
                         require(code == 0, "Обработчик завершился с ошибкой.")
                         return message["result"]
                     if "query" in message and not pending:
-                        reply = _answer(client, message["query"], job["model"]["model"])
+                        reply = _answer(client, message["query"], job["model"]["model"],
+                                        job["model"]["generation"]["provider"])
                         pending = memoryview((json.dumps(reply) + "\n").encode())
                         poll.register(writer, selectors.EVENT_WRITE)
                     else:
@@ -156,7 +173,8 @@ def launch(job: dict, run: Path | None) -> dict:
             require(pinned.path == run, "Не совпадает каталог обработки.")
             children = [stack.enter_context(directory(run / name, pinned)) for name in ("tenders", "gold")]
             fds = (pinned.fd, *(item.fd for item in children))
-        client = stack.enter_context(local_model())
+        provider = job.get("model", {}).get("generation", {}).get("provider", "strata")
+        client = stack.enter_context(local_model(provider))
         user_fd = _sandbox_user(stack)
         child = stack.enter_context(subprocess.Popen(
             command(run, fds, readonly, user_fd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,

@@ -70,9 +70,11 @@ def test_every_variable_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.max_px == 1600
 
 
-def test_base_falls_back_to_llm_base(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_base_is_independent_of_llm_base(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TENDER_LLM_BASE", "http://llm:1234/v1")
 
+    assert ocr_settings().base == "http://localhost:1234/v1"
+    monkeypatch.setenv("TENDER_OCR_BASE", "http://llm:1234/v1")
     assert ocr_settings().base == "http://llm:1234/v1"
 
 

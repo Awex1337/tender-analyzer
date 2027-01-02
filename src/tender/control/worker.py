@@ -10,15 +10,13 @@ import sys
 from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
-from secrets import randbelow
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
-from pydantic import BaseModel, ConfigDict
 
 from tender import config
 from tender.bench import run_bench
-from tender.llm.client import LLMClient, LLMError, LLMResponseError, LLMUnavailable
+from tender.llm.client import LLMClient, LLMError, LLMResponseError, LLMUnavailable, PromptTooLarge
 from tender.pdf.ocr import CachedOcr, TesseractOcr
 
 from .audit import audit
@@ -31,22 +29,26 @@ class _Pipe(httpx.BaseTransport):
     """Родитель принимает только тело запроса к выбранной модели, без адреса и заголовков."""
 
     def handle_request(self, request):
-        print(json.dumps({"query": json.loads(request.content)}), file=sys.__stdout__, flush=True)
+        body = json.loads(request.content)
+        # Родитель независимо задаёт параметры генерации по виду запроса.
+        for key in ("max_tokens", "stream", "chat_template_kwargs"):
+            body.pop(key, None)
+        print(json.dumps({"query": body}), file=sys.__stdout__, flush=True)
         reply = json.loads(sys.stdin.readline())
+        if reply.get("timeout"):
+            raise httpx.ReadTimeout("Превышено время ожидания модели.")
         if not reply["status"]:
             raise httpx.ConnectError("Нет ответа от локальной модели.")
         return httpx.Response(reply["status"], json=reply.get("body"))
-
-
-class _Probe(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    number: int
 
 
 class _Client(LLMClient):
     def extract_json(self, *args, **kwargs):
         try:
             result = super().extract_json(*args, **kwargs)
+        except PromptTooLarge as exc:
+            self.stats["limits"].append(exc.state)
+            raise
         except Exception as exc:
             self.stats["model"] = "ошибка"
             # Не переносим тело HTTP-ошибки и параметры соединения в отчёты bench.
@@ -113,15 +115,12 @@ def ready(model: config.LLMSettings, ocr: config.OcrSettings) -> dict:
     health = {"model": "недоступна", "ocr": "ошибка", "programs": versions()}
     client = LLMClient.from_settings(model, use_cache=False, transport=_Pipe())
     try:
-        number = randbelow(90000) + 10000
-        reply = client.extract_json("Верни только JSON.", f'Повтори {{"number":{number}}}',
-                                    _Probe.model_json_schema(), _Probe)
-        if reply.number == number:
-            health["model"] = "отвечает"
+        client.probe()
+        health["model"] = "отвечает"
     except Exception:
         pass  # Недоступность уже зафиксирована. Проверить также OCR.
     finally:
-        health["probe_calls"] = client.calls
+        health["probe_calls"] = client.probe_calls
         client.close()
     try:
         probe_ocr(ocr)
@@ -141,7 +140,8 @@ def guard(run: Path) -> None:
 
 
 def process(job: dict, progress=lambda: None) -> dict:
-    model = config.LLMSettings(**job["model"], base_url=config.DEFAULT_LLM_BASE)
+    params = job["model"]
+    model = replace(config.server_defaults(params["generation"]["provider"]), model=params["model"])
     ocr = config.OcrSettings(**job["ocr"])
     health = ready(model, ocr)
     if not health["ready"] or not job.get("run"):
@@ -163,7 +163,7 @@ def process(job: dict, progress=lambda: None) -> dict:
                                            config.work_dir(name) / "logs/llm.jsonl", transport=_Pipe())
             stack.callback(client.close)
             current = dict(model="не требовалась", ocr="не требовалось", ocr_pages=0,
-                           ocr_cache_hits=0, empty=set(), opened={}, name=name)
+                           ocr_cache_hits=0, empty=set(), opened={}, name=name, limits=[])
             client.stats = usage[name] = current
             return client
 
@@ -184,6 +184,9 @@ def process(job: dict, progress=lambda: None) -> dict:
                            commit_id=job["commit"][:12], on_progress=document_started,
                            on_evaluated=recorder.record,
                            gold_loader=lambda p: verified_gold(p, files[str(p.relative_to(run))]))
+    for stats in usage.values():
+        if any(not state.split for state in stats.pop("limits")):
+            stats["model"] = "ошибка"
     for row in result.rows:
         usage.setdefault(row.tender, {}).update(llm_calls=row.llm_calls, cache_hits=row.cache_hits)
     report = audit(result, names, files, usage, recorder.expected)

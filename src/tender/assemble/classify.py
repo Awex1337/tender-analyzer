@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import re
 import tomllib
 from pathlib import Path
@@ -129,15 +130,18 @@ def _model_categories(
     """Запросить категории модели партиями и применить ответы."""
     system = load_prompt("category")
 
-    for start in range(0, len(positions), _BATCH_SIZE):
-        batch = positions[start : start + _BATCH_SIZE]
+    pending = deque(positions[i:i + _BATCH_SIZE] for i in range(0, len(positions), _BATCH_SIZE))
+    while pending:
+        batch = pending.popleft()
         user = "\n".join(
             f"{index}. {position.name}" for index, position in enumerate(batch, start=1)
         )
 
         try:
             response = llm.extract_json(system, user, _CATEGORY_SCHEMA, CategoryResponse)
-        except (LLMUnavailable, PromptTooLarge, LLMResponseError):
+        except (LLMUnavailable, PromptTooLarge, LLMResponseError) as error:
+            if isinstance(error, PromptTooLarge) and error.state.retry(pending, batch):
+                continue
             if warnings is not None:
                 warnings.append(_MODEL_ERROR)
             for position in batch:

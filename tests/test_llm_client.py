@@ -18,7 +18,7 @@ from tender.llm.client import (
     PromptTooLarge,
 )
 
-BASE_URL = "http://llm.test/v1"
+BASE_URL = "http://localhost:1234/v1"
 
 SCHEMA = {"type": "object", "properties": {"value": {"type": "integer"}}}
 
@@ -30,7 +30,8 @@ class Answer(BaseModel):
 def _chat(content: str) -> dict[str, Any]:
     """Готовый ответ чат-комплишенов с текстом ``content``."""
     return {
-        "choices": [{"message": {"content": content}}],
+        "model": "qwen3-30b",
+        "choices": [{"finish_reason": "stop", "message": {"content": content}}],
         "usage": {"prompt_tokens": 10, "completion_tokens": 5},
     }
 
@@ -78,34 +79,23 @@ def test_json_schema_request_and_result() -> None:
     assert body["model"] == "qwen3-30b"
 
 
-def test_fallback_without_response_format() -> None:
-    requests: list[dict[str, Any]] = []
-    client = _client(
-        requests,
-        [400, _chat("Вот ответ: " + json.dumps({"value": 1}) + " готово")],
-    )
-
-    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
-
-    assert result.value == 1
-    assert "response_format" in requests[0]
-    assert "response_format" not in requests[1]
-    assert "Ответь только JSON по схеме:" in requests[1]["messages"][0]["content"]
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422, 429])
+def test_client_error_does_not_disable_schema(code: int) -> None:
+    requests = []
+    client = _client(requests, [code, _chat('{"value":1}')])
+    with pytest.raises(LLMResponseError):
+        client.extract_json("система", "пользователь", SCHEMA, Answer)
+    assert len(requests) == 1
+    assert client.extract_json("система", "пользователь", SCHEMA, Answer).value == 1
+    assert all("response_format" in body for body in requests)
 
 
-def test_fallback_on_422() -> None:
-    requests: list[dict[str, Any]] = []
-    client = _client(
-        requests,
-        [422, _chat(json.dumps({"value": 1}))],
-    )
-
-    result = client.extract_json("система", "пользователь", SCHEMA, Answer)
-
-    assert result.value == 1
-    assert client.calls == 2
-    assert "response_format" in requests[0]
-    assert "response_format" not in requests[1]
+def test_no_extraction_of_json_from_other_text() -> None:
+    requests = []
+    broken = _chat('Вот ответ: {"value":1} готово')
+    with pytest.raises(LLMResponseError):
+        _client(requests, [broken, broken]).extract_json("s", "u", SCHEMA, Answer)
+    assert len(requests) == 2
 
 
 def test_retry_on_invalid_answer() -> None:
@@ -228,8 +218,8 @@ def test_cached_cell_answer_still_requires_source_quantity(tmp_path: Path) -> No
     requests = []
     cell = HardCell(cell_id="A", text="Профиль длина=6 м; Хомут =2 штуки")
     answer = {"items": [{"cell_id": "A", "positions": [
-        {"name": "Профиль", "mark": "длина", "quantity": 6, "unit": "м"},
-        {"name": "Хомут", "quantity": 2, "unit": "штуки"},
+        {"name": "Профиль", "mark": "длина", "quantity": 6, "unit": "м", "category": None},
+        {"name": "Хомут", "quantity": 2, "unit": "штуки", "category": None, "mark": None},
     ]}]}
     first = _client(requests, [_chat(json.dumps(answer))], cache_dir=tmp_path)
     extract_hard_cells([cell], first)

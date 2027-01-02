@@ -388,3 +388,102 @@ def test_new_conflict_does_not_disappear_on_next_overlap():
     assert pump.quantity is None and pump.flags == [QTY_MIXED]
     assert "7" in pump.note and "12" in pump.note
     assert any("границе пакетов" in w for w in result.warnings)
+
+
+def _cable(*ids, qty=None, unit=None):
+    return _answer([f"r{i}" for i in ids], "Кабель силовой", quantity=qty, unit=unit)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_cable_quantity_keeps_its_own_unit(monkeypatch, dynamic):
+    table = _unclean(_items())
+    table.rows[3:5] = [["Кабель силовой", "", "шт", ""], ["", "12", "м", ""]]
+    complete = [_cable(4, 5, qty=12, unit="м")]
+    whole = table_positions(table, _ctx(), PacketLLM(complete))
+    client = _parts(monkeypatch, table, dynamic, [_cable(4, unit="шт")], complete)
+    result = table_positions(table, _ctx(), client)
+    assert client.batches[int(dynamic):] == [[1, 2, 3, 4], [3, 4, 5, 6]]
+    assert [(p.quantity, p.unit) for p in result.positions] == [(12, "м")]
+    assert result.positions == whole.positions and result.used == {4, 5}
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("partial,full,expected", [
+    ("м.", "м", "м"), ("м", None, "м"), (None, "м", "м"),
+    (None, None, None), ("шт", "м", "м"), ("кг", "м", "м"),
+])
+def test_pdf_unit_order_and_missing_values(monkeypatch, dynamic, reverse, partial, full, expected):
+    table = _unclean(_items())
+    table.rows[2:4] = [["Кабель силовой", "", "шт" if partial == "шт" else "м", ""],
+                       ["", "12", "м", ""]]
+    steps = [[_cable(3, unit=partial)], [_cable(3, 4, qty=12, unit=full)]]
+    if reverse:
+        steps.reverse()
+    result = table_positions(table, _ctx(), _parts(monkeypatch, table, dynamic, *steps))
+    assert [(p.quantity, p.unit) for p in result.positions] == [(12, expected)]
+    assert result.used == {3, 4} and not result.warnings
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_units_require_review(monkeypatch, dynamic, reverse):
+    from tender.assemble.units import finish_units
+
+    table = _unclean(_items())
+    table.rows[2:4] = [["Кабель силовой", "", "шт", ""], ["", "12 м", "шт", ""]]
+    steps = [[_cable(3, unit="шт")], [_cable(3, 4, qty=12, unit="м")]]
+    if reverse:
+        steps.reverse()
+    result = table_positions(table, _ctx(), _parts(monkeypatch, table, dynamic, *steps))
+    assert result.used == {3, 4}
+    position, = result.positions
+    assert (position.quantity, position.unit) == (12, None)
+    assert "шт" in position.note and "м" in position.note
+    assert "12 м" in position.sources[0].snippet
+    assert len(result.warnings) == 1 and "единиц" in result.warnings[0]
+    finish_units([position])
+    assert position.unit is None and "unit_default" not in position.flags
+
+
+def test_repeated_overlap_keeps_unit_warning_through_assembly():
+    from tender.assemble.merge import Item, build_positions
+    from tender.assemble.units import finish_units
+
+    table = _unclean(_items())
+    table.rows[2:4] = [["Кабель силовой", "", "шт", ""], ["", "12 м", "шт", ""]]
+    llm = PacketLLM(PromptTooLarge(), PromptTooLarge(), [_cable(3, unit="шт")],
+                    [_cable(3, 4, qty=12, unit="м")], [_cable(3, 4, qty=12, unit="шт")])
+    result = table_positions(table, _ctx(), llm)
+    assert len(result.warnings) == 1 and result.used == {3, 4}
+    position, = result.positions
+    assert position.flags == ["pdf_unit_conflict"]
+    neighbor = position.model_copy(update={"flags": [], "unit": "шт", "quantity": 3, "note": None})
+    neighbor.sources = [position.sources[0].model_copy(update={"row": 6, "snippet": "Кабель силовой | 3 | шт"})]
+    for rows in ([position, neighbor], [neighbor, position]):
+        item = Item(members=[rows[0]], rows=[rows])
+        assembled = finish_units(build_positions(item))
+        conflict, = [p for p in assembled if p.quantity == 12]
+        other, = [p for p in assembled if p.quantity == 3]
+        assert conflict.unit is None and conflict.flags == ["pdf_unit_conflict"]
+        assert other.unit == "шт" and not other.flags
+
+
+@pytest.mark.parametrize("full_unit", [None, "кг", "шт"])
+def test_missing_or_unconfirmed_unit_cannot_borrow_pieces(monkeypatch, full_unit):
+    table = _unclean(_items())
+    table.rows[3:5] = [["Кабель силовой", "", "шт", ""], ["", "12", "м", ""]]
+    llm = _parts(monkeypatch, table, True, [_cable(4, unit="шт")],
+                 [_cable(4, 5, qty=12, unit=full_unit)])
+    result = table_positions(table, _ctx(), llm)
+    position, = result.positions
+    assert (position.quantity, position.unit) == (12, None)
+    assert "pdf_unit_conflict" in position.flags and len(result.warnings) == 1
+
+
+def test_same_unit_with_different_scale_is_not_relabelled(monkeypatch):
+    table = _unclean(_items())
+    table.rows[3:5] = [["Кабель силовой", "", "км", ""], ["", "12", "м", ""]]
+    llm = _parts(monkeypatch, table, False, [_cable(4, unit="км")], [_cable(4, 5, qty=12, unit="м")])
+    result = table_positions(table, _ctx(), llm)
+    assert [(p.quantity, p.unit) for p in result.positions] == [(12, "м")]

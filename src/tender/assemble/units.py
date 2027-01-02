@@ -60,6 +60,8 @@ def _apply_pdf_default(position: Position) -> None:
 def finish_units(positions: list[Position]) -> list[Position]:
     """Отделить хвосты единиц в ``unit`` и проставить значения по умолчанию."""
     for position in positions:
+        if "pdf_unit_conflict" in position.flags:
+            continue
         _strip_unit_tail(position)
         _apply_pdf_default(position)
     return positions

@@ -20,6 +20,7 @@ Flag: TypeAlias = Literal[
     "unit_default",
     "category_llm",
     "units_differ",
+    "pdf_unit_conflict",
     "ocr",
     "not_in_supply",
     "other_sheets",

@@ -870,6 +870,41 @@ def _same_item(owner: _Owner, picked: list[int], row: SpecRow, table: RawTable) 
                    for n in rows - named for role in ("pos", "mark"))
 
 
+def _overlap_unit(
+    old: Position, candidate: Position, rows: dict[int, list[str]],
+    table: RawTable, ctx: TableContext, result: TableResult,
+) -> str | None:
+    """Сверить нормализованные единицы ответов с графами исходной позиции."""
+    if "pdf_unit_conflict" in old.flags:
+        return None
+
+    # Пара из одной строки сильнее единицы из строки с одним названием.
+    # Не подставлять единицу из примечания, массы или размера в названии.
+    qty = table.roles.get("qty")
+    columns = {qty, table.roles.get("unit")}
+    evidence = [[cell if i in columns else "" for i, cell in enumerate(row)]
+                for row in rows.values()]
+    counted = [row for row in evidence if _row_numbers(_cell(row, qty))]
+    direct = _units_in_rows(table, counted)
+    reported = {unit for unit in (old.unit, candidate.unit) if unit}
+    paired = {p.unit for p in (old, candidate) if p.quantity is not None and p.unit}
+    if len(direct) == 1 and paired == direct:
+        return next(iter(direct))
+
+    units = reported | _units_in_rows(table, evidence)
+    if len(units) <= 1:
+        return next(iter(reported), None)
+
+    old.flags.append("pdf_unit_conflict")
+    detail = "Разные единицы на границе пакетов PDF — " + ", ".join(sorted(units))
+    old.note = _CHAR_SEP.join(part for part in (old.note, detail) if part)
+    result.warnings.append(
+        f"{ctx.doc_path}, с. {ctx.page}, табл. {ctx.table_no}, строки {list(rows)} — "
+        f"{detail}. Проверьте единицу количества вручную."
+    )
+    return None
+
+
 def _complete_item(
     owner: _Owner, candidate: Position, picked: list[int], table: RawTable,
     ctx: TableContext, result: TableResult,
@@ -894,9 +929,13 @@ def _complete_item(
         old.quantity = None
         notes = [part for part in (old.note, candidate.note, *counted) if part]
         old.note = _CHAR_SEP.join(dict.fromkeys(notes)) or None
-    elif old.quantity is None and candidate.quantity is not None:
-        old.quantity = candidate.quantity
-        old.unit = old.unit or candidate.unit
+    elif old.quantity is not None or candidate.quantity is not None:
+        unit = _overlap_unit(old, candidate, rows, table, ctx, result)
+        if old.quantity is not None and old.unit == unit and "pdf_unit_conflict" not in old.flags:
+            return
+        if old.quantity is None:
+            old.quantity = candidate.quantity
+        old.unit = unit
     else:
         return
     owner.rows.update(picked)

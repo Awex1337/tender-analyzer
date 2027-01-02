@@ -793,11 +793,15 @@ def build_positions(item: Item) -> list[Position]:
 
     result: list[Position] = []
     for row in main_rows:
-        # Пометка о нескольких количествах — своя у каждой строки, остальные общие.
-        flags = [flag for flag in main.flags if flag != QTY_MIXED]
-        if QTY_MIXED in row.flags:
-            flags.append(QTY_MIXED)
+        # Не переносить неоднозначность количества или единицы на соседние строки.
+        local_flags = (QTY_MIXED, "pdf_unit_conflict")
+        flags = [flag for flag in main.flags if flag not in local_flags]
+        flags.extend(flag for flag in local_flags if flag in row.flags)
         quantity, row_unit = row.quantity, unit
+        if "pdf_unit_conflict" in row.flags:
+            row_unit = None
+        elif "pdf_unit_conflict" in main.flags:
+            row_unit = row.unit
         if quantity is None and fallback_qty is not None:
             if len(main_rows) == 1:
                 quantity, row_unit = fallback_qty, fallback_unit
